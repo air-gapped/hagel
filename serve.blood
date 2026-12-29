@@ -126,7 +126,7 @@ layer OnWorker(gate: std.sync.Mutex<std.ReadMap>, m: Model, t: Tokens): http.Wor
 
 fn serve(gate: std.sync.Mutex<std.ReadMap>, m: Model, t: Tokens) -> u8 needs { std.sys.Host, http.SseHub, http.Ticker, http.PipeLane, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
     let listen = std.sys.Env.var("HAGEL_LISTEN") ?? "127.0.0.1"
-    let port = std.num.parse_u64(std.sys.Env.var("HAGEL_PORT") ?? "8080") catch { _ => 0 }
+    let port = std.num.parse_u64(std.sys.Env.var("HAGEL_PORT") ?? "8080") ?? 0
     let ip = std.sys.Ipv4Addr.parse(listen) catch {
         _ => {
             std.sys.Stdio.eprintln("HAGEL_LISTEN needs one IPv4 address")

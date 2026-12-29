@@ -5,6 +5,7 @@ struct Tensor { name: str, at: u64, kind: u32, k: u64, m: u64 }
 
 struct Model { tensors: Vec<Tensor>, pieces: Vec<u64>, merges: Vec<u64> }
 
+@derive(Copy)
 struct Reader { at: u64 }
 
 fn le(b: [u8], at: u64, n: u64) -> u64 {

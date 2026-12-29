@@ -28,7 +28,7 @@ test "each text gives the known tokens and nearly the known embedding" {
 @derive(std.Json)
 struct Row { index: u64, embedding: Vec<f32> }
 
-@derive(std.Json)
+@derive(std.Json, Copy)
 struct Usage { prompt_tokens: u64 }
 
 @derive(std.Json)

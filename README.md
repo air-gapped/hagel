@@ -37,6 +37,8 @@ Needs Blood 0.0.26, clang and a folder with musl. The model file (309,855,456 by
     podman build -t hagel-embeddinggemma2 .
     blood test
 
+Before you commit: `sh scripts/hooks.sh install LIST`, where LIST is your own file of names that must not get out.
+
 ## Measured
 
 2026-12-29, on an Intel Core Ultra 9 285H, a question of 12 tokens, two to eight requests at a time:
