@@ -27,70 +27,100 @@ fn block(lo: simd<i16, 16>, hi: simd<i16, 16>, x: [i16], i: u64) -> simd<f32, 8>
     std.simd.i32x8.to_f32(std.simd.i16x16.madd(lo, std.simd.i16x16.load_slice(x, i)) + std.simd.i16x16.madd(hi, std.simd.i16x16.load_slice(x, i + 16)))
 }
 
-/// One row of 8-bit weights times four tokens: blocks of 32 numbers with a scale each.
-fn dot_four(w: [u8], x: [i16], xs: [f32], mut out: [f32]) requires out.len() == 4 requires x.len() == xs.len() * 32 {
-    let b = xs.len() / 4
-    let k = b * 32
+/// One row of 8-bit weights, in blocks of 32 with a scale each, times four tokens in 16-bit numbers.
+fn dot_four(w: [u8], x: [i16], xs: [f32], mut out: [f32]) requires out.len() == 4 requires xs.len() == 4 {
+    let k = x.len() / 4
     let (x0, x1, x2, x3) = (x[0..k], x[k..2 * k], x[2 * k..3 * k], x[3 * k..4 * k])
-    let (s0, s1, s2, s3) = (xs[0..b], xs[b..2 * b], xs[2 * b..3 * b], xs[3 * b..4 * b])
     let zero = std.simd.f32x8.splat(0.0f32)
     let (a0, a1, a2, a3) = (zero, zero, zero, zero)
-    for p in 0..b {
+    for p in 0..k / 32 {
         let (at, i) = (p * BLOCK, p * 32)
-        let s = half(w, at)
+        let s = std.simd.f32x8.splat(half(w, at))
         let lo = std.simd.i16x16.widen_i8(std.simd.i8x16.load(w, at + 2))
         let hi = std.simd.i16x16.widen_i8(std.simd.i8x16.load(w, at + 18))
-        a0 = std.simd.f32x8.fma(block(lo, hi, x0, i), std.simd.f32x8.splat(s * s0[p]), a0)
-        a1 = std.simd.f32x8.fma(block(lo, hi, x1, i), std.simd.f32x8.splat(s * s1[p]), a1)
-        a2 = std.simd.f32x8.fma(block(lo, hi, x2, i), std.simd.f32x8.splat(s * s2[p]), a2)
-        a3 = std.simd.f32x8.fma(block(lo, hi, x3, i), std.simd.f32x8.splat(s * s3[p]), a3)
+        a0 = std.simd.f32x8.fma(block(lo, hi, x0, i), s, a0)
+        a1 = std.simd.f32x8.fma(block(lo, hi, x1, i), s, a1)
+        a2 = std.simd.f32x8.fma(block(lo, hi, x2, i), s, a2)
+        a3 = std.simd.f32x8.fma(block(lo, hi, x3, i), s, a3)
     }
-    out[0] = std.simd.f32x8.reduce_add(a0)
-    out[1] = std.simd.f32x8.reduce_add(a1)
-    out[2] = std.simd.f32x8.reduce_add(a2)
-    out[3] = std.simd.f32x8.reduce_add(a3)
+    out[0] = std.simd.f32x8.reduce_add(a0) * xs[0]
+    out[1] = std.simd.f32x8.reduce_add(a1) * xs[1]
+    out[2] = std.simd.f32x8.reduce_add(a2) * xs[2]
+    out[3] = std.simd.f32x8.reduce_add(a3) * xs[3]
 }
 
-@overflow(wrap)
-fn shrink(x: [f32], mut q: [i16], mut scale: [f32]) {
-    for p in 0..scale.len() {
-        let top = 0.0f32
-        for i in p * 32..p * 32 + 32 { let v = x[i].abs(); if v > top { top = v } }
-        let d = top / 127.0f32
-        let inverse = if d > 0.0f32 { 1.0f32 / d } else { 0.0f32 }
-        for i in p * 32..p * 32 + 32 {
-            let r = x[i] * inverse + 12582912.0f32
-            q[i] = (r.to_bits() - 0x4b40_0000u32).to_u16().to_i16()
-        }
-        scale[p] = d.to_f16().to_f32()
+/// The same for eight tokens, which uses each weight twice as well.
+fn dot_wide(w: [u8], x: [i16], xs: [f32], mut out: [f32]) requires out.len() == 8 requires xs.len() == 8 {
+    let k = x.len() / 8
+    let (x0, x1, x2, x3) = (x[0..k], x[k..2 * k], x[2 * k..3 * k], x[3 * k..4 * k])
+    let (x4, x5, x6, x7) = (x[4 * k..5 * k], x[5 * k..6 * k], x[6 * k..7 * k], x[7 * k..8 * k])
+    let z = std.simd.f32x8.splat(0.0f32)
+    let (a0, a1, a2, a3, a4, a5, a6, a7) = (z, z, z, z, z, z, z, z)
+    for p in 0..k / 32 {
+        let (at, i) = (p * BLOCK, p * 32)
+        let s = std.simd.f32x8.splat(half(w, at))
+        let lo = std.simd.i16x16.widen_i8(std.simd.i8x16.load(w, at + 2))
+        let hi = std.simd.i16x16.widen_i8(std.simd.i8x16.load(w, at + 18))
+        a0 = std.simd.f32x8.fma(block(lo, hi, x0, i), s, a0)
+        a1 = std.simd.f32x8.fma(block(lo, hi, x1, i), s, a1)
+        a2 = std.simd.f32x8.fma(block(lo, hi, x2, i), s, a2)
+        a3 = std.simd.f32x8.fma(block(lo, hi, x3, i), s, a3)
+        a4 = std.simd.f32x8.fma(block(lo, hi, x4, i), s, a4)
+        a5 = std.simd.f32x8.fma(block(lo, hi, x5, i), s, a5)
+        a6 = std.simd.f32x8.fma(block(lo, hi, x6, i), s, a6)
+        a7 = std.simd.f32x8.fma(block(lo, hi, x7, i), s, a7)
     }
+    out[0] = std.simd.f32x8.reduce_add(a0) * xs[0]
+    out[1] = std.simd.f32x8.reduce_add(a1) * xs[1]
+    out[2] = std.simd.f32x8.reduce_add(a2) * xs[2]
+    out[3] = std.simd.f32x8.reduce_add(a3) * xs[3]
+    out[4] = std.simd.f32x8.reduce_add(a4) * xs[4]
+    out[5] = std.simd.f32x8.reduce_add(a5) * xs[5]
+    out[6] = std.simd.f32x8.reduce_add(a6) * xs[6]
+    out[7] = std.simd.f32x8.reduce_add(a7) * xs[7]
+}
+
+/// One token in 16-bit whole numbers; gives the scale back. The largest becomes 32,000, so nothing can run over.
+@overflow(wrap)
+fn shrink(x: [f32], mut q: [i16]) -> f32 requires x.len() == q.len() {
+    let top = std.simd.f32x8.splat(0.0f32)
+    for i in 0..x.len() / 8 { top = std.simd.f32x8.max(top, std.simd.f32x8.abs(std.simd.f32x8.load_slice(x, i * 8))) }
+    let d = std.simd.f32x8.reduce_max(top) / 32000.0f32
+    let inverse = if d > 0.0f32 { 1.0f32 / d } else { 0.0f32 }
+    for i in 0..x.len() { q[i] = ((x[i] * inverse + 12582912.0f32).to_bits() - 0x4b40_0000u32).to_u16().to_i16() }
+    d
 }
 
 const PART: u64 = 64
+const SHARE: u64 = 65_536
 
 /// Memory used again and again: the tokens in whole numbers, and the answer row by row.
 struct Room { q: Vec<i16>, scale: Vec<f32>, side: Vec<f32> }
 
 fn Room.new(n: u64) -> Room {
     let four = (n + 3) / 4 * 4
-    Room { q: Vec.filled(four * 2048, 0i16), scale: Vec.filled(four * 64, 0.0f32), side: Vec.filled(four * 12288, 0.0f32) }
+    Room { q: Vec.filled(four * 2048, 0i16), scale: Vec.filled(four, 0.0f32), side: Vec.filled(four * 12288, 0.0f32) }
 }
 
 /// x holds n tokens of w.k numbers; y gets n tokens of w.m numbers.
 fn times(b: [u8], w: Tensor, x: [f32], n: u64, mut room: Room, mut y: [f32]) needs { std.tasks.Tasks } {
-    let (k, m, kb) = (w.k, w.m, w.k / 32)
+    let (k, m) = (w.k, w.m)
     let four = (n + 3) / 4 * 4
     let whole = w.kind == 8
-    if whole { shrink(x[0..n * k], mut room.q.items.slice_mut(0, n * k), mut room.scale.items.slice_mut(0, n * kb)) }
+    if whole { for t in 0..n { room.scale[t] = shrink(x[t * k..t * k + k], mut room.q.items.slice_mut(t * k, t * k + k)) } }
     let (q, scale) = (room.q.view_of(), room.scale.view_of())
     std.tasks.par_for_chunks_mut(mut room.side.items.slice_mut(0, four * m), PART * four) { part, mut out =>
         let rows = out.len() / four
         if whole {
-            let line = kb * BLOCK
+            let line = k / 32 * BLOCK
             let from = w.at + part * PART * line
-            for g in 0..four / 4 {
-                let t = g * 4
-                for r in 0..rows { dot_four(b[from + r * line..from + r * line + line], q[t * k..(t + 4) * k], scale[t * kb..(t + 4) * kb], mut out[r * four + t..r * four + t + 4]) }
+            for g in 0..four / 8 {
+                let t = g * 8
+                for r in 0..rows { dot_wide(b[from + r * line..from + r * line + line], q[t * k..(t + 8) * k], scale[t..t + 8], mut out[r * four + t..r * four + t + 8]) }
+            }
+            if four % 8 == 4 {
+                let t = four - 4
+                for r in 0..rows { dot_four(b[from + r * line..from + r * line + line], q[t * k..(t + 4) * k], scale[t..t + 4], mut out[r * four + t..r * four + t + 4]) }
             }
         } else {
             let row: Vec<f32> = Vec.filled(k, 0.0f32)
@@ -101,18 +131,32 @@ fn times(b: [u8], w: Tensor, x: [f32], n: u64, mut room: Room, mut y: [f32]) nee
         }
     }
     let side = room.side.view_of()
-    for t in 0..n {
-        for r in 0..m { y[t * m + r] = side[r * four + t] }
+    if n < 32 { turn_over(side, four, m, 0, mut y[0..n * m]) } else {
+        std.tasks.par_for_chunks_mut(mut y[0..n * m], 32 * m) { part, mut out => turn_over(side, four, m, part * 32, mut out) }
+    }
+}
+
+/// Rows to columns, for the tokens from first on, sixteen rows at a time so that it stays in the nearest memory.
+fn turn_over(side: [f32], four: u64, m: u64, first: u64, mut y: [f32]) {
+    for part in 0..m / 16 {
+        for t in 0..y.len() / m {
+            for r in part * 16..part * 16 + 16 { y[t * m + r] = side[r * four + first + t] }
+        }
     }
 }
 
 /// Every group/// Every group of d numbers to the same strength, then times the learnt weights, if any.
-fn norm(mut x: [f32], d: u64, weight: [f32]) {
+fn norm_part(mut x: [f32], d: u64, weight: [f32]) {
     for t in 0..x.len() / d {
         let from = t * d
         let scale = 1.0f32 / (dot(x[from..from + d], x[from..from + d]) / d.to_f32() + 0.000001f32).sqrt()
         if weight.len() == 0 { for i in 0..d { x[from + i] = x[from + i] * scale } } else { for i in 0..d { x[from + i] = x[from + i] * scale * weight[i] } }
     }
+}
+
+/// Work on long texts is shared out; on short ones that costs more than it gives.
+fn norm(mut x: [f32], d: u64, weight: [f32]) needs { std.tasks.Tasks } {
+    if x.len() < SHARE { norm_part(mut x, d, weight) } else { std.tasks.par_for_chunks_mut(mut x, SHARE / 4) { _, mut part => norm_part(mut part, d, weight) } }
 }
 
 fn numbers(b: [u8], w: Tensor) -> Vec<f32> {
@@ -143,3 +187,38 @@ fn gelu_times(mut a: [f32], c: [f32]) requires a.len() == c.len() {
 fn add(mut x: [f32], h: [f32]) requires x.len() == h.len() { for i in 0..x.len() { x[i] = x[i] + h[i] } }
 
 fn copy(mut x: [f32], h: [f32]) requires x.len() == h.len() { for i in 0..x.len() { x[i] = h[i] } }
+
+/// Four tokens' questions against two tokens' keys, all of d numbers: eight sums at once.
+fn dot_eight(q: [f32], step: u64, k: [f32], k_step: u64, d: u64) -> [f32; 8] {
+    let (q0, q1, q2, q3) = (q[0..d], q[step..step + d], q[2 * step..2 * step + d], q[3 * step..3 * step + d])
+    let (k0, k1) = (k[0..d], k[k_step..k_step + d])
+    let z = std.simd.f32x8.splat(0.0f32)
+    let (a, b, c, e, f, g, h, i) = (z, z, z, z, z, z, z, z)
+    for p in 0..d / 8 {
+        let (x, y) = (std.simd.f32x8.load_slice(k0, p * 8), std.simd.f32x8.load_slice(k1, p * 8))
+        let (s, t, u, v) = (std.simd.f32x8.load_slice(q0, p * 8), std.simd.f32x8.load_slice(q1, p * 8), std.simd.f32x8.load_slice(q2, p * 8), std.simd.f32x8.load_slice(q3, p * 8))
+        a = std.simd.f32x8.fma(s, x, a)
+        b = std.simd.f32x8.fma(t, x, b)
+        c = std.simd.f32x8.fma(u, x, c)
+        e = std.simd.f32x8.fma(v, x, e)
+        f = std.simd.f32x8.fma(s, y, f)
+        g = std.simd.f32x8.fma(t, y, g)
+        h = std.simd.f32x8.fma(u, y, h)
+        i = std.simd.f32x8.fma(v, y, i)
+    }
+    [std.simd.f32x8.reduce_add(a), std.simd.f32x8.reduce_add(b), std.simd.f32x8.reduce_add(c), std.simd.f32x8.reduce_add(e), std.simd.f32x8.reduce_add(f), std.simd.f32x8.reduce_add(g), std.simd.f32x8.reduce_add(h), std.simd.f32x8.reduce_add(i)]
+}
+
+/// Adds four tokens' values to o, each by its share.
+fn mix_four(mut o: [f32], p: [f32], v: [f32], step: u64) requires p.len() == 4 {
+    let d = o.len()
+    let (v0, v1, v2, v3) = (v[0..d], v[step..step + d], v[2 * step..2 * step + d], v[3 * step..3 * step + d])
+    let (p0, p1, p2, p3) = (std.simd.f32x8.splat(p[0]), std.simd.f32x8.splat(p[1]), std.simd.f32x8.splat(p[2]), std.simd.f32x8.splat(p[3]))
+    for i in 0..d / 8 {
+        let s = std.simd.f32x8.fma(p0, std.simd.f32x8.load_slice(v0, i * 8), std.simd.f32x8.load_slice(o, i * 8))
+        s = std.simd.f32x8.fma(p1, std.simd.f32x8.load_slice(v1, i * 8), s)
+        s = std.simd.f32x8.fma(p2, std.simd.f32x8.load_slice(v2, i * 8), s)
+        s = std.simd.f32x8.fma(p3, std.simd.f32x8.load_slice(v3, i * 8), s)
+        std.simd.f32x8.store_slice(s, mut o, i * 8)
+    }
+}

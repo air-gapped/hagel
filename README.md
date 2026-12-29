@@ -45,12 +45,12 @@ Before you commit: `sh scripts/hooks.sh install LIST`, where LIST is your own fi
 
 | | requests a second |
 |---|---|
-| one container, 1 CPU | 19 |
-| one container, 2 CPU | 31 |
-| one container, 4 CPU | 49 |
-| four containers, 1 CPU each | 70 |
+| one container, 1 CPU | 25 |
+| one container, 2 CPU | 39 |
+| one container, 4 CPU | 54 |
+| four containers, 1 CPU each | 92 |
 
-So more small ones beat one big one. Long texts are slow: 1,000 tokens took 2.6 seconds on six cores.
+So more small ones beat one big one. A text of 1,000 tokens took 1.1 seconds on six fast cores.
 
 ## Files
 

@@ -28,30 +28,80 @@ fn angles(n: u64, d: u64, base: f64) -> Vec<f32> {
     out
 }
 
+const NEAR: u64 = 16
+
+/// Each token looks at the others within the window and takes in some of their values.
+/// Sixteen tokens at a time share each stretch of 16 keys, while it lies in the nearest memory.
+/// Tokens outside the window, and the empty places that fill up the last four, get no share.
 fn attend(q: [f32], k: [f32], v: [f32], n: u64, kv: u64, d: u64, window: u64, mut out: [f32]) needs { std.tasks.Tasks } {
-    std.tasks.par_for_chunks_mut(mut out, d) { at, mut o =>
-        let (t, head) = (at / 4, at % 4 / (4 / kv))
-        let lo = if t > window { t - window } else { 0 }
-        let hi = if t + window + 1 < n { t + window + 1 } else { n }
-        let score: Vec<f32> = Vec.with_capacity(hi - lo)
-        let top = -1.0e30f32
-        for s in lo..hi {
-            let from = (s * kv + head) * d
-            let x = dot(q[at * d..at * d + d], k[from..from + d])
-            if x > top { top = x }
-            score.push(x)
-        }
-        let total = 0.0f32
-        for z in 0..d { o[z] = 0.0f32 }
-        for i in 0..score.len() {
-            score[i] = exp_fast(score[i] - top)
-            total = total + score[i]
-        }
-        for s in lo..hi {
-            let (p, from) = (score[s - lo] / total, (s * kv + head) * d)
-            for z in 0..d { o[z] = o[z] + p * v[from + z] }
+    std.tasks.par_for_chunks_mut(mut out[0..n * 4 * d], NEAR * 4 * d) { part, mut o =>
+        let first = part * NEAR
+        let count = o.len() / (4 * d)
+        let lo = if first > window { (first - window) / 4 * 4 } else { 0 }
+        let hi = if first + count + window < n { first + count + window } else { n }
+        let wide = (hi - lo + 3) / 4 * 4
+        let score: Vec<f32> = Vec.filled(NEAR * wide, 0.0f32)
+        for i in 0..o.len() { o[i] = 0.0f32 }
+        for head in 0..4u64 {
+            let side = head / (4 / kv)
+            let at = 0u64
+            while at < hi - lo {
+                let end = if at + 16 < hi - lo { at + 16 } else { hi - lo }
+                for g in 0..count / 4 {
+                    let from = ((first + g * 4) * 4 + head) * d
+                    let s = at
+                    while s + 2 <= end {
+                        let x = dot_eight(q[from..], 4 * d, k[((lo + s) * kv + side) * d..], kv * d, d)
+                        for i in 0..4 {
+                            score[(g * 4 + i) * wide + s] = x[i]
+                            score[(g * 4 + i) * wide + s + 1] = x[i + 4]
+                        }
+                        s = s + 2
+                    }
+                    if s < end { for i in 0..4 { score[(g * 4 + i) * wide + s] = dot(q[from + i * 4 * d..from + i * 4 * d + d], k[((lo + s) * kv + side) * d..((lo + s) * kv + side) * d + d]) } }
+                }
+                for t in count / 4 * 4..count {
+                    let from = ((first + t) * 4 + head) * d
+                    for s in at..end { score[t * wide + s] = dot(q[from..from + d], k[((lo + s) * kv + side) * d..((lo + s) * kv + side) * d + d]) }
+                }
+                at = end
+            }
+            for t in 0..count {
+                let me = first + t
+                let a = if me > lo + window { me - window - lo } else { 0 }
+                let z = if me + window + 1 < hi { me + window + 1 - lo } else { hi - lo }
+                share(mut score[t * wide..t * wide + wide], a, z)
+            }
+            at = 0
+            while at < wide {
+                for t in 0..count {
+                    let to = (t * 4 + head) * d
+                    let s = at
+                    while s < at + 16 && s + 4 <= wide {
+                        if lo + s + 4 <= n { mix_four(mut o[to..to + d], score[t * wide + s..t * wide + s + 4], v[((lo + s) * kv + side) * d..], kv * d) } else {
+                            for j in lo + s..n { for i in 0..d { o[to + i] = o[to + i] + score[t * wide + j - lo] * v[(j * kv + side) * d + i] } }
+                        }
+                        s = s + 4
+                    }
+                }
+                at = at + 16
+            }
         }
     }
+}
+
+/// Scores to shares that add up to one, for the places from a to z; the others get none.
+fn share(mut score: [f32], a: u64, z: u64) {
+    let top = -1.0e30f32
+    for i in a..z { if score[i] > top { top = score[i] } }
+    for i in 0..a { score[i] = 0.0f32 }
+    for i in z..score.len() { score[i] = 0.0f32 }
+    let total = 0.0f32
+    for i in a..z {
+        score[i] = exp_fast(score[i] - top)
+        total = total + score[i]
+    }
+    for i in a..z { score[i] = score[i] / total }
 }
 
 fn embed(b: [u8], m: Model, ids: [u32]) -> Vec<f32> needs { std.tasks.Tasks } {
@@ -100,7 +150,7 @@ fn embed(b: [u8], m: Model, ids: [u32]) -> Vec<f32> needs { std.tasks.Tasks } {
         norm(mut h, 512, m.layer_numbers(b, l, "ffn_norm"))
         times(b, m.layer(l, "ffn_up"), h, n, mut room, mut wide)
         times(b, m.layer(l, "ffn_gate"), h, n, mut room, mut gate)
-        gelu_times(mut gate, wide)
+        std.tasks.par_for_chunks_mut(mut gate, SHARE / 4) { part, mut some => gelu_times(mut some, wide[part * SHARE / 4..part * SHARE / 4 + some.len()]) }
         times(b, m.layer(l, "ffn_down"), gate, n, mut room, mut h)
         norm(mut h, 512, m.layer_numbers(b, l, "post_ffw_norm"))
         add(mut x, h)

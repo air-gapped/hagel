@@ -25,6 +25,21 @@ test "each text gives the known tokens and nearly the known embedding" {
     }
 }
 
+// tests/long.json was made by the first, plain version of the sums (commit 5c46180): no llama.cpp answer is this long.
+test "a text longer than the window gives the same as the plain sums did" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let b = std.sys.Fs.read(MODEL)?
+        let m = open_model(b)
+        let t = open_tokens(b, m)
+        let text = ""
+        for i in 1..121 { text.push("${if i > 1 { " " } else { "" }}Row $i says that ${i * i} hailstones fell.") }
+        let ids = tokenize(b, t, m, std.bytes.of_str(text))
+        assert ids.len() > 1100
+        let old = std.json.decode<Vec<f32>>(std.sys.Fs.read_text("tests/long.json")?)?
+        assert dot(embed(b, m, ids), old) > 0.9995f32
+    }
+}
+
 @derive(std.Json)
 struct Row { index: u64, embedding: Vec<f32> }
 
