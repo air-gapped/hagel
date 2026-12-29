@@ -4,6 +4,7 @@ Package {
     entry: "hagel.main"
     toolchain: "0.0.26"
     deps: [
+        Dep { name: "metrics", source: .Blood }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]
     grants: [

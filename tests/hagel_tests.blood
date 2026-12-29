@@ -82,3 +82,14 @@ test "a bad request is refused and never stops the program" {
 test "the version in the log is the package's" {
     provide { std.sys.Host } { assert std.sys.Fs.read_text("package.blood")?.contains("version: \"$VERSION\"") }
 }
+
+test "the metrics show the queue under hagel's names and llm-d's" {
+    let m = Meters.new(2)?
+    defer Meters.close(move m)
+    m.working.inc()
+    m.done(200, 500_000_000, 100_000_000, Facts { texts: 2, tokens: 8 })
+    let out = m.show(4)
+    for line in ["hagel_requests_waiting 3\n", "hagel_requests_running 1\n", "vllm:num_requests_waiting{engine=\"0\",model_name=\"embeddinggemma-2\"} 3\n", "vllm:num_requests_running{engine=\"0\",model_name=\"embeddinggemma-2\"} 1\n", "hagel_tokens_total 8\n", "hagel_queue_seconds_sum 0.4\n", "hagel_requests_total{path=\"/v1/embeddings\",status=\"200\"} 1\n"] {
+        assert out.contains(line)
+    }
+}

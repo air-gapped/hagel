@@ -13,6 +13,7 @@ const MAX_BYTES: u64 = 131_072
 const MODELS: u32 = 1
 const EMBEDDINGS: u32 = 2
 const HEALTH: u32 = 3
+const METRICS: u32 = 4
 
 /// What the caller did wrong, said the way OpenAI says it.
 pub struct Wrong { say: str, param: str }
@@ -139,29 +140,40 @@ fn answer(b: [u8], m: Model, t: Tokens, body: [u8], mut facts: Facts) -> http.Re
 }
 
 /// Embeddings are worked out here, beside the loop that answers /health.
-layer OnWorker(gate: std.sync.Mutex<std.ReadMap>, m: Model, t: Tokens): http.WorkerHandler needs { std.tasks.Tasks, std.sys.Clock, std.sys.Stdio } {
+layer OnWorker(gate: std.sync.Mutex<std.ReadMap>, m: Model, t: Tokens, meters: Meters): http.WorkerHandler needs { std.tasks.Tasks, std.sys.Clock, std.sys.Stdio } {
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         let start = std.sys.Clock.now()
+        meters.working.inc()
         let facts = Facts {}
         let reply = gate.with({ map => answer(model_bytes(map), m, t, req.body_bytes(), mut facts) })
-        log_request(meta, "POST", "/v1/embeddings", reply.status, .Some(facts), std.sys.Clock.now() - start)
+        meters.working.dec()
+        let end = std.sys.Clock.now()
+        meters.done(reply.status, std.u64.saturating_sub(end, meta.start_ns), end - start, facts)
+        log_request(meta, "POST", "/v1/embeddings", reply.status, .Some(facts), end - start)
         .Reply(move reply)
     }
 }
 
-/// Logs what the worker never saw: other calls, wrong paths, and requests turned away because the queue is full. /health is left out.
-layer Logged: http.Exchange needs { http.App, std.sys.Clock, std.sys.Stdio } {
+/// Logs what the worker never saw: other calls, wrong paths, and requests turned away because the queue is full. /health and /metrics are left out.
+layer Logged(meters: Meters): http.Exchange needs { http.App, http.WorkerLane, std.sys.Clock, std.sys.Stdio } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { http.App.routes(mut b)? }
 
     fn on_send(meta: http.RequestMeta, mut head: http.ResponseHead) {
-        if meta.route_id == EMBEDDINGS && head.status == 503 { log_request(meta, "POST", "/v1/embeddings", 503, .None, 0) }
+        if meta.route_id == EMBEDDINGS && head.status == 503 {
+            meters.count("/v1/embeddings", 503)
+            log_request(meta, "POST", "/v1/embeddings", 503, .None, 0)
+        }
     }
 
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if req.route_id == METRICS && req.match_status == 200 {
+            return .Reply(http.Response.text(200, meters.show(http.WorkerLane.in_flight())).with_content_type(metrics.CONTENT_TYPE_PROMETHEUS))
+        }
         let reply = http.App.handle(mut req)
         if req.route_id != HEALTH || reply.status != 200 {
             // A wrong path is the caller's own words, so it is not written down.
-            let path = if req.route_id == MODELS { "/v1/models" } else if req.route_id == EMBEDDINGS { "/v1/embeddings" } else if req.route_id == HEALTH { "/health" } else { "other" }
+            let path = if req.route_id == MODELS { "/v1/models" } else if req.route_id == EMBEDDINGS { "/v1/embeddings" } else if req.route_id == HEALTH { "/health" } else if req.route_id == METRICS { "/metrics" } else { "other" }
+            meters.count(path, reply.status)
             log_request(meta, http.method_name(req.head.method), path, reply.status, .None, 0)
         }
         .Reply(move reply)
@@ -189,16 +201,24 @@ fn serve(gate: std.sync.Mutex<std.ReadMap>, m: Model, t: Tokens) -> u8 needs { s
         }
     }
     defer pool.release()
+    let threads = std.tasks.Tasks.width()
+    let meters = Meters.new(threads) catch {
+        _ => {
+            log_error("cannot set up the metrics")
+            return 1
+        }
+    }
+    defer Meters.close(move meters)
     let signals = std.sys.Signals.open([.Int, .Term])?
     defer signals.close() ?? ()
     let (server, handle) = http.BoundServer.bind(http.ServerConfig { addr: ip.bits(), port: port.to_u16(), config: http.Config { max_body: 8_000_000 }, drain_ms: 20_000 })?
     defer handle.release()
-    log_start(settings, std.tasks.Tasks.width())
+    log_start(settings, threads)
     scope {
-        let running = fork { provide { OnWorker(gate, m, t) } { pool.run() } }
+        let running = fork { provide { OnWorker(gate, m, t, meters) } { pool.run() } }
         defer std.tasks.Task.join_ok<()>(move running)
         defer pool.close()
-        provide { Doors, Logged, http.WorkerLane.FromPool(pool) } { server.run_on_signals(signals)? }
+        provide { Doors, http.WorkerLane.FromPool(pool), Logged(meters) } { server.run_on_signals(signals)? }
     }
     let l = line("info", "stop")
     l.write()
@@ -208,6 +228,7 @@ fn serve(gate: std.sync.Mutex<std.ReadMap>, m: Model, t: Tokens) -> u8 needs { s
 layer Doors: http.App {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/health", HEALTH)?
+        b.add(.Get, "/metrics", METRICS)?
         b.add(.Get, "/v1/models", MODELS)?
         b.add(.Post, "/v1/embeddings", EMBEDDINGS, http.RoutePolicy { body_plan: .Worker })?
     }

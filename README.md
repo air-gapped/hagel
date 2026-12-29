@@ -17,7 +17,7 @@ The first one is **EmbeddingGemma 2** in 8 bits (text only), written in Blood.
 |---|---|
 | `POST /v1/embeddings` | as OpenAI's: `input` (text, texts, token numbers), `dimensions` (768, 512, 256, 128), `encoding_format` (float, base64) |
 | `GET /v1/models` | the one model |
-| `GET /health` | answers also while the model works |
+| `GET /health`, `GET /metrics` | answer also while the model works |
 
 `model` in a request is not checked. There is no login. An input may hold 8,192 tokens and 131,072 bytes.
 Put the model's own task words first yourself, for example `task: search result | query: `.
@@ -31,11 +31,17 @@ Put the model's own task words first yourself, for example `task: search result 
 ## Log
 
 Only lines of JSON, on standard output: `start` (the exact model, its sum and the settings, with what was set and what is the default), one `request` per call, `stop`, and errors.
-A request's line holds status, times, and the number of texts and tokens. It never holds the text, the embedding, or a path hagel does not know. `/health` is not logged.
+A request's line holds status, times, and the number of texts and tokens. It never holds the text, the embedding, or a path hagel does not know. `/health` and `/metrics` are not logged.
 
     {"time":"…","level":"info","msg":"request","request_id":3,"method":"POST","path":"/v1/embeddings","status":200,"ms":28.7,"wait_ms":0.9,"texts":2,"tokens":10,"longest":5,"dimensions":256,"encoding":"float"}
 
 `ms` is the whole time in hagel, `wait_ms` the part spent in the queue. `trace_id` is there when the caller sent a `traceparent`.
+
+## Metrics
+
+`GET /metrics` gives Prometheus text: requests by status, tokens, texts, time per request, time in the queue, and how many requests run and wait.
+
+The queue is there under vLLM's names too (`vllm:num_requests_waiting`, `vllm:num_requests_running`, and `vllm:kv_cache_usage_perc`, always 0), so that the [llm-d router](https://github.com/llm-d/llm-d-router) can choose between hagels, and hold requests back, as it does with vLLM.
 
 ## Build
 
@@ -71,6 +77,7 @@ So more small ones beat one big one. A text of 1,000 tokens took 1.1 seconds on 
 | `gemma.blood` | the model itself, layer by layer |
 | `serve.blood`, `main.blood` | HTTP, and the start |
 | `log.blood` | the lines of JSON |
+| `meters.blood` | the metrics |
 
 ## Thanks
 
