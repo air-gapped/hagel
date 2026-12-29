@@ -1,0 +1,51 @@
+# As many hagels as the queue needs. On top of 1-hagel.yaml. Needs KEDA in the cluster, but no Prometheus:
+# KEDA reads /metrics from every pod itself.
+#
+#   kubectl apply -n hagel -f 2-keda.yaml
+#
+# Another namespace than hagel: change it in the two addresses below too.
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: hagel
+spec:
+  scaleTargetRef: { name: hagel }
+  # Never 0: the queue is inside hagel, so with no pod nobody would count it.
+  minReplicaCount: 1
+  maxReplicaCount: 8
+  pollingInterval: 5
+  advanced:
+    # Requests waiting and at work, about three to a pod.
+    scalingModifiers:
+      formula: waiting + running
+      target: "3"
+      metricType: AverageValue
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleUp:
+          stabilizationWindowSeconds: 0
+          policies:
+            - { type: Percent, value: 100, periodSeconds: 15 }
+        scaleDown:
+          stabilizationWindowSeconds: 60
+          policies:
+            - { type: Percent, value: 50, periodSeconds: 15 }
+  triggers:
+    - type: metrics-api
+      name: waiting
+      metadata:
+        url: http://hagel.hagel.svc.cluster.local:8080/metrics
+        format: prometheus
+        valueLocation: hagel_requests_waiting
+        aggregateFromKubeServiceEndpoints: "true"
+        aggregationType: sum
+        targetValue: "3"
+    - type: metrics-api
+      name: running
+      metadata:
+        url: http://hagel.hagel.svc.cluster.local:8080/metrics
+        format: prometheus
+        valueLocation: hagel_requests_running
+        aggregateFromKubeServiceEndpoints: "true"
+        aggregationType: sum
+        targetValue: "3"

@@ -1,0 +1,75 @@
+# hagel alone. Needs no labels, operators or special rights, and passes Kubernetes' strictest Pod Security level, "restricted".
+#
+#   kubectl apply -n NAMESPACE -f 1-hagel.yaml
+#
+# The CPU must have AVX2, as nearly every server since 2015 has. Without it the pod stops at once with "SIGILL".
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hagel
+  labels: { app: hagel }
+spec:
+  # No "replicas" here, so that applying this again does not undo your own number or KEDA's.
+  selector:
+    matchLabels: { app: hagel }
+  template:
+    metadata:
+      labels: { app: hagel }
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: hagel
+          image: ghcr.io/air-gapped/hagel-embeddinggemma2:0.1.0
+          ports:
+            - { name: http, containerPort: 8080 }
+          resources:
+            # One CPU a pod is on purpose: four such pods answered 92 short questions a second, one pod with four CPUs 54.
+            # A pod works on one request at a time, so give it more CPU when each long text must be fast.
+            requests: { cpu: "1", memory: 400Mi }
+            limits: { cpu: "1", memory: 600Mi }
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 2
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+            failureThreshold: 6
+          lifecycle:
+            # Time for the cluster to stop sending before hagel stops listening. Needs Kubernetes 1.30.
+            preStop:
+              sleep: { seconds: 5 }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: hagel
+  labels: { app: hagel }
+spec:
+  selector: { app: hagel }
+  ports:
+    - { name: http, port: 8080, targetPort: http }
+---
+# hagel never calls anybody, so nothing may go out. In comes only its one port.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: hagel
+spec:
+  podSelector:
+    matchLabels: { app: hagel }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - ports:
+        - { port: http }
+  egress: []

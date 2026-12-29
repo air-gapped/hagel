@@ -1,0 +1,10 @@
+# Only for clusters with mixed CPUs that run Node Feature Discovery (it comes with NVIDIA's GPU operator):
+# keeps hagel on nodes that have what it needs.
+#
+#   kubectl patch deployment hagel -n NAMESPACE --patch-file nodes-with-avx2.yaml
+spec:
+  template:
+    spec:
+      nodeSelector:
+        feature.node.kubernetes.io/cpu-cpuid.AVX2: "true"
+        feature.node.kubernetes.io/cpu-cpuid.FMA3: "true"

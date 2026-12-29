@@ -43,6 +43,17 @@ A request's line holds status, times, and the number of texts and tokens. It nev
 
 The queue is there under vLLM's names too (`vllm:num_requests_waiting`, `vllm:num_requests_running`, and `vllm:kv_cache_usage_perc`, always 0), so that the [llm-d router](https://github.com/llm-d/llm-d-router) can choose between hagels, and hold requests back, as it does with vLLM.
 
+## In Kubernetes
+
+| File in `deploy/` | Gives |
+|---|---|
+| `1-hagel.yaml` | hagel alone: a Deployment, a Service, and a NetworkPolicy that lets nothing out |
+| `2-keda.yaml` | as many pods as the queue needs, with KEDA |
+| `3-llm-d.yaml` | the llm-d router in front, which reads each pod's queue |
+| `nodes-with-avx2.yaml` | a patch for clusters where some CPUs lack AVX2 and nodes are labelled |
+
+Each builds on the first. All pods pass the Pod Security level `restricted`: no root, no rights, nothing to write to. Only the router has a right: to read the pods in its namespace.
+
 ## Build
 
 Needs Blood 0.0.26, clang and a folder with musl. The model file (309,855,456 bytes) comes from
