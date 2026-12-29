@@ -1,0 +1,59 @@
+namespace hagel
+
+// Against llama.cpp's answers for the same file, kept in tests/known.json.
+
+@derive(std.Json)
+struct Known { text: str, tokens: Vec<u32>, embedding: Vec<f32> }
+
+const MODEL: str = "models/embeddinggemma-2-Q8_0.gguf"
+
+fn known() -> Vec<Known> needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+    std.json.decode<Vec<Known>>(std.sys.Fs.read_text("tests/known.json")?)?
+}
+
+test "each text gives the known tokens and nearly the known embedding" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let b = std.sys.Fs.read(MODEL)?
+        let m = open_model(b)
+        let t = open_tokens(b, m)
+        for k in known()? {
+            let ids = tokenize(b, t, m, std.bytes.of_str(k.text))
+            assert ids == k.tokens
+            let v = embed(b, m, ids)
+            assert dot(v, k.embedding) > 0.9995f32
+        }
+    }
+}
+
+@derive(std.Json)
+struct Row { index: u64, embedding: Vec<f32> }
+
+@derive(std.Json)
+struct Usage { prompt_tokens: u64 }
+
+@derive(std.Json)
+struct Reply { data: Vec<Row>, usage: Usage }
+
+test "a request gets one embedding per text, in order and in the size asked for" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let b = std.sys.Fs.read(MODEL)?
+        let m = open_model(b)
+        let t = open_tokens(b, m)
+        let r = answer(b, m, t, std.bytes.of_str(r#"{"model":"x","input":["hello world",[2,23391,1902,1]],"dimensions":256}"#))
+        assert r.status == 200
+        let reply = std.json.decode<Reply>(match r.body { .Text(s) => s.clone(), _ => "" })?
+        assert reply.data.len() == 2 && reply.usage.prompt_tokens == 8
+        assert reply.data[1].index == 1 && reply.data[0].embedding.len() == 256
+        assert (dot(reply.data[0].embedding, reply.data[1].embedding) - 1.0f32).abs() < 0.0001f32
+    }
+}
+
+test "a bad request is refused and never stops the program" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let b = std.sys.Fs.read(MODEL)?
+        let m = open_model(b)
+        let t = open_tokens(b, m)
+        let bad = ["", "[]", "{}", "{\"input\":", "{\"input\":7}", "{\"input\":\"\"}", "{\"input\":[]}", "{\"input\":[\"a\",1]}", "{\"input\":[[]]}", "{\"input\":[262144]}", "{\"input\":[-1]}", "{\"input\":\"a\",\"dimensions\":100}", "{\"input\":\"a\",\"encoding_format\":\"x\"}"]
+        for body in bad { assert answer(b, m, t, std.bytes.of_str(body)).status == 400 }
+    }
+}

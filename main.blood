@@ -1,0 +1,46 @@
+namespace hagel
+
+/// The model lies last in this program file, with its length in the eight bytes after it.
+fn model_bytes(map: std.ReadMap) -> [u8] from { map } {
+    let whole = map.view_of()
+    let end = whole.len() - 8
+    let size = le(whole, end, 8)
+    if size > end { whole[0..0] } else { whole[end - size..end] }
+}
+
+fn has_model(b: [u8]) -> bool { b.len() > 24 && b[0..4] == std.bytes.of_str("GGUF") }
+
+/// One line of JSON per text: the time, the token numbers and the embedding.
+fn print(b: [u8], m: Model, t: Tokens, texts: [str]) needs { std.sys.Stdio, std.tasks.Tasks } {
+    for text in texts {
+        let ids = tokenize(b, t, m, std.bytes.of_str(text))
+        let start = std.perf.now_ns()
+        let v = embed(b, m, ids)
+        let ms = (std.perf.now_ns() - start).to_f64() / 1000000.0
+        let line = "{\"ms\":$ms,\"tokens\":["
+        for i in 0..ids.len() { if i > 0 { line.push(",") }; line.push("${ids[i]}") }
+        line.push("],\"embedding\":[")
+        for i in 0..v.len() { if i > 0 { line.push(",") }; line.push("${v[i]}") }
+        line.push("]}\n")
+        std.sys.Stdio.write_out(line) ?? ()
+    }
+}
+
+/// `hagel` serves; `hagel TEXT...` prints the embeddings and ends.
+pub fn main() fails { std.sys.IoError, http.RouteConflict } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.SseHub.None, http.Ticker.None, http.PipeLane.None } {
+        let fd = std.sys.Fs.open("/proc/self/exe", std.sys.OpenHow.Read)?
+        defer std.sys.close_quiet(move fd)
+        let gate = std.sync.Mutex.new(std.sys.Fs.mmap_ro_fd(fd)?)
+        defer { let _ = (try std.ReadMap.close(std.sync.Mutex.into_inner(move gate))).ok() }
+        if !gate.with({ map => has_model(model_bytes(map)) }) {
+            std.sys.Stdio.eprintln("hagel: no model in this file; build with ./build.sh")
+            std.sys.Process.exit(2)
+        }
+        let model = gate.with({ map => open_model(model_bytes(map)) })
+        let tokens = gate.with({ map => open_tokens(model_bytes(map), model) })
+        let texts = std.os.args()
+        if texts.len() == 0 { std.sys.Process.exit(serve(gate, model, tokens)?) }
+        gate.with({ map => print(model_bytes(map), model, tokens, texts) })
+    }
+}

@@ -1,0 +1,145 @@
+namespace hagel
+
+const BLOCK: u64 = 34
+
+@inline
+fn half(b: [u8], at: u64) -> f32 { std.f16.from_bits(b[at].to_u16() | b[at + 1].to_u16() << 8).to_f32() }
+
+@inline
+fn real(b: [u8], at: u64) -> f32 { std.f32.from_bits(le(b, at, 4).to_u32()) }
+
+fn dot(a: [f32], c: [f32]) -> f32 requires a.len() == c.len() {
+    let n = a.len()
+    let (s0, s1) = (std.simd.f32x8.splat(0.0f32), std.simd.f32x8.splat(0.0f32))
+    let i = 0u64
+    while i + 16 <= n {
+        s0 = std.simd.f32x8.fma(std.simd.f32x8.load_slice(a, i), std.simd.f32x8.load_slice(c, i), s0)
+        s1 = std.simd.f32x8.fma(std.simd.f32x8.load_slice(a, i + 8), std.simd.f32x8.load_slice(c, i + 8), s1)
+        i = i + 16
+    }
+    let sum = std.simd.f32x8.reduce_add(s0 + s1)
+    while i < n { sum = sum + a[i] * c[i]; i = i + 1 }
+    sum
+}
+
+@inline(always) @overflow(wrap)
+fn block(lo: simd<i16, 16>, hi: simd<i16, 16>, x: [i16], i: u64) -> simd<f32, 8> {
+    std.simd.i32x8.to_f32(std.simd.i16x16.madd(lo, std.simd.i16x16.load_slice(x, i)) + std.simd.i16x16.madd(hi, std.simd.i16x16.load_slice(x, i + 16)))
+}
+
+/// One row of 8-bit weights times four tokens: blocks of 32 numbers with a scale each.
+fn dot_four(w: [u8], x: [i16], xs: [f32], mut out: [f32]) requires out.len() == 4 requires x.len() == xs.len() * 32 {
+    let b = xs.len() / 4
+    let k = b * 32
+    let (x0, x1, x2, x3) = (x[0..k], x[k..2 * k], x[2 * k..3 * k], x[3 * k..4 * k])
+    let (s0, s1, s2, s3) = (xs[0..b], xs[b..2 * b], xs[2 * b..3 * b], xs[3 * b..4 * b])
+    let zero = std.simd.f32x8.splat(0.0f32)
+    let (a0, a1, a2, a3) = (zero, zero, zero, zero)
+    for p in 0..b {
+        let (at, i) = (p * BLOCK, p * 32)
+        let s = half(w, at)
+        let lo = std.simd.i16x16.widen_i8(std.simd.i8x16.load(w, at + 2))
+        let hi = std.simd.i16x16.widen_i8(std.simd.i8x16.load(w, at + 18))
+        a0 = std.simd.f32x8.fma(block(lo, hi, x0, i), std.simd.f32x8.splat(s * s0[p]), a0)
+        a1 = std.simd.f32x8.fma(block(lo, hi, x1, i), std.simd.f32x8.splat(s * s1[p]), a1)
+        a2 = std.simd.f32x8.fma(block(lo, hi, x2, i), std.simd.f32x8.splat(s * s2[p]), a2)
+        a3 = std.simd.f32x8.fma(block(lo, hi, x3, i), std.simd.f32x8.splat(s * s3[p]), a3)
+    }
+    out[0] = std.simd.f32x8.reduce_add(a0)
+    out[1] = std.simd.f32x8.reduce_add(a1)
+    out[2] = std.simd.f32x8.reduce_add(a2)
+    out[3] = std.simd.f32x8.reduce_add(a3)
+}
+
+@overflow(wrap)
+fn shrink(x: [f32], mut q: [i16], mut scale: [f32]) {
+    for p in 0..scale.len() {
+        let top = 0.0f32
+        for i in p * 32..p * 32 + 32 { let v = x[i].abs(); if v > top { top = v } }
+        let d = top / 127.0f32
+        let inverse = if d > 0.0f32 { 1.0f32 / d } else { 0.0f32 }
+        for i in p * 32..p * 32 + 32 {
+            let r = x[i] * inverse + 12582912.0f32
+            q[i] = (r.to_bits() - 0x4b40_0000u32).to_u16().to_i16()
+        }
+        scale[p] = d.to_f16().to_f32()
+    }
+}
+
+const PART: u64 = 64
+
+/// Memory used again and again: the tokens in whole numbers, and the answer row by row.
+struct Room { q: Vec<i16>, scale: Vec<f32>, side: Vec<f32> }
+
+fn Room.new(n: u64) -> Room {
+    let four = (n + 3) / 4 * 4
+    Room { q: Vec.filled(four * 2048, 0i16), scale: Vec.filled(four * 64, 0.0f32), side: Vec.filled(four * 12288, 0.0f32) }
+}
+
+/// x holds n tokens of w.k numbers; y gets n tokens of w.m numbers.
+fn times(b: [u8], w: Tensor, x: [f32], n: u64, mut room: Room, mut y: [f32]) needs { std.tasks.Tasks } {
+    let (k, m, kb) = (w.k, w.m, w.k / 32)
+    let four = (n + 3) / 4 * 4
+    let whole = w.kind == 8
+    if whole { shrink(x[0..n * k], mut room.q.items.slice_mut(0, n * k), mut room.scale.items.slice_mut(0, n * kb)) }
+    let (q, scale) = (room.q.view_of(), room.scale.view_of())
+    std.tasks.par_for_chunks_mut(mut room.side.items.slice_mut(0, four * m), PART * four) { part, mut out =>
+        let rows = out.len() / four
+        if whole {
+            let line = kb * BLOCK
+            let from = w.at + part * PART * line
+            for g in 0..four / 4 {
+                let t = g * 4
+                for r in 0..rows { dot_four(b[from + r * line..from + r * line + line], q[t * k..(t + 4) * k], scale[t * kb..(t + 4) * kb], mut out[r * four + t..r * four + t + 4]) }
+            }
+        } else {
+            let row: Vec<f32> = Vec.filled(k, 0.0f32)
+            for r in 0..rows {
+                for i in 0..k { row[i] = std.f32.from_bits(le(b, w.at + ((part * PART + r) * k + i) * 2, 2).to_u32() << 16) }
+                for t in 0..n { out[r * four + t] = dot(row, x[t * k..t * k + k]) }
+            }
+        }
+    }
+    let side = room.side.view_of()
+    for t in 0..n {
+        for r in 0..m { y[t * m + r] = side[r * four + t] }
+    }
+}
+
+/// Every group/// Every group of d numbers to the same strength, then times the learnt weights, if any.
+fn norm(mut x: [f32], d: u64, weight: [f32]) {
+    for t in 0..x.len() / d {
+        let from = t * d
+        let scale = 1.0f32 / (dot(x[from..from + d], x[from..from + d]) / d.to_f32() + 0.000001f32).sqrt()
+        if weight.len() == 0 { for i in 0..d { x[from + i] = x[from + i] * scale } } else { for i in 0..d { x[from + i] = x[from + i] * scale * weight[i] } }
+    }
+}
+
+fn numbers(b: [u8], w: Tensor) -> Vec<f32> {
+    let v: Vec<f32> = Vec.with_capacity(w.k)
+    for i in 0..w.k { v.push(real(b, w.at + i * 4)) }
+    v
+}
+
+@inline @overflow(wrap)
+fn exp_fast(x: f32) -> f32 {
+    let v = if x < -87.0f32 { -87.0f32 } else if x > 87.0f32 { 87.0f32 } else { x }
+    let r = v * 1.44269504f32 + 12582912.0f32
+    let k = r - 12582912.0f32
+    let f = v - k * 0.693145752f32 - k * 0.00000142860677f32
+    let p = 1.0f32 + f * (1.0f32 + f * (0.5f32 + f * (0.166666667f32 + f * (0.0416666667f32 + f * (0.00833333333f32 + f * 0.00138888889f32)))))
+    std.f32.from_bits(p.to_bits() + ((r.to_bits() - 0x4b40_0000u32) << 23))
+}
+
+/// GELU (tanh form) of a, times c.
+fn gelu_times(mut a: [f32], c: [f32]) requires a.len() == c.len() {
+    for i in 0..a.len() {
+        let x = a[i]
+        let u = 0.7978845608f32 * (x + 0.044715f32 * x * x * x)
+        a[i] = x / (1.0f32 + exp_fast(-2.0f32 * u)) * c[i]
+    }
+}
+
+fn add(mut x: [f32], h: [f32]) requires x.len() == h.len() { for i in 0..x.len() { x[i] = x[i] + h[i] } }
+
+fn copy(mut x: [f32], h: [f32]) requires x.len() == h.len() { for i in 0..x.len() { x[i] = h[i] } }

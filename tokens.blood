@@ -1,0 +1,101 @@
+namespace hagel
+
+/// Text to numbers, the way Gemma does it: single characters, then the best pair joined, again and again.
+struct Tokens { words: Vec<u32>, pairs: Vec<u32>, bytes: Vec<u32> }
+
+const FREE: u32 = 0xffff_ffffu32
+
+fn place(b: [u8], table: [u32], at: [u64], key: [u8]) -> u64 {
+    let mask = table.len() - 1
+    let i = std.hash.wyhash(key, 0) & mask
+    while table[i] != FREE && piece(b, at[table[i].to_u64()]) != key { i = (i + 1) & mask }
+    i
+}
+
+fn index(b: [u8], at: [u64], size: u64, keep_first: bool) -> Vec<u32> {
+    let table: Vec<u32> = Vec.filled(size, FREE)
+    for i in 0..at.len() {
+        let p = place(b, table, at, piece(b, at[i]))
+        if table[p] == FREE || !keep_first { table[p] = i.to_u32() }
+    }
+    table
+}
+
+fn open_tokens(b: [u8], m: Model) -> Tokens {
+    let words = index(b, m.pieces, 1 << 20, false)
+    let pairs = index(b, m.merges, 1 << 21, true)
+    let bytes: Vec<u32> = Vec.new()
+    let hex = std.bytes.of_str("0123456789ABCDEF")
+    for i in 0..256u64 {
+        let name = [60u8, 48u8, 120u8, hex[i / 16], hex[i % 16], 62u8]
+        bytes.push(words[place(b, words, m.pieces, name)])
+    }
+    Tokens { words, pairs, bytes }
+}
+
+@derive(Copy)
+struct Part { from: u64, len: u64 }
+
+fn rank(b: [u8], t: Tokens, m: Model, text: [u8], x: Part, y: Part) -> u32 {
+    let key: Vec<u8> = Vec.with_capacity(x.len + y.len + 1)
+    for i in x.from..x.from + x.len { key.push(text[i]) }
+    key.push(32u8)
+    for i in y.from..y.from + y.len { key.push(text[i]) }
+    t.pairs[place(b, t.pairs, m.merges, key)]
+}
+
+fn join_word(b: [u8], t: Tokens, m: Model, text: [u8], mut out: Vec<u32>) {
+    let parts: Vec<Part> = Vec.new()
+    let i = 0u64
+    while i < text.len() {
+        let c = text[i]
+        let n = if c < 0x80 { 1u64 } else if c < 0xe0 { 2u64 } else if c < 0xf0 { 3u64 } else { 4u64 }
+        if n > text.len() - i { n = text.len() - i }
+        parts.push(Part { from: i, len: n })
+        i = i + n
+    }
+    let ranks: Vec<u32> = Vec.new()
+    for j in 1..parts.len() { ranks.push(rank(b, t, m, text, parts[j - 1], parts[j])) }
+    loop {
+        let (best, where_) = (FREE, 0u64)
+        for j in 0..ranks.len() { if ranks[j] < best { best = ranks[j]; where_ = j } }
+        if best == FREE { break }
+        parts[where_].len = parts[where_].len + parts[where_ + 1].len
+        let _ = (try parts.remove(where_ + 1)).ok()
+        let _ = (try ranks.remove(where_)).ok()
+        if where_ > 0 { ranks[where_ - 1] = rank(b, t, m, text, parts[where_ - 1], parts[where_]) }
+        if where_ < ranks.len() { ranks[where_] = rank(b, t, m, text, parts[where_], parts[where_ + 1]) }
+    }
+    for p in parts {
+        let id = t.words[place(b, t.words, m.pieces, text[p.from..p.from + p.len])]
+        if id != FREE { out.push(id) } else { for j in p.from..p.from + p.len { out.push(t.bytes[text[j].to_u64()]) } }
+    }
+}
+
+/// Does a word begin here? No piece in Gemma's list goes on past a letter and a space, save "> </",
+/// so each word can be read alone, and a long text takes no longer per word than a short one.
+fn new_word(text: [u8], i: u64) -> bool {
+    if i < 3 || i + 3 > text.len() || !is_space(text, i) { return false }
+    !is_space(text, i - 3) && text[i - 1] != 62u8
+}
+
+fn is_space(text: [u8], i: u64) -> bool { text[i] == 0xe2u8 && text[i + 1] == 0x96u8 && text[i + 2] == 0x81u8 }
+
+fn tokenize(b: [u8], t: Tokens, m: Model, raw: [u8]) -> Vec<u32> {
+    let text: Vec<u8> = Vec.with_capacity(raw.len() * 2)
+    for c in raw {
+        if c == 32u8 { text.push(0xe2u8); text.push(0x96u8); text.push(0x81u8) } else { text.push(c) }
+    }
+    let out: Vec<u32> = [2u32]
+    let start = 0u64
+    while start < text.len() {
+        let newline = text[start] == 10u8
+        let end = start + 1
+        while end < text.len() && (text[end] == 10u8) == newline && !(new_word(text, end)) { end = end + 1 }
+        let whole = if newline { t.words[place(b, t.words, m.pieces, text[start..end])] } else { FREE }
+        if whole != FREE { out.push(whole) } else { join_word(b, t, m, text[start..end], mut out) }
+        start = end
+    }
+    out.push(1u32)
+    out
+}

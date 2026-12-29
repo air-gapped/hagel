@@ -1,0 +1,126 @@
+namespace hagel
+
+const LAYERS: u64 = 24
+
+/// The place of a token: turn each pair of numbers by an angle that grows with the place.
+fn turn(mut x: [f32], angles: [f32], heads: u64, d: u64) {
+    let h = d / 2
+    for g in 0..x.len() / d {
+        let (at, a) = (g * d, g / heads * d)
+        for z in 0..h {
+            let (p, q, c, s) = (x[at + z], x[at + h + z], angles[a + z], angles[a + h + z])
+            x[at + z] = p * c - q * s
+            x[at + h + z] = p * s + q * c
+        }
+    }
+}
+
+fn angles(n: u64, d: u64, base: f64) -> Vec<f32> {
+    let out: Vec<f32> = Vec.filled(n * d, 0.0f32)
+    for z in 0..d / 2 {
+        let step = base.pow(-2.0 * z.to_f64() / d.to_f64())
+        for t in 0..n {
+            let angle = t.to_f64() * step
+            out[t * d + z] = angle.cos().to_f32()
+            out[t * d + d / 2 + z] = angle.sin().to_f32()
+        }
+    }
+    out
+}
+
+fn attend(q: [f32], k: [f32], v: [f32], n: u64, kv: u64, d: u64, window: u64, mut out: [f32]) needs { std.tasks.Tasks } {
+    std.tasks.par_for_chunks_mut(mut out, d) { at, mut o =>
+        let (t, head) = (at / 4, at % 4 / (4 / kv))
+        let lo = if t > window { t - window } else { 0 }
+        let hi = if t + window + 1 < n { t + window + 1 } else { n }
+        let score: Vec<f32> = Vec.with_capacity(hi - lo)
+        let top = -1.0e30f32
+        for s in lo..hi {
+            let from = (s * kv + head) * d
+            let x = dot(q[at * d..at * d + d], k[from..from + d])
+            if x > top { top = x }
+            score.push(x)
+        }
+        let total = 0.0f32
+        for z in 0..d { o[z] = 0.0f32 }
+        for i in 0..score.len() {
+            score[i] = exp_fast(score[i] - top)
+            total = total + score[i]
+        }
+        for s in lo..hi {
+            let (p, from) = (score[s - lo] / total, (s * kv + head) * d)
+            for z in 0..d { o[z] = o[z] + p * v[from + z] }
+        }
+    }
+}
+
+fn embed(b: [u8], m: Model, ids: [u32]) -> Vec<f32> needs { std.tasks.Tasks } {
+    let n = ids.len()
+    let words = m.find("token_embd.weight")
+    let x: Vec<f32> = Vec.with_capacity(n * 512)
+    let root = 512.0f32.sqrt()
+    for id in ids {
+        for p in 0..16u64 {
+            let at = m.tensors[words].at + (id.to_u64() * 16 + p) * BLOCK
+            let scale = half(b, at) * root
+            for i in 0..32u64 { x.push(b[at + 2 + i].to_i8().to_f32() * scale) }
+        }
+    }
+    let room = Room.new(n)
+    let extra: Vec<f32> = Vec.filled(n * LAYERS * 512, 0.0f32)
+    times(b, m.tensors[m.find("per_layer_model_proj.weight")], x, n, mut room, mut extra)
+    for i in 0..extra.len() { extra[i] = extra[i] / root }
+    norm(mut extra, 512, numbers(b, m.tensors[m.find("per_layer_proj_norm.weight")]))
+    let h: Vec<f32> = Vec.filled(n * 512, 0.0f32)
+    let k: Vec<f32> = Vec.filled(n * 512, 0.0f32)
+    let v: Vec<f32> = Vec.filled(n * 512, 0.0f32)
+    let wide: Vec<f32> = Vec.filled(n * 2048, 0.0f32)
+    let gate: Vec<f32> = Vec.filled(n * 2048, 0.0f32)
+    let near = angles(n, 256, 10000.0)
+    let far = angles(n, 512, 1000000.0)
+    for l in 0..LAYERS {
+        let full = l % 6 == 5
+        let (d, kv) = if full { (512u64, 1u64) } else { (256u64, 2u64) }
+        let place = if full { far.view_of() } else { near.view_of() }
+        copy(mut h, x)
+        norm(mut h, 512, m.layer_numbers(b, l, "attn_norm"))
+        times(b, m.layer(l, "attn_k"), h, n, mut room, mut k)
+        times(b, m.layer(l, "attn_v"), h, n, mut room, mut v)
+        times(b, m.layer(l, "attn_q"), h, n, mut room, mut wide[0..n * 4 * d])
+        norm(mut wide[0..n * 4 * d], d, m.layer_numbers(b, l, "attn_q_norm"))
+        norm(mut k, d, m.layer_numbers(b, l, "attn_k_norm"))
+        norm(mut v, d, [])
+        turn(mut wide[0..n * 4 * d], place, 4, d)
+        turn(mut k, place, kv, d)
+        attend(wide, k, v, n, kv, d, if full { n } else { 512 }, mut gate[0..n * 4 * d])
+        times(b, m.layer(l, "attn_output"), gate, n, mut room, mut h)
+        norm(mut h, 512, m.layer_numbers(b, l, "post_attention_norm"))
+        add(mut x, h)
+        copy(mut h, x)
+        norm(mut h, 512, m.layer_numbers(b, l, "ffn_norm"))
+        times(b, m.layer(l, "ffn_up"), h, n, mut room, mut wide)
+        times(b, m.layer(l, "ffn_gate"), h, n, mut room, mut gate)
+        gelu_times(mut gate, wide)
+        times(b, m.layer(l, "ffn_down"), gate, n, mut room, mut h)
+        norm(mut h, 512, m.layer_numbers(b, l, "post_ffw_norm"))
+        add(mut x, h)
+        times(b, m.layer(l, "inp_gate"), x, n, mut room, mut h)
+        for t in 0..n { gelu_times(mut h[t * 512..t * 512 + 512], extra[(t * LAYERS + l) * 512..(t * LAYERS + l) * 512 + 512]) }
+        times(b, m.layer(l, "proj"), h, n, mut room, mut k)
+        norm(mut k, 512, m.layer_numbers(b, l, "post_norm"))
+        add(mut x, k)
+        let scale = real(b, m.layer(l, "layer_output_scale").at)
+        for i in 0..x.len() { x[i] = x[i] * scale }
+    }
+    norm(mut x, 512, numbers(b, m.tensors[m.find("output_norm.weight")]))
+    times(b, m.tensors[m.find("output.weight")], x, n, mut room, mut wide)
+    let out: Vec<f32> = Vec.filled(768, 0.0f32)
+    for t in 0..n { add(mut out, wide[t * 768..t * 768 + 768]) }
+    let size = dot(out, out).sqrt()
+    for i in 0..768 { out[i] = out[i] / size }
+    out
+}
+
+fn Model.layer(m: Model, l: u64, name: str) -> view Tensor { m.tensors[m.find("blk.$l.$name.weight")] }
+
+fn Model.layer_numbers(m: Model, b: [u8], l: u64, name: str) -> Vec<f32> { numbers(b, m.layer(l, name)) }

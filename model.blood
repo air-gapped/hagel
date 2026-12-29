@@ -1,0 +1,79 @@
+namespace hagel
+
+/// The model file (GGUF): where each tensor and each piece of text lies in it.
+struct Tensor { name: str, at: u64, kind: u32, k: u64, m: u64 }
+
+struct Model { tensors: Vec<Tensor>, pieces: Vec<u64>, merges: Vec<u64> }
+
+struct Reader { at: u64 }
+
+fn le(b: [u8], at: u64, n: u64) -> u64 {
+    let v = 0u64
+    for i in 0..n { v = v | b[at + i].to_u64() << (8 * i) }
+    v
+}
+
+fn Reader.int(mut r: Reader, b: [u8], n: u64) -> u64 {
+    let v = le(b, r.at, n)
+    r.at = r.at + n
+    v
+}
+
+fn Reader.skip_text(mut r: Reader, b: [u8]) -> u64 {
+    let start = r.at
+    let n = r.int(b, 8)
+    r.at = r.at + n
+    start
+}
+
+/// A piece of text: its length in eight bytes, then the text.
+fn piece(b: [u8], at: u64) -> [u8] { b[at + 8..at + 8 + le(b, at, 8)] }
+
+fn width_of(kind: u64) -> u64 {
+    if kind == 0 || kind == 1 || kind == 7 { 1 } else if kind == 2 || kind == 3 { 2 } else if kind <= 6 { 4 } else { 8 }
+}
+
+fn open_model(b: [u8]) -> Model {
+    let r = Reader { at: 8 }
+    let (tensors, keys) = (r.int(b, 8), r.int(b, 8))
+    let model = Model { tensors: Vec.new(), pieces: Vec.new(), merges: Vec.new() }
+    for i in 0..keys {
+        let key = piece(b, r.skip_text(b))
+        let kind = r.int(b, 4)
+        if kind == 8 {
+            let _ = r.skip_text(b)
+        } else if kind == 9 {
+            let (of, n) = (r.int(b, 4), r.int(b, 8))
+            if of == 8 {
+                let at: Vec<u64> = Vec.with_capacity(n)
+                for j in 0..n { at.push(r.skip_text(b)) }
+                if key == std.bytes.of_str("tokenizer.ggml.tokens") { model.pieces = move at } else if key == std.bytes.of_str("tokenizer.ggml.merges") { model.merges = move at }
+            } else {
+                r.at = r.at + n * width_of(of)
+            }
+        } else {
+            r.at = r.at + width_of(kind)
+        }
+    }
+    for i in 0..tensors {
+        let at = r.skip_text(b)
+        let name = std.text.from_utf8_slice(piece(b, at)) ?? ""
+        let dims = r.int(b, 4)
+        let (k, m) = (1u64, 1u64)
+        for d in 0..dims {
+            let size = r.int(b, 8)
+            if d == 0 { k = size } else { m = m * size }
+        }
+        let kind = r.int(b, 4).to_u32()
+        model.tensors.push(Tensor { name, at: r.int(b, 8), kind, k, m })
+    }
+    let base = (r.at + 31) / 32 * 32
+    for i in 0..model.tensors.len() { model.tensors[i].at = model.tensors[i].at + base }
+    model
+}
+
+fn Model.find(m: Model, name: str) -> u64 {
+    let i = 0u64
+    while m.tensors[i].name != name { i = i + 1 }
+    i
+}

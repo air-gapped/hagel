@@ -1,0 +1,66 @@
+# hagel
+
+One model, one file, one job. A hagel is a single program for Linux x86-64 with its model inside: no libraries, no plugins, no files beside it, no GPU. Start as many as you have CPU to spare.
+
+*Hagel* is Swedish for hail: small, hard, and it comes in numbers.
+
+The first one is **EmbeddingGemma 2** in 8 bits (text only), written in Blood.
+
+## Use
+
+    dist/hagel-embeddinggemma2                 # serves on http://127.0.0.1:8080
+    dist/hagel-embeddinggemma2 "a text" "more" # prints one line of JSON per text
+
+    curl http://127.0.0.1:8080/v1/embeddings -d '{"input": ["a text", "more"]}'
+
+| Call | |
+|---|---|
+| `POST /v1/embeddings` | as OpenAI's: `input` (text, texts, token numbers), `dimensions` (768, 512, 256, 128), `encoding_format` (float, base64) |
+| `GET /v1/models` | the one model |
+| `GET /health` | answers also while the model works |
+
+`model` in a request is not checked. There is no login. An input may hold 8,192 tokens and 131,072 bytes.
+Put the model's own task words first yourself, for example `task: search result | query: `.
+
+| Setting | Default |
+|---|---|
+| `HAGEL_LISTEN` | `127.0.0.1` (the container sets `0.0.0.0`) |
+| `HAGEL_PORT` | `8080` |
+| `BLOOD_THREADS` | the CPUs it may use; a container's CPU limit counts |
+
+## Build
+
+Needs Blood 0.0.26, clang and a folder with musl. The model file (309,855,456 bytes) comes from
+[ggml-org/embeddinggemma-2-GGUF](https://huggingface.co/ggml-org/embeddinggemma-2-GGUF) and goes in `models/`; `build.sh` checks its sum.
+
+    BLOOD_MUSL_SYSROOT=/path/to/musl ./build.sh
+    podman build -t hagel-embeddinggemma2 .
+    blood test
+
+## Measured
+
+2026-12-29, on an Intel Core Ultra 9 285H, a question of 12 tokens, two to eight requests at a time:
+
+| | requests a second |
+|---|---|
+| one container, 1 CPU | 19 |
+| one container, 2 CPU | 31 |
+| one container, 4 CPU | 49 |
+| four containers, 1 CPU each | 70 |
+
+So more small ones beat one big one. Long texts are slow: 1,000 tokens took 2.6 seconds on six cores.
+
+## Files
+
+| File | Holds |
+|---|---|
+| `model.blood` | finding the tensors in the model file (GGUF) |
+| `tokens.blood` | text to token numbers |
+| `maths.blood` | the sums |
+| `gemma.blood` | the model itself, layer by layer |
+| `serve.blood`, `main.blood` | HTTP, and the start |
+
+## Thanks
+
+The model is Google's, under Apache 2.0. The order of the sums was learnt from
+[embeddinggemma.c](https://github.com/QuixiAI/embeddinggemma.c) (MIT); the known answers in `tests/known.json` come from there, made with llama.cpp.

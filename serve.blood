@@ -1,0 +1,173 @@
+namespace hagel
+
+const NAME: str = "embeddinggemma-2"
+const MAX_TOKENS: u64 = 8192
+const MAX_TEXTS: u64 = 2048
+const MAX_BYTES: u64 = 131_072
+const MODELS: u32 = 1
+const EMBEDDINGS: u32 = 2
+const HEALTH: u32 = 3
+
+/// What the caller did wrong, said the way OpenAI says it.
+pub struct Wrong { say: str, param: str }
+
+@derive(std.Json)
+struct Problem { message: str, type: str, param: str, code: Option<str> }
+
+@derive(std.Json)
+struct Problems { error: Problem }
+
+fn refuse(status: u16, w: Wrong) -> http.Response {
+    http.Response.json(status, Problems { error: Problem { message: w.say.clone(), type: "invalid_request_error", param: w.param.clone(), code: .None } })
+}
+
+struct Order { ids: Vec<Vec<u32>>, size: u64, base64: bool }
+
+fn wrong(say: str, param: str) -> Wrong { Wrong { say: say.clone(), param: param.clone() } }
+
+/// "input" is a text, a list of texts, a list of token numbers, or a list of such lists.
+fn read_order(b: [u8], m: Model, t: Tokens, body: [u8]) -> Order fails { Wrong, std.json.Bad } {
+    let c = std.json.Cursor.new(body)
+    if !(c.kind()? is .Object) { fail wrong("the body must be a JSON object", "body") }
+    let size = c.opt_u64("dimensions")? ?? 768
+    if !(size == 768 || size == 512 || size == 256 || size == 128) { fail wrong("dimensions must be 768, 512, 256 or 128", "dimensions") }
+    let format = c.str_or("encoding_format", "float")?
+    if format != "float" && format != "base64" { fail wrong("encoding_format must be float or base64", "encoding_format") }
+    let .Some(input) = c.opt_field("input")? else { fail wrong("input is missing", "input") }
+    let ids: Vec<Vec<u32>> = Vec.new()
+    match input.kind()? {
+        .Str => ids.push(text_ids(b, m, t, input.as_str()?)?)
+        .Array => {
+            let each = input
+            let numbers: Vec<u32> = Vec.new()
+            while each.next_elem()? is .Some(one) {
+                if ids.len() == MAX_TEXTS || numbers.len() > MAX_TOKENS { fail wrong("too many items in input", "input") }
+                match one.kind()? {
+                    .Str => ids.push(text_ids(b, m, t, one.as_str()?)?)
+                    .Number => numbers.push(token(one)?)
+                    .Array => {
+                        let inner = one
+                        let list: Vec<u32> = Vec.new()
+                        while inner.next_elem()? is .Some(n) {
+                            if list.len() > MAX_TOKENS { fail wrong("an input is longer than $MAX_TOKENS tokens", "input") }
+                            list.push(token(n)?)
+                        }
+                        ids.push(list)
+                    }
+                    _ => fail wrong("input must be text or token numbers", "input")
+                }
+            }
+            if numbers.len() > 0 {
+                if ids.len() > 0 { fail wrong("input mixes text and numbers", "input") }
+                ids.push(numbers)
+            }
+        }
+        _ => fail wrong("input must be text or token numbers", "input")
+    }
+    if ids.len() == 0 { fail wrong("input is empty", "input") }
+    for list in ids {
+        if list.len() == 0 { fail wrong("an input is empty", "input") }
+        if list.len() > MAX_TOKENS { fail wrong("an input is longer than $MAX_TOKENS tokens", "input") }
+    }
+    Order { ids, size, base64: format == "base64" }
+}
+
+fn token(c: std.json.Cursor) -> u32 fails { Wrong, std.json.Bad } {
+    let n = c.as_u64()?
+    if n >= 262_144 { fail wrong("no such token: $n", "input") }
+    n.to_u32()
+}
+
+fn text_ids(b: [u8], m: Model, t: Tokens, text: str) -> Vec<u32> fails { Wrong } {
+    if text.len() == 0 { fail wrong("an input is empty", "input") }
+    if text.len() > MAX_BYTES { fail wrong("an input is longer than $MAX_BYTES bytes", "input") }
+    tokenize(b, t, m, std.bytes.of_str(text))
+}
+
+fn answer(b: [u8], m: Model, t: Tokens, body: [u8]) -> http.Response needs { std.tasks.Tasks } {
+    let order = try { read_order(b, m, t, body)? } catch {
+        Wrong { say, param } => return refuse(400, wrong(say, param))
+        std.json.Bad { .. } => return refuse(400, wrong("the body is not the JSON this call takes", "body"))
+    }
+    let out = "{\"object\":\"list\",\"data\":["
+    let used = 0u64
+    for i in 0..order.ids.len() {
+        let v = embed(b, m, order.ids[i])
+        used = used + order.ids[i].len()
+        let size = dot(v[0..order.size], v[0..order.size]).sqrt()
+        if i > 0 { out.push(",") }
+        out.push("{\"object\":\"embedding\",\"index\":$i,\"embedding\":")
+        if order.base64 {
+            let raw: Vec<u8> = Vec.with_capacity(order.size * 4)
+            for z in 0..order.size { raw.push_u32_le((v[z] / size).to_bits()) }
+            out.push("\"")
+            let text: Vec<u8> = Vec.filled(std.enc.base64_encoded_len(raw.len(), .Standard), 0u8)
+            let _ = std.enc.base64_encode_into(raw, .Standard, mut text)
+            out.push(std.text.from_utf8_slice(text) ?? "")
+            out.push("\"")
+        } else {
+            out.push("[")
+            for z in 0..order.size {
+                if z > 0 { out.push(",") }
+                out.push("${v[z] / size}")
+            }
+            out.push("]")
+        }
+        out.push("}")
+    }
+    out.push("],\"model\":\"$NAME\",\"usage\":{\"prompt_tokens\":$used,\"total_tokens\":$used}}")
+    http.Response.text(200, out).with_content_type("application/json")
+}
+
+/// Embeddings are worked out here, beside the loop that answers /health.
+layer OnWorker(gate: std.sync.Mutex<std.ReadMap>, m: Model, t: Tokens): http.WorkerHandler needs { std.tasks.Tasks } {
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome { .Reply(gate.with({ map => answer(model_bytes(map), m, t, req.body_bytes()) })) }
+}
+
+fn serve(gate: std.sync.Mutex<std.ReadMap>, m: Model, t: Tokens) -> u8 needs { std.sys.Host, http.SseHub, http.Ticker, http.PipeLane, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
+    let listen = std.sys.Env.var("HAGEL_LISTEN") ?? "127.0.0.1"
+    let port = std.num.parse_u64(std.sys.Env.var("HAGEL_PORT") ?? "8080") catch { _ => 0 }
+    let ip = std.sys.Ipv4Addr.parse(listen) catch {
+        _ => {
+            std.sys.Stdio.eprintln("HAGEL_LISTEN needs one IPv4 address")
+            return 2
+        }
+    }
+    if port == 0 || port > 65535 {
+        std.sys.Stdio.eprintln("HAGEL_PORT needs a port number")
+        return 2
+    }
+    let pool = http.WorkerPool.new(http.WorkerConfig { offload: http.OffloadOptions { max_in_flight: 64 }, workers: 1, max_response_bytes: 64_000_000 }) catch {
+        _ => {
+            std.sys.Stdio.eprintln("cannot start the worker")
+            return 1
+        }
+    }
+    defer pool.release()
+    let signals = std.sys.Signals.open([.Int, .Term])?
+    defer signals.close() ?? ()
+    let (server, handle) = http.BoundServer.bind(http.ServerConfig { addr: ip.bits(), port: port.to_u16(), config: http.Config { max_body: 8_000_000 }, drain_ms: 20_000 })?
+    defer handle.release()
+    std.sys.Stdio.eprintln("hagel: $NAME on http://$listen:$port/v1/embeddings")
+    scope {
+        let running = fork { provide { OnWorker(gate, m, t) } { pool.run() } }
+        defer std.tasks.Task.join_ok<()>(move running)
+        defer pool.close()
+        provide { Doors, http.Exchange.FromApp, http.WorkerLane.FromPool(pool) } { server.run_on_signals(signals)? }
+    }
+    0
+}
+
+layer Doors: http.App {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/health", HEALTH)?
+        b.add(.Get, "/v1/models", MODELS)?
+        b.add(.Post, "/v1/embeddings", EMBEDDINGS, http.RoutePolicy { body_plan: .Worker })?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(no) { return no }
+        if req.route_id == HEALTH { return http.Response.text(200, "ok\n") }
+        http.Response.text(200, "{\"object\":\"list\",\"data\":[{\"id\":\"$NAME\",\"object\":\"model\",\"created\":0,\"owned_by\":\"google\"}]}").with_content_type("application/json")
+    }
+}
