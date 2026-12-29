@@ -25,7 +25,7 @@ Put the model's own task words first yourself, for example `task: search result 
 | Setting | Default |
 |---|---|
 | `HAGEL_LISTEN` | `127.0.0.1` (the container sets `0.0.0.0`) |
-| `HAGEL_PORT` | `8080` |
+| `HAGEL_LISTEN_PORT` | `8080` |
 | `BLOOD_THREADS` | the CPUs it may use; a container's CPU limit counts |
 
 ## Build

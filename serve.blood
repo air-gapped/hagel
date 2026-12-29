@@ -126,7 +126,8 @@ layer OnWorker(gate: std.sync.Mutex<std.ReadMap>, m: Model, t: Tokens): http.Wor
 
 fn serve(gate: std.sync.Mutex<std.ReadMap>, m: Model, t: Tokens) -> u8 needs { std.sys.Host, http.SseHub, http.Ticker, http.PipeLane, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
     let listen = std.sys.Env.var("HAGEL_LISTEN") ?? "127.0.0.1"
-    let port = std.num.parse_u64(std.sys.Env.var("HAGEL_PORT") ?? "8080") ?? 0
+    // Not HAGEL_PORT: Kubernetes sets that itself, to tcp://…, when a Service is called hagel.
+    let port = std.num.parse_u64(std.sys.Env.var("HAGEL_LISTEN_PORT") ?? "8080") ?? 0
     let ip = std.sys.Ipv4Addr.parse(listen) catch {
         _ => {
             std.sys.Stdio.eprintln("HAGEL_LISTEN needs one IPv4 address")
@@ -134,7 +135,7 @@ fn serve(gate: std.sync.Mutex<std.ReadMap>, m: Model, t: Tokens) -> u8 needs { s
         }
     }
     if port == 0 || port > 65535 {
-        std.sys.Stdio.eprintln("HAGEL_PORT needs a port number")
+        std.sys.Stdio.eprintln("HAGEL_LISTEN_PORT needs a port number")
         return 2
     }
     let pool = http.WorkerPool.new(http.WorkerConfig { offload: http.OffloadOptions { max_in_flight: 64 }, workers: 1, max_response_bytes: 64_000_000 }) catch {
