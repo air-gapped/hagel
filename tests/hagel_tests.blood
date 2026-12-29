@@ -54,8 +54,10 @@ test "a request gets one embedding per text, in order and in the size asked for"
         let b = std.sys.Fs.read(MODEL)?
         let m = open_model(b)
         let t = open_tokens(b, m)
-        let r = answer(b, m, t, std.bytes.of_str(r#"{"model":"x","input":["hello world",[2,23391,1902,1]],"dimensions":256}"#))
+        let facts = Facts {}
+        let r = answer(b, m, t, std.bytes.of_str(r#"{"model":"x","input":["hello world",[2,23391,1902,1]],"dimensions":256}"#), mut facts)
         assert r.status == 200
+        assert facts.texts == 2 && facts.tokens == 8 && facts.longest == 4 && facts.size == 256 && facts.wrong == ""
         let reply = std.json.decode<Reply>(match r.body { .Text(s) => s.clone(), _ => "" })?
         assert reply.data.len() == 2 && reply.usage.prompt_tokens == 8
         assert reply.data[1].index == 1 && reply.data[0].embedding.len() == 256
@@ -69,6 +71,14 @@ test "a bad request is refused and never stops the program" {
         let m = open_model(b)
         let t = open_tokens(b, m)
         let bad = ["", "[]", "{}", "{\"input\":", "{\"input\":7}", "{\"input\":\"\"}", "{\"input\":[]}", "{\"input\":[\"a\",1]}", "{\"input\":[[]]}", "{\"input\":[262144]}", "{\"input\":[-1]}", "{\"input\":\"a\",\"dimensions\":100}", "{\"input\":\"a\",\"encoding_format\":\"x\"}"]
-        for body in bad { assert answer(b, m, t, std.bytes.of_str(body)).status == 400 }
+        for body in bad {
+            let facts = Facts {}
+            assert answer(b, m, t, std.bytes.of_str(body), mut facts).status == 400
+            assert facts.wrong.len() > 0
+        }
     }
+}
+
+test "the version in the log is the package's" {
+    provide { std.sys.Host } { assert std.sys.Fs.read_text("package.blood")?.contains("version: \"$VERSION\"") }
 }

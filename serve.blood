@@ -1,6 +1,12 @@
 namespace hagel
 
 const NAME: str = "embeddinggemma-2"
+const MODEL_ORIGIN: str = "google/embeddinggemma-2"
+const MODEL_FILE: str = "ggml-org/embeddinggemma-2-GGUF/embeddinggemma-2-Q8_0.gguf"
+const MODEL_FORMAT: str = "GGUF Q8_0"
+const MODEL_LICENSE: str = "Apache-2.0"
+// build.sh reads the sum here and refuses any other file.
+const MODEL_SHA256: str = "2188ac1deca4b77dffefd603c2776a9d76d9d74ec01841392982ebb840b09135"
 const MAX_TOKENS: u64 = 8192
 const MAX_TEXTS: u64 = 2048
 const MAX_BYTES: u64 = 131_072
@@ -74,7 +80,7 @@ fn read_order(b: [u8], m: Model, t: Tokens, body: [u8]) -> Order fails { Wrong, 
 
 fn token(c: std.json.Cursor) -> u32 fails { Wrong, std.json.Bad } {
     let n = c.as_u64()?
-    if n >= 262_144 { fail wrong("no such token: $n", "input") }
+    if n >= 262_144 { fail wrong("a token number is 262,144 or higher", "input") }
     n.to_u32()
 }
 
@@ -84,10 +90,23 @@ fn text_ids(b: [u8], m: Model, t: Tokens, text: str) -> Vec<u32> fails { Wrong }
     tokenize(b, t, m, std.bytes.of_str(text))
 }
 
-fn answer(b: [u8], m: Model, t: Tokens, body: [u8]) -> http.Response needs { std.tasks.Tasks } {
+fn answer(b: [u8], m: Model, t: Tokens, body: [u8], mut facts: Facts) -> http.Response needs { std.tasks.Tasks } {
     let order = try { read_order(b, m, t, body)? } catch {
-        Wrong { say, param } => return refuse(400, wrong(say, param))
-        std.json.Bad { .. } => return refuse(400, wrong("the body is not the JSON this call takes", "body"))
+        Wrong { say, param } => {
+            facts.wrong = say.clone()
+            return refuse(400, wrong(say, param))
+        }
+        std.json.Bad { .. } => {
+            facts.wrong = "the body is not the JSON this call takes"
+            return refuse(400, wrong(facts.wrong, "body"))
+        }
+    }
+    facts.texts = order.ids.len()
+    facts.size = order.size
+    facts.base64 = order.base64
+    for list in order.ids {
+        facts.tokens = facts.tokens + list.len()
+        if list.len() > facts.longest { facts.longest = list.len() }
     }
     let out = "{\"object\":\"list\",\"data\":["
     let used = 0u64
@@ -120,27 +139,52 @@ fn answer(b: [u8], m: Model, t: Tokens, body: [u8]) -> http.Response needs { std
 }
 
 /// Embeddings are worked out here, beside the loop that answers /health.
-layer OnWorker(gate: std.sync.Mutex<std.ReadMap>, m: Model, t: Tokens): http.WorkerHandler needs { std.tasks.Tasks } {
-    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome { .Reply(gate.with({ map => answer(model_bytes(map), m, t, req.body_bytes()) })) }
+layer OnWorker(gate: std.sync.Mutex<std.ReadMap>, m: Model, t: Tokens): http.WorkerHandler needs { std.tasks.Tasks, std.sys.Clock, std.sys.Stdio } {
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let start = std.sys.Clock.now()
+        let facts = Facts {}
+        let reply = gate.with({ map => answer(model_bytes(map), m, t, req.body_bytes(), mut facts) })
+        log_request(meta, "POST", "/v1/embeddings", reply.status, .Some(facts), std.sys.Clock.now() - start)
+        .Reply(move reply)
+    }
+}
+
+/// Logs what the worker never saw: other calls, wrong paths, and requests turned away because the queue is full. /health is left out.
+layer Logged: http.Exchange needs { http.App, std.sys.Clock, std.sys.Stdio } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { http.App.routes(mut b)? }
+
+    fn on_send(meta: http.RequestMeta, mut head: http.ResponseHead) {
+        if meta.route_id == EMBEDDINGS && head.status == 503 { log_request(meta, "POST", "/v1/embeddings", 503, .None, 0) }
+    }
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let reply = http.App.handle(mut req)
+        if req.route_id != HEALTH || reply.status != 200 {
+            // A wrong path is the caller's own words, so it is not written down.
+            let path = if req.route_id == MODELS { "/v1/models" } else if req.route_id == EMBEDDINGS { "/v1/embeddings" } else if req.route_id == HEALTH { "/health" } else { "other" }
+            log_request(meta, http.method_name(req.head.method), path, reply.status, .None, 0)
+        }
+        .Reply(move reply)
+    }
 }
 
 fn serve(gate: std.sync.Mutex<std.ReadMap>, m: Model, t: Tokens) -> u8 needs { std.sys.Host, http.SseHub, http.Ticker, http.PipeLane, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
-    let listen = std.sys.Env.var("HAGEL_LISTEN") ?? "127.0.0.1"
     // Not HAGEL_PORT: Kubernetes sets that itself, to tcp://…, when a Service is called hagel.
-    let port = std.num.parse_u64(std.sys.Env.var("HAGEL_LISTEN_PORT") ?? "8080") ?? 0
-    let ip = std.sys.Ipv4Addr.parse(listen) catch {
+    let settings = [setting("HAGEL_LISTEN", "127.0.0.1"), setting("HAGEL_LISTEN_PORT", "8080"), setting("BLOOD_THREADS", "")]
+    let ip = std.sys.Ipv4Addr.parse(settings[0].value) catch {
         _ => {
-            std.sys.Stdio.eprintln("HAGEL_LISTEN needs one IPv4 address")
+            log_error("HAGEL_LISTEN needs one IPv4 address")
             return 2
         }
     }
+    let port = std.num.parse_u64(settings[1].value) ?? 0
     if port == 0 || port > 65535 {
-        std.sys.Stdio.eprintln("HAGEL_LISTEN_PORT needs a port number")
+        log_error("HAGEL_LISTEN_PORT needs a port number")
         return 2
     }
     let pool = http.WorkerPool.new(http.WorkerConfig { offload: http.OffloadOptions { max_in_flight: 64 }, workers: 1, max_response_bytes: 64_000_000 }) catch {
         _ => {
-            std.sys.Stdio.eprintln("cannot start the worker")
+            log_error("cannot start the worker")
             return 1
         }
     }
@@ -149,13 +193,15 @@ fn serve(gate: std.sync.Mutex<std.ReadMap>, m: Model, t: Tokens) -> u8 needs { s
     defer signals.close() ?? ()
     let (server, handle) = http.BoundServer.bind(http.ServerConfig { addr: ip.bits(), port: port.to_u16(), config: http.Config { max_body: 8_000_000 }, drain_ms: 20_000 })?
     defer handle.release()
-    std.sys.Stdio.eprintln("hagel: $NAME on http://$listen:$port/v1/embeddings")
+    log_start(settings, std.tasks.Tasks.width())
     scope {
         let running = fork { provide { OnWorker(gate, m, t) } { pool.run() } }
         defer std.tasks.Task.join_ok<()>(move running)
         defer pool.close()
-        provide { Doors, http.Exchange.FromApp, http.WorkerLane.FromPool(pool) } { server.run_on_signals(signals)? }
+        provide { Doors, Logged, http.WorkerLane.FromPool(pool) } { server.run_on_signals(signals)? }
     }
+    let l = line("info", "stop")
+    l.write()
     0
 }
 

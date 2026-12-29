@@ -27,20 +27,32 @@ fn print(b: [u8], m: Model, t: Tokens, texts: [str]) needs { std.sys.Stdio, std.
 }
 
 /// `hagel` serves; `hagel TEXT...` prints the embeddings and ends.
-pub fn main() fails { std.sys.IoError, http.RouteConflict } {
+pub fn main() fails { std.sys.IoError } {
     provide { std.sys.Host, std.tasks.PoolTasks, http.SseHub.None, http.Ticker.None, http.PipeLane.None } {
         let fd = std.sys.Fs.open("/proc/self/exe", std.sys.OpenHow.Read)?
         defer std.sys.close_quiet(move fd)
         let gate = std.sync.Mutex.new(std.sys.Fs.mmap_ro_fd(fd)?)
         defer { let _ = (try std.ReadMap.close(std.sync.Mutex.into_inner(move gate))).ok() }
         if !gate.with({ map => has_model(model_bytes(map)) }) {
-            std.sys.Stdio.eprintln("hagel: no model in this file; build with ./build.sh")
+            log_error("no model in this file; build with ./build.sh")
             std.sys.Process.exit(2)
         }
         let model = gate.with({ map => open_model(model_bytes(map)) })
         let tokens = gate.with({ map => open_tokens(model_bytes(map), model) })
         let texts = std.os.args()
-        if texts.len() == 0 { std.sys.Process.exit(serve(gate, model, tokens)?) }
+        if texts.len() == 0 {
+            let code = serve(gate, model, tokens) catch {
+                std.sys.IoError { kind, path } => {
+                    log_error("cannot serve: ${std.sys.IoError { kind, path: path.clone() }}")
+                    1u8
+                }
+                _ => {
+                    log_error("two calls have the same path")
+                    1u8
+                }
+            }
+            std.sys.Process.exit(code)
+        }
         gate.with({ map => print(model_bytes(map), model, tokens, texts) })
     }
 }

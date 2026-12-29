@@ -28,6 +28,15 @@ Put the model's own task words first yourself, for example `task: search result 
 | `HAGEL_LISTEN_PORT` | `8080` |
 | `BLOOD_THREADS` | the CPUs it may use; a container's CPU limit counts |
 
+## Log
+
+Only lines of JSON, on standard output: `start` (the exact model, its sum and the settings, with what was set and what is the default), one `request` per call, `stop`, and errors.
+A request's line holds status, times, and the number of texts and tokens. It never holds the text, the embedding, or a path hagel does not know. `/health` is not logged.
+
+    {"time":"…","level":"info","msg":"request","request_id":3,"method":"POST","path":"/v1/embeddings","status":200,"ms":28.7,"wait_ms":0.9,"texts":2,"tokens":10,"longest":5,"dimensions":256,"encoding":"float"}
+
+`ms` is the whole time in hagel, `wait_ms` the part spent in the queue. `trace_id` is there when the caller sent a `traceparent`.
+
 ## Build
 
 Needs Blood 0.0.26, clang and a folder with musl. The model file (309,855,456 bytes) comes from
@@ -61,6 +70,7 @@ So more small ones beat one big one. A text of 1,000 tokens took 1.1 seconds on 
 | `maths.blood` | the sums |
 | `gemma.blood` | the model itself, layer by layer |
 | `serve.blood`, `main.blood` | HTTP, and the start |
+| `log.blood` | the lines of JSON |
 
 ## Thanks
 

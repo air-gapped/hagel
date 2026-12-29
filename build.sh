@@ -4,7 +4,7 @@
 set -eu
 cd "$(dirname "$0")"
 model=models/embeddinggemma-2-Q8_0.gguf
-sum=2188ac1deca4b77dffefd603c2776a9d76d9d74ec01841392982ebb840b09135
+sum=$(sed -n 's/^const MODEL_SHA256: str = "\(.*\)"$/\1/p' serve.blood)
 echo "$sum  $model" | sha256sum -c --quiet
 mkdir -p dist
 blood build --release --target x86_64-linux-musl -o dist/hagel
