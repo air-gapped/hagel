@@ -1,0 +1,438 @@
+namespace hagel
+
+/// The most hagel takes in at a time, and how long it waits. The tests set their own.
+@derive(std.Json)
+struct Limits {
+    /// Bytes in one call's body.
+    body: u64 = 8_000_000
+    /// Bytes of all calls together: coming in, waiting and being worked on.
+    all: u64 = 80_000_000
+    /// Bytes on top of that, and of the answers, which only short calls may use, so that long ones cannot lock them out.
+    short: u64 = 16_000_000
+    /// Bytes of all answers, each counted whole from before the work begins until its last byte has been read.
+    answers: u64 = 84_000_000
+    /// A body that stops for this long is given up.
+    stop_ms: u64 = 5_000
+    /// A whole call must have come within this time.
+    call_ms: u64 = 30_000
+    /// An answer must have been read to its end within this time. Nothing makes it longer.
+    answer_ns: u64 = 60_000_000_000
+    /// An answer of which nothing is read for this long is given up.
+    read_ns: u64 = 10_000_000_000
+    /// A call that has waited longer than this for a worker is refused.
+    wait_ns: u64 = 30_000_000_000
+    /// The same for a long call.
+    long_wait_ns: u64 = 120_000_000_000
+    /// Calls waiting, being worked on or not read yet. A quarter of the places is for short calls only.
+    queue: u64 = 64
+    /// Open connections. The last eighth is kept free: above it a new one takes the place of the one that has been still the longest.
+    conns: u64 = 128
+    /// Refused callers who may still read their answer. The others only see the connection close.
+    leaving: u64 = 64
+}
+
+/// A picture needs a larger body.
+fn limits_for(media: bool) -> Limits { if media { Limits { body: 20_000_000 } } else { Limits {} } }
+
+// Each connection also has bytes in the kernel, which count in a container's memory. Left alone they grow to some MB.
+// With half as much to send, a caller on the same machine waited 6 seconds for an answer of 20 MB instead of none.
+const SEND_BUFFER: i32 = 65_536
+const READ_BUFFER: i32 = 131_072
+/// To shutdown: end both sides.
+const BOTH: i32 = 2
+
+@repr(C)
+@derive(Copy)
+struct Linger { on: i32, seconds: i32 }
+
+shareable extern service Sockets { fn setsockopt(fd: i32, level: i32, name: i32, value: Linger, len: u32) -> i32 fails { std.os.Errno } = "setsockopt" }
+
+const SO_LINGER: i32 = 13
+
+fn small_buffers(fd: std.os.Fd) needs { std.os.Libc } {
+    std.os.set_option(fd, std.os.SOL_SOCKET, std.os.SO_SNDBUF, SEND_BUFFER) ?? ()
+    std.os.set_option(fd, std.os.SOL_SOCKET, std.os.SO_RCVBUF, READ_BUFFER) ?? ()
+}
+
+/// Ends a connection. The server then finds its end and closes it. What the caller has not read is let go at once: the
+/// kernel would keep it for minutes, where no limit counts it.
+fn cut(held: std.sync.Mutex<Held>, fd: i32) needs { std.sys.Net, std.os.Libc, Sockets } {
+    // It may have hung up just now.
+    Sockets.setsockopt(fd, std.os.SOL_SOCKET, SO_LINGER, Linger { on: 1, seconds: 0 }, 8) catch { std.os.Errno { .. } => 0 }
+    std.os.Libc.shutdown(fd, BOTH) catch { std.os.Errno { .. } => 0 }
+    if held.with({ mut h => h.over(fd) }) { std.sys.Net.close_quiet(std.os.from_raw(fd)) }
+}
+
+/// So many bytes the kernel still holds for this caller.
+fn unread(fd: i32) -> u64 needs { std.os.Libc } {
+    let left = std.os.SockValue { bytes: [0; 128] }
+    std.os.Libc.ioctl(fd, std.os.TIOCOUTQ, mut left) catch { std.os.Errno { .. } => 0 }
+    std.os.SockValue.load_u32_le(left, 0).to_u64()
+}
+
+fn server_config(limits: Limits, addr: u32, port: u16) -> http.ServerConfig {
+    http.ServerConfig { addr, port, config: http.Config { max_body: limits.body, idle_ms: limits.call_ms, read_progress_ms: limits.stop_ms, write_ms: limits.answer_ns / 1_000_000 }, max_conns: limits.conns, drain_ms: 20_000, tick_ms: .Some(50) }
+}
+
+/// Up to so many bytes a connection counts as short.
+const SHORT: u64 = 65_536
+/// A buffer takes at least one page.
+const PAGE: u64 = 4096
+/// A call with a longer body is a long one. Long calls leave one worker to the others.
+const LONG_CALL: u64 = 1024
+
+/// What each connection holds in memory, counted in the bytes that have come and not in those promised, and all calls.
+struct Held {
+    limits: Limits
+    total: u64 = 0
+    each: Map<i32, u64> = Map.new()
+    /// The connection read from or written to last. A whole call always comes from this one.
+    last: i32 = -1
+    /// Waiting for a worker, the oldest first.
+    waiting: Vec<Waiting> = []
+    /// Long calls being worked on.
+    long: u64 = 0
+    /// Who is behind each call that waits or is worked on.
+    callers: Vec<Caller> = []
+    /// Answers being made or not read yet.
+    answers: Vec<Answer> = []
+    /// The server is done with these, but their callers have not read all.
+    leaving: Vec<Leaving> = []
+    /// All connections until they are really closed, and when something last came or went there.
+    open: Vec<Open> = []
+}
+
+@derive(Copy)
+struct Open { fd: i32, moved_ns: u64, cut: bool = false }
+
+@derive(Copy)
+/// `refused`: in the middle of its body. The others have an answer, and keep their place among the connections.
+struct Leaving { fd: i32, until_ns: u64, refused: bool }
+
+@derive(Copy)
+struct Caller { fd: i32, conn: http.ConnId, gone: bool = false }
+
+@derive(Copy)
+/// `handed`: all of it is in the kernel, and `unread` bytes there have not reached the caller. It takes no room here any more.
+struct Answer { conn: http.ConnId, fd: i32, bytes: u64, made: bool = false, handed: bool = false, unread: u64 = 0, end_ns: u64 = 0, moved_ns: u64 = 0 }
+
+struct Waiting { conn: http.ConnId, meta: http.RequestMeta, req: http.Request, body: http.CompletedBody }
+
+fn weight(bytes: u64) -> u64 { if bytes > PAGE { bytes } else { PAGE } }
+
+fn Held.set(mut h: Held, fd: i32, bytes: u64) {
+    h.total = h.total - (h.each.lookup(fd) ?? 0) + bytes
+    if bytes == 0 { let _ = h.each.remove(fd) } else { let _ = h.each.put(fd, bytes) }
+}
+
+/// Is there room for what has come on this connection? If not, it holds nothing any more.
+/// One that holds a page at most is never refused, so /health and /metrics always answer: `conns` bounds how many there are.
+fn Held.take(mut h: Held, fd: i32, bytes: u64) -> bool {
+    let size = weight(bytes)
+    let room = h.limits.all + if size > SHORT { 0 } else { h.limits.short }
+    h.last = fd
+    h.set(fd, size)
+    if size == PAGE || h.total <= room { return true }
+    h.set(fd, 0)
+    false
+}
+
+/// A whole call has come. Its body goes from the connection to the queue, and counts there until it has been worked on.
+fn Held.queue(mut h: Held, move one: Waiting) {
+    let bytes = one.req.rx.len()
+    if (h.each.lookup(h.last) ?? 0) == weight(bytes) { h.set(h.last, 0) }
+    h.callers.push(Caller { fd: h.last, conn: one.conn })
+    // Who asks again has done with the answer before.
+    h.answers.retain({ a => a.fd != h.last || !a.handed })
+    h.total += weight(bytes)
+    h.waiting.push(move one)
+}
+
+/// The next call to work on: long ones only while another worker is left for short ones.
+fn Held.next(mut h: Held, workers: u64) -> Option<Waiting> {
+    let room = h.long == 0 || h.long + 1 < workers
+    let i = h.waiting.find_index({ w => room || !is_long(w.req) })?
+    if is_long(h.waiting[i].req) { h.long += 1 }
+    h.waiting.try_remove(i)
+}
+
+/// Are all places taken? Of those that work, the pool says how many. An answer not read yet keeps its place, so that
+/// there is always a connection without a call that can make room for a new one.
+fn Held.is_full(h: Held, working: u64, long: bool) -> bool { h.waiting.len() + working + h.answers.count({ a => a.made }) >= h.limits.queue - if long { h.limits.queue / 4 } else { 0 } }
+
+fn Limits.too_long(l: Limits, waited_ns: u64, long: bool) -> bool { waited_ns > if long { l.long_wait_ns } else { l.wait_ns } }
+
+/// A waiting call whose caller is gone, or that has waited too long.
+fn Held.give_up(mut h: Held, now: u64) -> Option<Waiting> {
+    let i = h.waiting.find_index({ w => h.is_gone(w.meta.conn_id) || h.limits.too_long(std.u64.saturating_sub(now, w.meta.start_ns), is_long(w.req)) })?
+    h.waiting.try_remove(i)
+}
+
+fn is_long(req: http.Request) -> bool { req.body_bytes().len() > LONG_CALL }
+
+fn Held.is_gone(h: Held, conn: http.ConnId) -> bool { h.callers.any({ c => c.conn == conn && c.gone }) }
+
+fn Held.hang_up(mut h: Held, fd: i32) { for i in 0..h.callers.len() { if h.callers[i].fd == fd { h.callers[i].gone = true } } }
+
+fn Held.done(mut h: Held, conn: http.ConnId, bytes: u64) {
+    h.total -= weight(bytes)
+    h.callers.retain({ c => c.conn != conn })
+}
+
+fn Held.fd_of(h: Held, conn: http.ConnId) -> i32 {
+    match h.callers.find({ c => c.conn == conn }) {
+        .Some(c) => c.fd
+        .None => -1
+    }
+}
+
+/// Sets room aside for an answer before the work begins, or says that there is none.
+fn Held.reserve(mut h: Held, conn: http.ConnId, bytes: u64) -> bool {
+    let all = bytes
+    for a in h.answers { all += a.bytes }
+    if all > h.limits.answers + if bytes > SHORT { 0 } else { h.limits.short } { return false }
+    h.answers.push(Answer { conn, fd: h.fd_of(conn), bytes })
+    true
+}
+
+/// The work is over: the room shrinks to what the answer takes, or is given back when nobody is there to read it.
+/// A refusal had no room set aside, and is an answer to be read all the same.
+fn Held.made(mut h: Held, conn: http.ConnId, bytes: u64, now: u64) {
+    let fd = h.fd_of(conn)
+    h.answers.retain({ a => a.conn != conn || a.made })
+    if !h.is_gone(conn) { h.answers.push(Answer { conn, fd, bytes, made: true, end_ns: now + h.limits.answer_ns, moved_ns: now }) }
+}
+
+/// So much is left to hand to the kernel on this connection. The memory of an answer is let go only when nothing is left.
+fn Held.sent(mut h: Held, fd: i32, left: u64, now: u64) {
+    let answer = h.answers.find_index({ a => a.fd == fd && a.made && !a.handed })
+    h.set(fd, if answer is .Some(_) { PAGE } else { weight(left) })
+    let .Some(i) = answer else { return }
+    h.answers[i].moved_ns = now
+    if left == 0 { h.answers[i] = Answer { bytes: 0, handed: true, unread: std.u64.MAX, ..h.answers[i] } }
+}
+
+/// So much of a handed answer has not reached its caller. With nothing left it is over.
+fn Held.unread(mut h: Held, fd: i32, unread: u64, now: u64) {
+    if unread == 0 { h.answers.retain({ a => a.fd != fd || !a.handed }) }
+    for i in 0..h.answers.len() { if h.answers[i].fd == fd && h.answers[i].handed && unread < h.answers[i].unread { h.answers[i] = Answer { unread, moved_ns: now, ..h.answers[i] } } }
+}
+
+/// Asks the kernel how much of the answers it still holds.
+fn ask_kernel(held: std.sync.Mutex<Held>, now: u64) needs { std.os.Libc } {
+    let handed: Vec<i32> = held.with({ mut h =>
+        let handed: Vec<i32> = Vec.new()
+        for a in h.answers { if a.handed { handed.push(a.fd) } }
+        handed
+    })
+    for fd in handed {
+        let left = unread(fd)
+        held.with({ mut h => h.unread(fd, left, now) })
+    }
+}
+
+/// Callers whose time to read is up, or who have read nothing for too long. Each is named once.
+fn Held.slow(mut h: Held, now: u64) -> Vec<i32> {
+    let slow: Vec<i32> = Vec.new()
+    for i in 0..h.answers.len() {
+        let a = h.answers[i]
+        if a.made && (now > a.end_ns || std.u64.saturating_sub(now, a.moved_ns) > h.limits.read_ns) {
+            h.answers[i].end_ns = std.u64.MAX
+            h.answers[i].moved_ns = std.u64.MAX
+            slow.push(a.fd)
+        }
+    }
+    slow
+}
+
+/// Something came or went on this connection.
+fn Held.moved(mut h: Held, fd: i32, now: u64) { for i in 0..h.open.len() { if h.open[i].fd == fd { h.open[i] = Open { moved_ns: now, ..h.open[i] } } } }
+
+/// This one has been cut off, and keeps its place until it is closed. If the server is done with it, that is now.
+fn Held.over(mut h: Held, fd: i32) -> bool {
+    for i in 0..h.open.len() { if h.open[i].fd == fd { h.open[i].cut = true } }
+    let .Some(i) = h.leaving.find_index({ l => l.fd == fd }) else { return false }
+    h.leaving.try_remove(i)
+    h.gone(fd)
+    true
+}
+
+/// When nearly all places are taken: those that have been still the longest and have no call here and no answer to read.
+/// So nobody can lock out /health by holding on.
+fn Held.stale(h: Held) -> Vec<i32> {
+    let out: Vec<i32> = Vec.new()
+    let stay = h.open.count({ o => !o.cut })
+    while stay > h.limits.conns - h.limits.conns / 8 {
+        let oldest = Open { fd: -1, moved_ns: std.u64.MAX }
+        for o in h.open { if o.moved_ns < oldest.moved_ns && !o.cut && !out.contains(o.fd) && !h.callers.any({ c => c.fd == o.fd }) && !h.answers.any({ a => a.fd == o.fd }) { oldest = o } }
+        if oldest.fd < 0 { break }
+        out.push(oldest.fd)
+        stay -= 1
+    }
+    out
+}
+
+/// The connection is closed.
+fn Held.gone(mut h: Held, fd: i32) {
+    h.open.retain({ o => o.fd != fd })
+    h.answers.retain({ a => a.fd != fd || !a.made })
+}
+
+/// May a refused caller stay until it has read why?
+fn Held.leave(mut h: Held, fd: i32, until_ns: u64) -> bool {
+    if h.leaving.count({ l => l.refused }) >= h.limits.leaving { return false }
+    h.leaving.push(Leaving { fd, until_ns, refused: true })
+    true
+}
+
+/// Counts what comes in, and refuses what is too much. All that the server reads goes through here.
+layer CountedNet(held: std.sync.Mutex<Held>, meters: Meters): std.sys.Net needs { std.sys.Net, std.sys.Clock, std.sys.Stdio, std.os.Libc, Sockets } {
+    fn accept_nonblocking(listener: std.os.Fd) -> std.os.Fd fails { std.sys.IoError } {
+        // With no place left a new one waits at the door until the next turn. The last ones to come have made room by then.
+        if held.with({ mut h => h.open.len() >= h.limits.conns }) { fail std.sys.IoError { kind: .WouldBlock, path: "" } }
+        let fd = std.sys.Net.accept_nonblocking(listener)?
+        small_buffers(fd)
+        let raw = fd.borrow().raw_fd()
+        let now = std.sys.Clock.now()
+        for one in held.with({ mut h =>
+            h.open.push(Open { fd: raw, moved_ns: now })
+            h.stale()
+        }) { cut(held, one) }
+        fd
+    }
+
+    fn recv_upto(fd: std.os.Fd, mut into: std.bytes.Bytes, max_bytes: u64) -> u64 fails { std.sys.IoError } {
+        let n = std.sys.Net.recv_upto(fd, mut into, max_bytes)?
+        let raw = fd.borrow().raw_fd()
+        if n == 0 {
+            held.with({ mut h => h.hang_up(raw) })
+            return n
+        }
+        let now = std.sys.Clock.now()
+        held.with({ mut h => h.moved(raw, now) })
+        if held.with({ mut h => h.take(raw, into.len()) }) { return n }
+        if held.with({ mut h => h.leave(raw, now + 3_000_000_000) }) {
+            std.sys.Net.send(fd, http.OVERLOADED_503_WIRE) ?? ()
+            std.sys.Net.shutdown_write(fd) ?? ()
+        }
+        let path = if std.bytes.starts_with(into.view_of(), b"POST /v1/embeddings ") { "/v1/embeddings" } else { "other" }
+        meters.count(path, 503)
+        log_request(http.RequestMeta { start_ns: now }, if path == "other" { "" } else { "POST" }, path, 503, .None, 0)
+        fail std.sys.IoError { kind: .BrokenPipe, path: "" }
+    }
+
+    /// When an answer goes out its call has been worked on, and the answer is counted instead.
+    fn send_from(fd: std.os.Fd, tx: std.bytes.Bytes, from: u64) -> u64 fails { std.sys.IoError } {
+        let n = std.sys.Net.send_from(fd, tx, from)?
+        let raw = fd.borrow().raw_fd()
+        let now = std.sys.Clock.now()
+        held.with({ mut h =>
+            h.last = raw
+            if n > 0 { h.moved(raw, now) }
+            h.sent(raw, tx.len() - from - n, now)
+        })
+        n
+    }
+
+    /// One that was refused stays open a little, or the caller would see a reset and not the answer. So does one whose
+    /// caller has not read all: what the kernel holds for it counts until then.
+    fn close(move fd: std.os.Fd) fails { std.sys.IoError } {
+        let raw = fd.borrow().raw_fd()
+        let left = unread(raw)
+        let now = std.sys.Clock.now()
+        let stays = held.with({ mut h =>
+            h.hang_up(raw)
+            h.set(raw, 0)
+            let refused = h.leaving.any({ l => l.fd == raw })
+            let unread = left > 0 && !refused && h.open.any({ o => o.fd == raw && !o.cut })
+            if unread { h.leaving.push(Leaving { fd: raw, until_ns: now + h.limits.answer_ns, refused }) } else { h.gone(raw) }
+            unread || refused
+        })
+        if stays { let _ = std.os.into_raw(move fd) } else { std.sys.Net.close(move fd)? }
+    }
+
+    /// None, so that the server does not read past this layer with io_uring.
+    fn native_fd(fd: std.os.Fd) -> Option<std.sys.NativeSocketFd> { .None }
+    ..
+}
+
+/// Cuts off callers who read too slowly. Reads away what refused callers still send, and closes when they are done or their time is up.
+layer SeenOut(held: std.sync.Mutex<Held>): http.Ticker needs { std.sys.Net, std.sys.Clock, std.sys.Stdio, std.os.Libc, Sockets } {
+    fn on_tick(_now_ms: u64) -> http.TickAction {
+        let now = std.sys.Clock.now()
+        ask_kernel(held, now)
+        for one in held.with({ mut h => h.stale() }) { cut(held, one) }
+        for one in held.with({ mut h => h.slow(now) }) {
+            log_error("cut off a caller who reads the answer too slowly")
+            cut(held, one)
+        }
+        let all = held.with({ mut h => h.leaving.clone() })
+        if all.len() == 0 { return .Continue }
+        let sink = std.bytes.Bytes.with_capacity(262_144)
+        for one in all {
+            let fd = std.os.from_raw(one.fd)
+            sink.clear()
+            let lives = true
+            let more = try { std.sys.Net.recv_upto(fd, mut sink, 262_144)? > 0 } catch { std.sys.IoError { kind, .. } => { lives = kind == .WouldBlock; lives } }
+            let _ = std.os.into_raw(move fd)
+            if now >= one.until_ns || !(if one.refused { more } else { lives && unread(one.fd) > 0 }) { cut(held, one.fd) }
+        }
+        .Continue
+    }
+}
+
+/// The queue. A call goes to the pool only when a worker is free for it, so that one that has waited too long can be
+/// refused while all workers are busy, and its memory let go.
+layer Queue(held: std.sync.Mutex<Held>, workers: u64): http.WorkerLane needs { http.WorkerLane, std.sys.Clock, std.os.Libc } {
+    fn try_submit(reactor_id: u64, conn: http.ConnId, meta: http.RequestMeta, move req: http.Request, move body: http.CompletedBody) -> Result<(), (http.Overloaded, http.Request)> {
+        let working = http.WorkerLane.in_flight()
+        let long = is_long(req)
+        ask_kernel(held, std.sys.Clock.now())
+        if held.with({ mut h => h.is_full(working, long) }) { return .Err((http.Overloaded { in_flight: working, max_in_flight: working, retry_after_secs: .Some(1) }, move req)) }
+        let from_now = meta
+        // The wait begins when the whole call has come.
+        from_now.start_ns = std.sys.Clock.now()
+        let one = Waiting { conn, meta: from_now, req: move req, body: move body }
+        held.with({ mut h => h.queue(move one) })
+        start_waiting(held, workers, reactor_id)
+        .Ok(())
+    }
+
+    /// The server asks here on every turn for what is finished.
+    fn drain_into(reactor_id: u64, mut out: Vec<http.OffloadResult<http.Outcome>>) -> u64 {
+        let n = http.WorkerLane.drain_into(reactor_id, mut out)
+        let now = std.sys.Clock.now()
+        while held.with({ mut h => h.give_up(now) }) is .Some(one) {
+            let conn = one.conn
+            let bytes = one.req.rx.len()
+            let gone = held.with({ mut h =>
+                let gone = h.is_gone(conn)
+                h.made(conn, 0, now)
+                h.done(conn, bytes)
+                gone
+            })
+            let refusal = http.Overloaded { in_flight: 0, max_in_flight: 0, retry_after_secs: .Some(1) }.to_response()
+            out.push(http.OffloadResult { conn, value: if gone { http.Outcome.Abort } else { http.Outcome.Reply(refusal) } })
+            n += 1
+        }
+        start_waiting(held, workers, reactor_id)
+        n
+    }
+
+    fn release_reactor(reactor_id: u64) {
+        held.with({ mut h => h.waiting.clear() })
+        http.WorkerLane.release_reactor(reactor_id)
+    }
+
+    fn in_flight() -> u64 { http.WorkerLane.in_flight() + held.with({ mut h => h.waiting.len() }) }
+    ..
+}
+
+fn start_waiting(held: std.sync.Mutex<Held>, workers: u64, reactor_id: u64) needs { http.WorkerLane } {
+    while http.WorkerLane.in_flight() < workers {
+        let .Some(one) = held.with({ mut h => h.next(workers) }) else { return }
+        let Waiting { conn, meta, req, body } = move one
+        // The pool has room, so it says no only when the server has stopped and nobody waits any more.
+        let _ = http.WorkerLane.try_submit(reactor_id, conn, meta, move req, move body)
+    }
+}

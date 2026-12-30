@@ -20,9 +20,28 @@ The first one is **EmbeddingGemma 2** in 8 bits, written in Blood: for text, or 
 | `GET /health`, `GET /metrics` | answer also while the model works |
 
 Audio, video and PDF get status 400, and so do pictures unless hagel is built for them. Another name than `embeddinggemma-2` in `model` gets status 404; no name is fine. There is no login. An input may hold 8,192 tokens and 131,072 bytes.
-Token numbers must come from this model's own tokenizer; without its first (2) and last (1) token they get status 400. With LangChain's `OpenAIEmbeddings`, set `check_embedding_ctx_length=False`.
+Token numbers must come from this model's own tokenizer; without its first (2) and last (1) token they get status 400. LangChain's `OpenAIEmbeddings` sends OpenAI's numbers unless told not to: set `model="embeddinggemma-2"` and `check_embedding_ctx_length=False`.
 Put the model's own task words first yourself: `task: search result | query: ` for a question, `title: none | text: ` for a document, or its title in place of `none`.
 Fields hagel does not know are ignored.
+
+hagel would rather refuse than run out of memory:
+
+| Limit | The caller gets |
+|---|---|
+| 8 MB in one call | 413, before the body is sent |
+| 80 MB in all calls coming in, waiting and being worked on, and 16 MB more for calls under 64 KB | 503 with `Retry-After` |
+| 84 MB in all answers, from before the work begins until the last byte is read, and 16 MB more for answers under 64 KB | 503 with `Retry-After`, before any work |
+| 64 calls waiting, being worked on or not read yet, 16 of them only for calls of at most 1 KB | 503 with `Retry-After` |
+| 30 seconds in the queue, and 120 for a call of more than 1 KB | 503 with `Retry-After` |
+| 5 seconds without a byte; 30 seconds for the whole call to come | 408 |
+| 300,000 tokens in one call | 400, before any work |
+| 60 seconds to read the whole answer; 10 seconds without reading any of it | the connection is closed |
+| 128 connections, twice what the 64 calls need | the connection without a call that has been still the longest is closed |
+
+Calls with more than 1 KB in the body leave one worker free, so that short ones need not wait for them. With one CPU there is only one worker, and this cannot help.
+When the caller hangs up, or only closes its sending side, hagel stops within the text, before the next layer of the model.
+`/health` and `/metrics` are never refused for memory.
+Behind a proxy that keeps connections open: hagel holds at most 128, with 64 calls at a time. It closes an idle one after 30 seconds, or sooner when places run out, but never one with a call or an answer to read. Let the proxy close its own idle ones before that, and try again on a closed one.
 
 ### Pictures
 
@@ -47,12 +66,12 @@ With `dist/hagel-media`, a picture, or words and pictures in any order, give one
 
 ## Log
 
-Only lines of JSON, on standard output: `start` (the exact model, its sum and the settings, with what was set and what is the default), one `request` per call, `stop`, and errors.
+Only lines of JSON, on standard output: `start` (the exact model, its sum, the limits, and the settings, with what was set and what is the default), one `request` per call, `stop`, and errors.
 A request's line holds status, times, and the number of texts, pictures and tokens. It never holds the text, the picture, the embedding, or a path hagel does not know. `/health` and `/metrics` are not logged.
 
     {"time":"…","level":"info","msg":"request","request_id":3,"method":"POST","path":"/v1/embeddings","status":200,"ms":28.7,"wait_ms":0.9,"texts":2,"tokens":10,"longest":5,"dimensions":256,"encoding":"float"}
 
-`ms` is the whole time in hagel, `wait_ms` the part spent in the queue. `trace_id` is there when the caller sent a `traceparent`.
+`ms` is the time from when the whole call has come to its answer, `wait_ms` the part of it spent in the queue. `trace_id` is there when the caller sent a `traceparent`.
 
 ## Metrics
 
@@ -95,7 +114,7 @@ Before you commit: `sh scripts/hooks.sh install LIST`, where LIST is your own fi
 | 2 CPU | 33 |
 | 4 CPU | 64 |
 
-It works on as many requests at a time as it has CPUs, so one large container answers about as much as many small ones, and a lone long text gets all the CPUs. Memory: 280 MB for the longest text, 8,192 tokens, and 1,040 MB for four of them at once. That leaves out the model file in the shared file cache, about 210 MB as podman counted it.
+It works on as many requests at a time as it has CPUs, so one large container answers about as much as many small ones, and a lone long text gets all the CPUs. Memory: 280 MB for the longest text, 8,192 tokens, and 820 MB for three of them at once, the most that 4 CPUs work on together. That leaves out the model file in the shared file cache, about 210 MB as podman counted it.
 
 ## Files
 
@@ -108,6 +127,7 @@ It works on as many requests at a time as it has CPUs, so one large container an
 | `pictures.blood` | a picture in a request: its kind, size and way up |
 | `vision.blood` | the model's part that sees: a picture to tokens |
 | `serve.blood`, `main.blood` | HTTP, and the start |
+| `limits.blood` | how much comes in at a time, and the queue |
 | `log.blood` | the lines of JSON |
 | `cpu.c` | says so, before all else, when the CPU lacks AVX2 |
 | `meters.blood` | the metrics |

@@ -46,7 +46,7 @@ fn tokens_of(w: u32, h: u32, way: u64) -> u64 {
 }
 
 /// The embedding of words and pictures in the order they came: each picture's numbers take the place of its tokens.
-fn embed_mixed(b: [u8], m: Model, ids: [u32], pictures: [Picture]) -> Vec<f32> needs { std.tasks.Tasks } fails { Wrong } {
+fn embed_mixed(b: [u8], m: Model, ids: [u32], pictures: [Picture], gone: || -> bool) -> Option<Vec<f32>> needs { std.tasks.Tasks } fails { Wrong } {
     let x: Vec<f32> = Vec.with_capacity(ids.len() * 512)
     look_up(b, m, ids, mut x)
     for p in pictures {
@@ -54,7 +54,7 @@ fn embed_mixed(b: [u8], m: Model, ids: [u32], pictures: [Picture]) -> Vec<f32> n
         if tokens_of(picture.w, picture.h, p.way) != p.tokens { fail wrong(NO_PICTURE, "input") }
         copy(mut x[p.at * 512..(p.at + p.tokens) * 512], look_at(b, m, move picture, p.way))
     }
-    embed_rows(b, m, move x)
+    embed_rows(b, m, move x, gone)
 }
 
 /// A number of n bytes, or 0 when it does not lie wholly inside b.

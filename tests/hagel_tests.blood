@@ -41,6 +41,29 @@ test "a text longer than the window gives the same as the plain sums did" {
     }
 }
 
+test "work on a text stops within a layer when its caller hangs up" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let b = std.sys.Fs.read(MODEL)?
+        let m = open_model(b)
+        let asked = 0u64
+        assert embed_for(b, m, [2, 23391, 1902, 1], { => { asked += 1; asked > 5 } }) is .None
+        assert asked == 6
+    }
+}
+
+test "an answer never takes more room than was set aside" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let b = std.sys.Fs.read(MODEL)?
+        let m = open_model(b)
+        let t = open_tokens(b, m)
+        let facts = Facts {}
+        let aside = 0u64
+        let r = answer(b, m, t, std.bytes.of_str("{\"input\":[\"a\",\"b\",\"c\",\"d\",\"e\"]}"), mut facts, { bytes => { aside = bytes; true } }, { => false })
+        assert r.status == 200 && answer_length(r) <= aside
+        assert facts.room >= aside && facts.room < aside + PAGE
+    }
+}
+
 @derive(std.Json)
 struct Row { index: u64, embedding: Vec<f32> }
 
@@ -56,7 +79,7 @@ test "a request gets one embedding per text, in order and in the size asked for"
         let m = open_model(b)
         let t = open_tokens(b, m)
         let facts = Facts {}
-        let r = answer(b, m, t, std.bytes.of_str(r#"{"model":"embeddinggemma-2","input":["hello world",[2,23391,1902,1]],"dimensions":256}"#), mut facts)
+        let r = answer(b, m, t, std.bytes.of_str(r#"{"model":"embeddinggemma-2","input":["hello world",[2,23391,1902,1]],"dimensions":256}"#), mut facts, { _ => true }, { => false })
         assert r.status == 200
         assert facts.texts == 2 && facts.pictures == 0 && facts.tokens == 8 && facts.longest == 4 && facts.size == 256 && facts.wrong == ""
         let reply = std.json.decode<Reply>(match r.body { .Text(s) => s.clone(), _ => "" })?
@@ -74,7 +97,7 @@ test "a bad request is refused and never stops the program" {
         let bad = ["", "[]", "{}", "{\"input\":", "{\"input\":7}", "{\"input\":\"\"}", "{\"input\":[]}", "{\"input\":[\"a\",1]}", "{\"input\":[[]]}", "{\"input\":[262144]}", "{\"input\":[-1]}", "{\"input\":\"a\",\"dimensions\":100}", "{\"input\":\"a\",\"encoding_format\":\"x\"}"]
         for body in bad {
             let facts = Facts {}
-            assert answer(b, m, t, std.bytes.of_str(body), mut facts).status == 400
+            assert answer(b, m, t, std.bytes.of_str(body), mut facts, { _ => true }, { => false }).status == 400
             assert facts.wrong.len() > 0
         }
     }
@@ -87,12 +110,12 @@ test "images, audio and video are refused with a clear message" {
         let t = open_tokens(b, m)
         for input in [r#"[{"type":"image_url","image_url":{"url":"data:image/png;base64,AA"}}]"#, r#"{"type":"input_audio"}"#, r#""data:image/png;base64,AA""#, r#"["a","data:audio/wav;base64,AA"]"#, r#""data:video/mp4;base64,AA""#, r#""DATA:Image/PNG;base64,AA""#, r#""data:application/pdf;base64,AA""#] {
             let facts = Facts {}
-            assert answer(b, m, t, std.bytes.of_str("{\"input\":$input}"), mut facts).status == 400
+            assert answer(b, m, t, std.bytes.of_str("{\"input\":$input}"), mut facts, { _ => true }, { => false }).status == 400
             assert facts.wrong == ONLY_TEXT
         }
         for input in ["https://example.org/cat.png", "Data: 3 of 4", "data:", "ååååååååååå", "日日日日日日日日"] {
             let facts = Facts {}
-            assert answer(b, m, t, std.bytes.of_str("{\"input\":\"$input\"}"), mut facts).status == 200
+            assert answer(b, m, t, std.bytes.of_str("{\"input\":\"$input\"}"), mut facts, { _ => true }, { => false }).status == 200
         }
     }
 }
@@ -104,12 +127,12 @@ test "token numbers must begin and end as the model's own do" {
         let t = open_tokens(b, m)
         for input in ["[15339,1917]", "[2,23391,1902]", "[23391,1902,1]", "[2,1]", "[[2,1]]", "[[2,23391,1902,1],[15339,1917]]"] {
             let facts = Facts {}
-            assert answer(b, m, t, std.bytes.of_str("{\"input\":$input}"), mut facts).status == 400
+            assert answer(b, m, t, std.bytes.of_str("{\"input\":$input}"), mut facts, { _ => true }, { => false }).status == 400
             assert facts.wrong.contains("send the text itself")
         }
         for input in ["[2,23391,1902,1]", "[[2,23391,1902,1]]"] {
             let facts = Facts {}
-            assert answer(b, m, t, std.bytes.of_str("{\"input\":$input}"), mut facts).status == 200
+            assert answer(b, m, t, std.bytes.of_str("{\"input\":$input}"), mut facts, { _ => true }, { => false }).status == 200
             assert facts.tokens == 4
         }
     }
@@ -148,7 +171,7 @@ fn nearness(which: u64, tokens: u64) -> f32 needs { std.sys.Fs, std.tasks.Tasks,
     let words = known[which].before.len() > 0
     if words { parts = [text_part(known[which].before), parts[0].clone(), text_part(known[which].after)] }
     let facts = Facts {}
-    let r = answer(b, m, t, std.bytes.of_str(message(parts)), mut facts)
+    let r = answer(b, m, t, std.bytes.of_str(message(parts)), mut facts, { _ => true }, { => false })
     assert r.status == 200 && facts.pictures == 1 && facts.texts == if words { 1 } else { 0 }
     let reply = std.json.decode<Reply>(match r.body { .Text(s) => s.clone(), _ => "" })?
     assert reply.data.len() == 1 && reply.usage.prompt_tokens == tokens
@@ -190,7 +213,7 @@ test "words that touch are read as one text, and a picture parts them" {
         let (b, m) = both()?
         let t = open_tokens(b, m)
         let file = std.sys.Fs.read("tests/pictures/small.png")?
-        let order = read_order(b, m, t, std.bytes.of_str(message([text_part("a red "), text_part("boat"), picture_part(file), picture_part(file), text_part("at sea")])))?
+        let order = read_order(b, m, t, std.bytes.of_str(message([text_part("a red "), text_part("boat"), picture_part(file), picture_part(file), text_part("at sea")])), { => false })?
         // Google's code gives 2, 236746, 2604, 9909 for the first words and 502, 5442, 1 for the last.
         let want: Vec<u32> = [2, 236_746, 2604, 9909]
         for _ in 0..2u64 {
@@ -251,7 +274,7 @@ test "what is wrong with a message is said, and a plain text still works" {
         ]
         for (body, say) in cases {
             let facts = Facts {}
-            let r = answer(b, m, t, std.bytes.of_str(body), mut facts)
+            let r = answer(b, m, t, std.bytes.of_str(body), mut facts, { _ => true }, { => false })
             assert r.status == 400
             if !facts.wrong.contains(say) { std.sys.Stdio.eprintln("wanted: $say, got: ${facts.wrong}") }
             assert facts.wrong.contains(say)
@@ -262,7 +285,7 @@ test "what is wrong with a message is said, and a plain text still works" {
         }
         // role may be left out, and a message may hold words alone.
         let facts = Facts {}
-        assert answer(b, m, t, std.bytes.of_str("{\"input\":[{\"content\":[${text_part("hello world")}]}]}"), mut facts).status == 200
+        assert answer(b, m, t, std.bytes.of_str("{\"input\":[{\"content\":[${text_part("hello world")}]}]}"), mut facts, { _ => true }, { => false }).status == 200
         assert facts.tokens == 4 && facts.pictures == 0 && facts.texts == 1
     }
 }
@@ -396,7 +419,7 @@ test "another model's name is refused, and no name is fine" {
         let t = open_tokens(b, m)
         for (body, status) in [(r#"{"input":"a"}"#, 200u16), (r#"{"model":"embeddinggemma-2","input":"a"}"#, 200u16), (r#"{"model":"embeddinggemma","input":"a"}"#, 404u16)] {
             let facts = Facts {}
-            assert answer(b, m, t, std.bytes.of_str(body), mut facts).status == status
+            assert answer(b, m, t, std.bytes.of_str(body), mut facts, { _ => true }, { => false }).status == status
         }
     }
 }
@@ -414,4 +437,42 @@ test "the metrics show the queue under hagel's names and llm-d's" {
     for line in ["hagel_requests_waiting 3\n", "hagel_requests_running 1\n", "vllm:num_requests_waiting{engine=\"0\",model_name=\"embeddinggemma-2\"} 3\n", "vllm:num_requests_running{engine=\"0\",model_name=\"embeddinggemma-2\"} 1\n", "hagel_tokens_total 8\n", "hagel_pictures_total 3\n", "hagel_queue_seconds_sum 0.4\n", "hagel_requests_total{path=\"/v1/embeddings\",status=\"200\"} 1\n"] {
         assert out.contains(line)
     }
+}
+
+test "each limit on what a call may hold is where it is said to be" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let b = std.sys.Fs.read(MODEL)?
+        let m = open_model(b)
+        let t = open_tokens(b, m)
+        let longest = "[2${",5".repeat(8190)},1]"
+        // 131,070 bytes, but few tokens.
+        let words = "${"правительства ".repeat(4854)}${"a".repeat(12)}"
+        // There is no room for the answer, so a call that is let through gets 503 and no work is done.
+        for (input, status, say) in [
+            ("[\"a\"${",\"a\"".repeat(2047)}]", 503u16, ""), ("[\"a\"${",\"a\"".repeat(2048)}]", 400u16, "too many items"),
+            (longest.clone(), 503u16, ""), ("[2${",5".repeat(8191)},1]", 400u16, "longer than 8192 tokens"), ("[[2${",5".repeat(8191)},1]]", 400u16, "longer than 8192 tokens"),
+            ("[$longest${",$longest".repeat(35)}]", 503u16, ""), ("[$longest${",$longest".repeat(36)}]", 400u16, "300,000 tokens"),
+            ("\"${words}aa\"", 503u16, ""), ("\"${words}aaa\"", 400u16, "131072 bytes"),
+            ("\"${"a ".repeat(8300)}\"", 400u16, "longer than 8192 tokens"),
+        ] {
+            let facts = Facts {}
+            let got = answer(b, m, t, std.bytes.of_str("{\"input\":$input}"), mut facts, { _ => false }, { => false }).status
+            assert "$got ${facts.wrong}".starts_with("$status") && facts.wrong.contains(say)
+        }
+    }
+}
+
+test "the token numbers are counted while they are made, and a caller who is gone ends it" {
+    let o = Order { ids: Vec.new(), pictures: Vec.new(), size: 768, base64: false }
+    let most = 0u64
+    for _ in 0..100 {
+        let list: Vec<u32> = Vec.filled(MAX_TOKENS, 5u32)
+        list[0] = FIRST_TOKEN
+        list[MAX_TOKENS - 1] = LAST_TOKEN
+        o.add(move list, { => false }) catch { Wrong { .. } => break }
+        most += MAX_TOKENS
+    }
+    assert o.ids.len() == 36 && most == 294_912
+    let said = try { o.add([FIRST_TOKEN, 5u32, LAST_TOKEN], { => true })?; "" } catch { Wrong { say, .. } => say }
+    assert said == HUNG_UP
 }
