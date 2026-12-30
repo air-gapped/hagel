@@ -33,6 +33,10 @@ pub struct Limits {
     pub conns: u64
     /// A caller refused in the middle of its body may send on, and read why, for this long.
     pub leave_ns: u64
+    /// Up to so many bytes a call may use the room that `short` adds.
+    pub small: u64 = SHORT
+    /// Work on one call stops after this long. 0: never.
+    pub work_ns: u64 = 0
 }
 
 // Each connection also has bytes in the kernel, which count in a container's memory. Left alone they grow to some MB.
@@ -80,10 +84,12 @@ pub fn server_config(limits: Limits, addr: u32, port: u16, drain_ms: u64) -> htt
 pub const MARGIN: u64 = 524_288
 /// So long a new connection has to say what it wants. Without it, one that asks /health would be the first to give way.
 pub const JUST_NS: u64 = 20_000_000
-/// Up to so many bytes a connection counts as short.
+/// Up to so many bytes a connection counts as short, unless a program says otherwise.
 pub const SHORT: u64 = 65_536
 /// A buffer takes at least one page.
 pub const PAGE: u64 = 4096
+/// Where short calls go first, a long one that has waited this long goes before them.
+const LONG_TURN_NS: u64 = 5_000_000_000
 
 /// What each connection holds in memory, counted in the bytes that have come and not in those promised, and all calls.
 pub struct Held {
@@ -118,7 +124,7 @@ pub struct Held {
 pub struct Open { pub fd: i32, pub moved_ns: u64, pub arriving: bool = false, pub cut: bool = false, pub until_ns: u64 = 0 }
 
 @derive(Copy)
-pub struct Caller { pub fd: i32, pub conn: http.ConnId, pub long: bool = false, pub gone: bool = false }
+pub struct Caller { pub fd: i32, pub conn: http.ConnId, pub long: bool = false, pub gone: bool = false, pub until_ns: u64 = 0, pub late: bool = false }
 
 @derive(Copy)
 pub struct Answer { pub conn: http.ConnId, pub fd: i32, pub bytes: u64, pub made: bool = false, pub end_ns: u64 = 0, pub moved_ns: u64 = 0 }
@@ -141,7 +147,7 @@ pub fn Held.set(mut h: Held, fd: i32, bytes: u64) {
 /// One that holds a page at most is never refused, so /health and /metrics always answer: `conns` bounds how many there are.
 pub fn Held.take(mut h: Held, fd: i32, bytes: u64) -> bool {
     let size = weight(bytes)
-    let room = h.limits.all + if size > SHORT { 0 } else { h.limits.short }
+    let room = h.limits.all + if size > h.limits.small { 0 } else { h.limits.short }
     h.last = fd
     h.set(fd, size)
     if size == PAGE || h.total <= room { return true }
@@ -160,17 +166,26 @@ pub fn Held.queue(mut h: Held, move one: Waiting) {
     } else { h.waiting.push(move one) }
 }
 
+fn Held.ready(h: Held, w: Waiting, room: bool, now: u64) -> bool { (room || w.kind is .Short) && !h.past_wait(w, now) && !h.is_gone(w.meta.conn_id) }
+
 /// The next call to work on: long ones only while another worker is left for short ones.
 pub fn Held.next(mut h: Held, workers: u64, now: u64) -> Option<Waiting> {
     let room = h.long == 0 || h.long + 1 < workers
-    let i = h.waiting.find_index({ w => (room || w.kind is .Short) && !h.past_wait(w, now) && !h.is_gone(w.meta.conn_id) })?
+    let old = h.waiting.find_index({ w => h.short_first && !(w.kind is .Short) && std.u64.saturating_sub(now, w.meta.start_ns) >= LONG_TURN_NS && h.ready(w, room, now) })
+    let i = if old is .Some(first) { first } else { h.waiting.find_index({ w => h.ready(w, room, now) })? }
     if !(h.waiting[i].kind is .Short) { h.long += 1 }
+    if h.limits.work_ns > 0 {
+        let conn = h.waiting[i].conn
+        for j in 0..h.callers.len() { if h.callers[j].conn == conn { h.callers[j].until_ns = now + h.limits.work_ns } }
+    }
     h.waiting.try_remove(i)
 }
 
 /// Are all places taken? Of those that work, the pool says how many.
 pub fn Held.is_full(h: Held, working: u64, long: bool) -> bool {
-    let used = h.waiting.len() + if h.queue_waiting_only { 0 } else { working }
+    // Where short calls go first, those that wait leave the places of long ones alone.
+    let waiting = if long && h.short_first { h.waiting.count({ w => !(w.kind is .Short) }) } else { h.waiting.len() }
+    let used = waiting + if h.queue_waiting_only { 0 } else { working }
     used >= h.limits.queue + if long { 0 } else { h.limits.short_queue }
 }
 
@@ -195,6 +210,9 @@ pub fn Held.past_wait(h: Held, w: Waiting, now: u64) -> bool {
 
 pub fn Held.is_gone(h: Held, conn: http.ConnId) -> bool { h.callers.any({ c => c.conn == conn && c.gone }) }
 
+/// Marks the calls whose time to be worked on is up.
+pub fn Held.overdue(mut h: Held, now: u64) { for i in 0..h.callers.len() { if h.callers[i].until_ns > 0 && now > h.callers[i].until_ns { h.callers[i].late = true } } }
+
 pub fn Held.hang_up(mut h: Held, fd: i32) { for i in 0..h.callers.len() { if h.callers[i].fd == fd { h.callers[i].gone = true } } }
 
 pub fn Held.done(mut h: Held, conn: http.ConnId, bytes: u64) {
@@ -213,7 +231,7 @@ pub fn Held.fd_of(h: Held, conn: http.ConnId) -> i32 {
 pub fn Held.reserve(mut h: Held, conn: http.ConnId, bytes: u64) -> bool {
     let all = bytes
     for a in h.answers { all += a.bytes }
-    if all > h.limits.answers + if bytes > SHORT { 0 } else { h.limits.short } { return false }
+    if all > h.limits.answers + if bytes > h.limits.small { 0 } else { h.limits.short } { return false }
     h.answers.push(Answer { conn, fd: h.fd_of(conn), bytes })
     true
 }
@@ -371,6 +389,7 @@ pub layer CountedNet(held: std.sync.Mutex<Held>, meters: Meters, paths: Vec<str>
 pub layer SeenOut(held: std.sync.Mutex<Held>): http.Ticker needs { std.sys.Net, std.sys.Clock, std.sys.Stdio, std.os.Libc, Sockets } {
     fn on_tick(_now_ms: u64) -> http.TickAction {
         let now = std.sys.Clock.now()
+        held.with({ mut h => h.overdue(now) })
         for one in held.with({ mut h => h.slow(now) }) {
             log_error("cut off a caller who reads the answer too slowly")
             cut(held, one)

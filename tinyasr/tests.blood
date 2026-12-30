@@ -78,6 +78,14 @@ fn recordings(files: [(str,str,str)]) needs { std.sys.Fs, std.tasks.Tasks, std.t
                 assert answer(engine, b, vad, codes, width, call, "multipart/form-data; boundary=a", form).reply.status == 499
                 held.with({ mut h => h.callers.clear() })
             }
+            if id == "" {
+                held.with({ mut h => h.callers.push(hagel.Caller { fd: 1, conn, late: true }) })
+                let late = answer(engine, b, vad, codes, width, call, "multipart/form-data; boundary=a", form)
+                let .Text(why) = late.reply.body else { assert false; return }
+                assert late.reply.status == 400 && late.error != hagel.HUNG_UP
+                for part in ["more than 300 seconds", "Split it", "language"] { assert why.contains(part) && late.error.contains(part) }
+                held.with({ mut h => { h.callers.clear(); h.answers.clear() } })
+            }
             let done = answer(engine, b, vad, codes, width, call, "multipart/form-data; boundary=a", form)
             held.with({ mut h => h.answers.clear() })
             assert done.reply.status == 200 && done.counts[0] == 1
@@ -125,6 +133,71 @@ test "the queue, two decoders and the engine fit in one GB" {
     let long = EXPAND / 5 * 4 + MAX_SECONDS * 16000 * 4 + table
     let short = SHORT_SECONDS * hagel.MAX_SOUND_RATE.to_u64() * 36 + table
     assert wire + sockets + long + short + ENGINE_ROOM < 900_000_000
+}
+
+const SECOND: u64 = 1_000_000_000
+
+fn waits(mut h: hagel.Held, n: u64, kind: hagel.QueueKind, since: u64) fails { http.Rejected } {
+    let head = "POST / HTTP/1.1\r\nHost: x\r\n\r\n"
+    let rx = std.bytes.Bytes.new()
+    rx.push_str(head)
+    let conn = http.ConnId { slot: n.to_u32(), gen: 1 }
+    let req = http.Request { head: http.parse_head(rx.view_of(), head.len())?, body_span: std.bytes.Span { off: head.len().to_u32(), len: 0 }, rx: move rx }
+    h.last = n.to_i32()
+    h.queue(hagel.Waiting { conn, meta: http.RequestMeta { conn_id: conn, start_ns: since }, req: move req, body: .Buffered, kind })
+}
+
+fn queued() -> hagel.Held {
+    let a = about("", 1, ["en"])
+    hagel.Held { limits: a.limits.clone(), queue_waiting_only: a.queue_waiting_only, short_first: a.short_first }
+}
+
+fn turn(mut h: hagel.Held, now: u64) -> u32 { if h.next(2, now) is .Some(one) { one.conn.slot } else { 0 } }
+
+test "waiting short calls leave the four places of long ones alone" {
+    let h = queued()
+    for n in 1..9u64 { waits(mut h, n, .Short, 0)? }
+    assert h.is_full(2, false)
+    for n in 9..13u64 {
+        assert !h.is_full(2, true)
+        waits(mut h, n, .Long, 0)?
+    }
+    assert h.is_full(2, true)
+}
+
+test "a long call goes next after five seconds, but never takes the worker of short ones" {
+    let h = queued()
+    waits(mut h, 1, .Long, SECOND)?
+    waits(mut h, 2, .Long, SECOND)?
+    for n in 3..6u64 { waits(mut h, n, .Short, SECOND)? }
+    assert turn(mut h, 6 * SECOND - 1) == 3
+    assert turn(mut h, 6 * SECOND) == 1
+    assert turn(mut h, 6 * SECOND) == 4
+    h.short_first = false
+    h.long = 0
+    waits(mut h, 6, .Long, SECOND)?
+    assert turn(mut h, 7 * SECOND) == 5
+}
+
+test "a call of 1 MB can use the extra room, and one byte more cannot" {
+    let h = queued()
+    for (fd, bytes) in [(1i32, 25_000_000u64), (2i32, 25_000_000u64), (3i32, 2_000_000u64)] { assert h.take(fd, bytes) }
+    assert !h.take(4, 1_000_001)
+    for fd in 5..9i32 { assert h.take(fd, 1_000_000) }
+    assert !h.take(9, 1_000_000)
+}
+
+test "work on a call stops 300 seconds after it began, however long it waited" {
+    let one = queued()
+    waits(mut one, 1, .Long, 0)?
+    let held = std.sync.Mutex.new(move one)
+    defer { let _ = std.sync.Mutex.into_inner(move held) }
+    let call = hagel.Call.new(held, http.ConnId { slot: 1, gen: 1 }, 1)
+    assert held.with({ mut h => { h.overdue(100 * SECOND); turn(mut h, 100 * SECOND) } }) == 1
+    held.with({ mut h => h.overdue(400 * SECOND) })
+    assert !call.gone() && !call.late()
+    held.with({ mut h => h.overdue(400 * SECOND + 1) })
+    assert call.gone() && call.late() && stopped(call).reply.status == 400
 }
 
 test "a sentence continues in the next cue and a late full stop makes a cut" {

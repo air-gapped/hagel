@@ -73,12 +73,14 @@ It also accepts these spellings and variants.
 | Sound | 30 minutes at 8,000 to 192,000 Hz, all channels averaged |
 | FLAC expansion | 192 MB for decoded PCM and mono floats together. Use 16 kHz mono for long recordings |
 | Answer | 8 MB each, 24 MB together |
-| Calls in memory | 52 MB together plus 1 MB for small requests |
+| Calls in memory | 52 MB together plus 4 MB for calls of up to 1 MB |
+| Work on one call | 300 seconds, then HTTP 400. Split long recordings on slow CPUs |
 | Waiting | Four places plus four for short calls. 30 seconds for short, 120 for long |
 | Connections | 21 sustained, 3 spare. Send in 60 s with gaps up to 5 s, read in 60 s with gaps up to 10 s |
 
 One thread runs one worker. Two or more run two, only one for long calls.
-Recordings up to five seconds go first. FLAC without a sample count queues
+Recordings up to five seconds go first, until a longer one has waited five
+seconds. FLAC without a sample count queues
 as long. Pieces up to 25 s hear 2 s before and 1.52 s after. Missed speech
 of at least 1.4 s gets another hearing.
 
@@ -103,7 +105,7 @@ Concurrent calls started 150 ms apart, longest first. The second waited
 
 Linux can reclaim clean model pages (46 of 359 MiB at peak). Switching
 languages raised anonymous memory to 392 MiB. [deploy.yaml](deploy.yaml)
-requests 448 MiB and limits memory to 1 GiB. The test allows 202 MB for
+requests 448 MiB and limits memory to 1 GiB. The test allows 208 MB for
 buffers, 23 MB for sockets, 316 MB for decoding and 320 MiB for recognition,
 leaving over 180 MiB for the detector, runtime and other allocations.
 

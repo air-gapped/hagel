@@ -203,6 +203,9 @@ pub fn read_sound_for(file: [u8], most_seconds: u64, reserve_seconds: u64, expan
         }
         fail WrongSound { say: "The file is $kind. Send WAV or FLAC." }
     }
+    // Float WAV can hold numbers far below the step of any whole-number format. They cannot be heard,
+    // and the processor takes up to a hundred times longer over them.
+    for i in 0..samples.len() { if samples[i].abs() < 1.0e-15f32 { samples[i] = 0.0f32 } }
     if rate != SOUND_RATE {
         let length = mono_length(samples.len(), rate)
         let out = resample_sound(samples, rate, length, gone)
@@ -217,6 +220,17 @@ test "bound FLAC expansion before allocating" {
         let file = std.sys.Fs.read("embeddinggemma-2/tests/sound/silence.flac")?
         let .Err(w) = try read_sound_for(file, 1800, 1800, 1024, { => false }) else { assert false; return }
         assert w.say.contains("1024")
+    }
+}
+
+test "numbers too small to hear become silence before resampling" {
+    for rate in [8000u32, 16000u32] {
+        let samples = Vec.filled<f32>(rate.to_u64(), 1.0e-39f32)
+        samples[0] = 1.0e-10
+        let file = audio.encode_wav_mono_f32(samples, rate)?
+        let out = read_sound_for(file, 1, 1, std.u64.MAX, { => false })?
+        assert out.len() == 16000 && out[0] > 0.0
+        for x in out[8000..] { assert x.to_bits() == 0 }
     }
 }
 

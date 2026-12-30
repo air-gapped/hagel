@@ -54,7 +54,10 @@ pub fn Call.new(held: std.sync.Mutex<Held>, conn: http.ConnId, id: u64) -> Call 
     Call { held: lock, conn, request_id: id }
 }
 
-pub fn Call.gone(c: Call) -> bool { c.held.with({ mut h => h.is_gone(c.conn) }) }
+/// Stop working: the caller has left, or the call has had its time.
+pub fn Call.gone(c: Call) -> bool { c.held.with({ mut h => h.callers.any({ one => one.conn == c.conn && (one.gone || one.late) }) }) }
+
+pub fn Call.late(c: Call) -> bool { c.held.with({ mut h => h.callers.any({ one => one.conn == c.conn && one.late }) }) }
 
 pub fn Call.reserve(c: Call, bytes: u64) -> bool { c.held.with({ mut h => h.reserve(c.conn, bytes) }) }
 

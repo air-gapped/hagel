@@ -49,6 +49,8 @@ const MAX_SECONDS: u64 = 1800
 const SHORT_SECONDS: u64 = 5
 const EXPAND: u64 = 192_000_000
 const ANSWER: u64 = 8_000_000
+/// Work on one call stops after this long, so that nobody can keep the place for long calls.
+const CALL_SECONDS: u64 = 300
 pub const ENGINE_ROOM: u64 = 320 << 20
 
 // There are at most two workers, of which at most one runs a long call.
@@ -70,10 +72,12 @@ pub fn about(sum: str, width: u64, codes: Vec<str>, threads: u64 = 1) -> hagel.A
         start_fields: ",\"model_revision\":\"$REVISION\",\"languages\":${std.json.encode(codes.clone())}",
         limit_fields: ",\"seconds\":$MAX_SECONDS,\"short_seconds\":$SHORT_SECONDS,\"flac_expanded_bytes\":$EXPAND,\"workers\":${std.num.min(threads, 2)},\"sustained_connections\":21,\"spare_connections\":3,\"pieces\":$width,\"piece_work_bytes\":${work_bytes(30)},\"short_work_bytes\":${work_bytes(SHORT_SECONDS)},\"answer_bytes\":$ANSWER",
         limits: hagel.Limits {
-            body: 25_000_000, all: 52_000_000, short: 1_000_000, answers: 24_000_000,
+            body: 25_000_000, all: 52_000_000, short: 4_000_000, answers: 24_000_000,
             stop_ms: 5_000, call_ms: 60_000, answer_ns: 60_000_000_000, read_ns: 10_000_000_000,
             wait_ns: 30_000_000_000, long_wait_ns: 120_000_000_000, media_wait_ns: 120_000_000_000,
-            queue: 4, short_queue: 4, conns: 24, leave_ns: 3_000_000_000
+            queue: 4, short_queue: 4, conns: 24, leave_ns: 3_000_000_000,
+            // Five seconds of 16-bit stereo at 48,000 Hz take 960,000 bytes.
+            small: 1_000_000, work_ns: CALL_SECONDS * 1_000_000_000
         },
         drain_ms: 45_000, response_bytes: ANSWER,
         counters: [("hagel_calls_total", "Recordings transcribed"), ("hagel_seconds_total", "Seconds of sound, rounded up per recording")]
@@ -94,6 +98,12 @@ fn rejected(w: hagel.Wrong) -> hagel.Done {
     hagel.Done { reply: hagel.refuse(400, w), error: w.say.clone() }
 }
 
+// 400 for one that is late: clients send a call again by themselves after a 5xx.
+fn stopped(call: hagel.Call) -> hagel.Done {
+    if call.late() { return rejected(hagel.wrong("the recording took more than $CALL_SECONDS seconds to transcribe here. Split it, or check that the language is the one spoken.", "file")) }
+    hagel.Done { reply: http.Response.status(499), error: hagel.HUNG_UP }
+}
+
 pub layer Transcriptions(e: Engine, vad: tinyasr.vad.Vad, codes: Vec<str>, width: u64): hagel.Work needs { std.tasks.Tasks } {
     fn answer(b: [u8], _path: str, req: http.Request, call: hagel.Call) -> hagel.Done {
         tinyasr.answer(e, b, vad, codes, width, call, req.header("content-type") ?? "", req.body_bytes())
@@ -104,7 +114,7 @@ fn answer(e: Engine, b: [u8], vad: tinyasr.vad.Vad, codes: Vec<str>, width: u64,
     let f = hagel.read_form(kind, body) catch { w => return rejected(w) }
     let o = options(f.fields, codes) catch { w => return rejected(w) }
     if !call.reserve(ANSWER) { return hagel.Done { reply: hagel.overloaded("file") } }
-    if call.gone() { return hagel.Done { reply: http.Response.status(499), error: hagel.HUNG_UP } }
+    if call.gone() { return stopped(call) }
     let x = hagel.read_sound_for(body[f.start..f.end], MAX_SECONDS, MAX_SECONDS, EXPAND, { => call.gone() }) catch {
         hagel.WrongSound { say } => return rejected(hagel.wrong(say, "file"))
     }
@@ -115,7 +125,7 @@ fn answer(e: Engine, b: [u8], vad: tinyasr.vad.Vad, codes: Vec<str>, width: u64,
         for w in ws { words.push(w.clone()) }
         if ws.len() > 0 && (n == 0 || tinyasr.text.is_end(words[n - 1].text, l)) { words[n].text = tinyasr.text.cap(words[n].text) }
     }
-    if call.gone() { return hagel.Done { reply: http.Response.status(499), error: hagel.HUNG_UP } }
+    if call.gone() { return stopped(call) }
     let seconds = x.len().to_f64() / 16000.0
     let reply = render(words, o, seconds, l)
     if hagel.answer_length(reply) > ANSWER {
