@@ -96,8 +96,10 @@ pub struct Held {
     pub last: i32 = -1
     /// Waiting for a worker, the oldest first.
     pub waiting: Vec<Waiting> = []
-    /// Calls that came when all places were taken. Their bodies are let go, and they get their answer on the next turn.
+    /// Calls refused for lack of room or by the pool. Their bodies are let go while they wait for their answer.
     pub turned_away: Vec<http.ConnId> = []
+    /// Pool refusals already counted and logged, by connection and fd.
+    pub pool_refused: Vec<(http.ConnId, i32)> = []
     /// Long calls being worked on.
     pub long: u64 = 0
     /// Who is behind each call that waits or is worked on.
@@ -346,6 +348,7 @@ pub layer CountedNet(held: std.sync.Mutex<Held>, meters: Meters, paths: Vec<str>
         let stays = held.with({ mut h =>
             h.hang_up(raw)
             h.set(raw, 0)
+            h.pool_refused.retain({ one => one.1 != raw })
             h.answers.retain({ a => a.fd != raw || !a.made })
             if left > 0 { h.stay(raw, now + h.limits.answer_ns) }
             let stays = h.open.any({ o => o.fd == raw && o.until_ns > 0 && !o.cut })
@@ -423,12 +426,12 @@ pub layer Queue(held: std.sync.Mutex<Held>, workers: u64): http.WorkerLane needs
             out.push(http.OffloadResult { conn, value: if gone { http.Outcome.Abort } else { http.Outcome.Reply(wait_expired(std.u64.saturating_sub(now, one.meta.start_ns))) } })
             n += 1
         }
+        // Start work after removing calls whose wait has expired.
+        start_waiting(held, workers, reactor_id, now)
         for conn in held.with({ mut h => std.mem.replace(mut h.turned_away, []) }) {
             out.push(http.OffloadResult { conn, value: http.Outcome.Reply(overloaded()) })
             n += 1
         }
-        // Start work after removing calls whose wait has expired.
-        start_waiting(held, workers, reactor_id, now)
         n
     }
 
@@ -444,8 +447,14 @@ pub layer Queue(held: std.sync.Mutex<Held>, workers: u64): http.WorkerLane needs
 fn start_waiting(held: std.sync.Mutex<Held>, workers: u64, reactor_id: u64, now: u64) needs { http.WorkerLane } {
     while http.WorkerLane.in_flight() < workers {
         let .Some(one) = held.with({ mut h => h.next(workers, now) }) else { return }
-        let Waiting { conn, meta, req, body } = move one
-        // The pool has room, so it says no only when the server has stopped and nobody waits any more.
-        let _ = http.WorkerLane.try_submit(reactor_id, conn, meta, move req, move body)
+        let Waiting { conn, meta, req, body, kind } = move one
+        let bytes = req.rx.len()
+        if http.WorkerLane.try_submit(reactor_id, conn, meta, move req, move body) is .Err(_) {
+            held.with({ mut h =>
+                if !(kind is .Short) { h.long -= 1 }
+                if !h.is_gone(conn) { h.turned_away.push(conn) }
+                h.done(conn, bytes)
+            })
+        }
     }
 }

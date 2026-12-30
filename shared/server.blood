@@ -133,6 +133,21 @@ layer OnWorker(free: std.sync.Mutex<Vec<std.ReadMap>>, from: u64, to: u64, paths
     }
 }
 
+/// Count a refusal even if its caller hangs up before the answer goes out.
+layer CountPoolRefusals(meters: Meters, paths: Vec<str>, held: std.sync.Mutex<Held>): http.WorkerLane needs { http.WorkerLane, std.sys.Clock, std.sys.Stdio } {
+    fn try_submit(reactor_id: u64, conn: http.ConnId, meta: http.RequestMeta, move req: http.Request, move body: http.CompletedBody) -> Result<(), (http.Overloaded, http.Request)> {
+        let sent = http.WorkerLane.try_submit(reactor_id, conn, meta, move req, move body)
+        if sent is .Err(_) {
+            held.with({ mut h => if !h.is_gone(conn) { h.pool_refused.push((conn, h.fd_of(conn))) } })
+            let path = path_of(paths, meta.route_id)
+            meters.count(path, 503)
+            log_request(meta, "POST", path, 503, .None, 0)
+        }
+        move sent
+    }
+    ..
+}
+
 /// Logs what the worker never saw: other calls, wrong paths, and requests turned away because the queue is full. /health and /metrics are left out.
 layer Logged(meters: Meters, most: u64, held: std.sync.Mutex<Held>, paths: Vec<str>): http.Exchange needs { http.App, http.WorkerLane, std.sys.Clock, std.sys.Stdio } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { http.App.routes(mut b)? }
@@ -145,6 +160,10 @@ layer Logged(meters: Meters, most: u64, held: std.sync.Mutex<Held>, paths: Vec<s
 
     fn on_send(meta: http.RequestMeta, mut head: http.ResponseHead) {
         if meta.route_id >= CALL && (meta.route_id - CALL).to_u64() < paths.len() && (head.status == 503 || head.status == 413) {
+            if held.with({ mut h =>
+                let .Some(i) = h.pool_refused.find_index({ one => one.0 == meta.conn_id }) else { return false }
+                h.pool_refused.try_remove(i) is .Some(_)
+            }) { return }
             let path = path_of(paths, meta.route_id)
             meters.count(path, head.status)
             log_request(meta, "POST", path, head.status, .None, 0)
@@ -177,13 +196,17 @@ pub fn answer_calls(move server: http.BoundServer, signals: std.sys.SignalWatche
         defer std.tasks.Task.join_ok<()>(move running)
         defer pool.close()
         provide { Doors(about), http.WorkerLane.FromPool(pool), SeenOut(held) } {
-            provide { CountedNet(held, meters, about.paths), Queue(held, workers) } { provide { Logged(meters, about.limits.body, held, about.paths) } { server.run_on_signals(signals)? } }
+            provide { CountPoolRefusals(meters, about.paths, held) } {
+                provide { CountedNet(held, meters, about.paths), Queue(held, workers) } { provide { Logged(meters, about.limits.body, held, about.paths) } { server.run_on_signals(signals)? } }
+            }
         }
     }
 }
 
 pub fn open_pool(workers: u64, about: About) -> http.WorkerPool needs { std.tasks.Tasks } fails { http.WorkerLimitExceeded } {
-    let active = if about.queue_waiting_only { workers } else { about.limits.queue }
+    // Both the usual and the extra short places can go to the pool.
+    // When only waiting calls count, the pool takes one per worker.
+    let active = if about.queue_waiting_only { workers } else { about.limits.queue + about.limits.short_queue }
     http.WorkerPool.new(http.WorkerConfig { offload: http.OffloadOptions { max_in_flight: active }, workers, max_response_bytes: about.response_bytes })?
 }
 
@@ -244,4 +267,111 @@ layer Doors(about: About): http.App {
         if req.route_id == HEALTH { return http.Response.text(200, "ok\n") }
         http.Response.text(200, "{\"object\":\"list\",\"data\":[{\"id\":${std.json.encode(about.name.clone())},\"object\":\"model\",\"created\":0,\"owned_by\":${std.json.encode(about.owner.clone())}}]}").with_content_type("application/json")
     }
+}
+
+layer QueueTestKinds: Classify {
+    fn kind(_req: http.Request, _check_media: bool) -> QueueKind { .Short }
+}
+
+layer QueueTestWork(gate: std.sync.Channel<u8>): Work {
+    fn answer(_model: [u8], _path: str, req: http.Request, _call: Call) -> Done {
+        if req.body_bytes() == b"x" { let _ = gate.recv() ?? 0 }
+        Done { reply: http.Response.text(200, "ok\n") }
+    }
+}
+
+fn queue_test_pause() needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.Duration { ns: 10_000_000 }) }
+
+fn queue_test_read(fd: std.os.Fd) -> str needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    std.sys.Net.set_nonblocking(fd, true)?
+    let got = std.bytes.Bytes.new()
+    for _ in 0..100 {
+        let more = try { std.sys.Net.recv_upto(fd, mut got, 4096)? > 0 } catch { std.sys.IoError { kind, .. } => kind == .WouldBlock }
+        if !more { break }
+        queue_test_pause()
+    }
+    got.to_str() ?? ""
+}
+
+fn queue_test_client(handle: http.ServerHandle, held: std.sync.Mutex<Held>, gate: std.sync.Channel<u8>) -> (str, str) needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    defer handle.shutdown()
+    defer gate.close()
+    let addr = std.sys.SocketAddr.localhost(handle.port())
+    let head = "POST /call HTTP/1.1\r\nHost: local\r\nConnection: close\r\nContent-Length: 1\r\n\r\n"
+    let one = std.sys.Net.connect(addr, .None)?
+    defer std.sys.Net.close_quiet(move one)
+    std.sys.Net.send(one, std.bytes.of_str("${head}x"))?
+    for _ in 0..100 {
+        if held.with({ mut h => h.callers.len() == 1 }) { break }
+        queue_test_pause()
+    }
+    let two = std.sys.Net.connect(addr, .None)?
+    defer std.sys.Net.close_quiet(move two)
+    std.sys.Net.send(two, std.bytes.of_str("${head}y"))?
+    let second = queue_test_read(two)?
+    gate.close()
+    (queue_test_read(one)?, second)
+}
+
+fn check_short_queue(refuse: bool) needs { std.sys.Host, std.os.Libc, Sockets, std.tasks.Tasks, std.test.Asserts } fails { http.WorkerLimitExceeded, metrics.Error, std.sys.IoError, std.Malformed } {
+    provide { std.sys.Stdio.Capture, std.sys.Signals.Test, http.SseHub.None, http.PipeLane.None, QueueTestKinds } {
+        let second = 1_000_000_000u64
+        let limits = Limits {
+            body: 32_000, all: 64_000, short: 0, answers: 4096,
+            stop_ms: 500, call_ms: 2000, answer_ns: 2 * second, read_ns: second,
+            wait_ns: 3 * second, long_wait_ns: second, media_wait_ns: second,
+            queue: 1, short_queue: 1, conns: 16, leave_ns: second
+        }
+        let about = About {
+            name: "test", owner: "", origin: "", file: "", format: "", sha256: "", license: "",
+            version: "", takes: "", paths: ["/call"], limits: limits.clone(), drain_ms: 250, response_bytes: 4096
+        }
+        let pool = if refuse {
+            // Make the pool refuse a call that the queue has taken.
+            http.WorkerPool.new(http.WorkerConfig { offload: http.OffloadOptions { max_in_flight: 1 }, workers: 2, max_response_bytes: about.response_bytes })?
+        } else { open_pool(2, about)? }
+        defer pool.release()
+        let meters = Meters.new(2, about)?
+        defer Meters.close(move meters)
+        let held = std.sync.Mutex.new(Held { limits: limits.clone() })
+        defer { let _ = std.sync.Mutex.into_inner(move held) }
+        let free = std.sync.Mutex.new(Vec.new_linear<std.ReadMap>())
+        defer close_maps(std.sync.Mutex.into_inner(move free))
+        let gate = std.sync.Channel.new<u8>(1)
+        defer gate.release()
+        let signals = std.sys.Signals.open([.Term])?
+        defer signals.close() ?? ()
+        let (server, handle) = http.BoundServer.bind(server_config(limits, http.LOOPBACK, 0, about.drain_ms))?
+        defer handle.release()
+        scope {
+            let caller = fork { try queue_test_client(handle, held, gate) }
+            let served = provide { QueueTestWork(gate) } {
+                try { answer_calls(move server, signals, pool, free, 0, 0, about, meters, held, 2)?; true } catch {
+                    _ => { std.sys.Stdio.eprintln("the queue test server failed"); false }
+                }
+            }
+            let (one, two) = std.tasks.Task.join_ok(move caller)?
+            assert served
+            assert one.starts_with("HTTP/1.1 200 ")
+            assert held.with({ mut h => h.total == 0 && h.callers.len() == 0 && h.waiting.len() == 0 })
+            if refuse {
+                assert two.starts_with("HTTP/1.1 503 ") && two.contains("\r\nRetry-After: 1\r\n")
+                let http.Body.Text(body) = overloaded().body else { assert false; return }
+                assert two.ends_with("\r\n\r\n$body")
+                assert meters.show(0).contains("hagel_requests_total{path=\"/call\",status=\"503\"} 1\n")
+                let log = std.sys.Stdio.Capture.stdout_text()?
+                assert std.text.split(log, "\"path\":\"/call\",\"status\":503,").len() == 2
+            } else {
+                assert two.starts_with("HTTP/1.1 200 ")
+            }
+        }
+    }
+}
+
+test "both short calls fit in a queue with one extra place" {
+    provide { std.sys.Host, std.os.Libc, Sockets, std.tasks.PoolTasks } { check_short_queue(false)? }
+}
+
+test "a call refused by the pool is answered and let go" {
+    provide { std.sys.Host, std.os.Libc, Sockets, std.tasks.PoolTasks } { check_short_queue(true)? }
 }
