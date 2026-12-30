@@ -55,7 +55,7 @@ fn setting(name: str, otherwise: str) -> Setting needs { std.sys.Env } {
     }
 }
 
-fn log_start(settings: [Setting], threads: u64) needs { std.sys.Clock, std.sys.Stdio } {
+fn log_start(settings: [Setting], threads: u64, limits: Limits) needs { std.sys.Clock, std.sys.Stdio } {
     let l = line("info", "start")
     l.text("version", VERSION)
     l.text("model", NAME)
@@ -65,6 +65,8 @@ fn log_start(settings: [Setting], threads: u64) needs { std.sys.Clock, std.sys.S
     l.text("model_sha256", MODEL_SHA256)
     l.text("model_license", MODEL_LICENSE)
     l.number("threads", threads)
+    l.key("limits")
+    l.out.push(std.json.encode(limits.clone()))
     l.key("config")
     l.out.push("{")
     for i in 0..settings.len() {
@@ -76,7 +78,7 @@ fn log_start(settings: [Setting], threads: u64) needs { std.sys.Clock, std.sys.S
 }
 
 /// What is worth knowing about a request for embeddings, but not what it says.
-struct Facts { texts: u64 = 0, tokens: u64 = 0, longest: u64 = 0, size: u64 = 0, base64: bool = false, wrong: str = "" }
+struct Facts { texts: u64 = 0, tokens: u64 = 0, longest: u64 = 0, size: u64 = 0, base64: bool = false, wrong: str = "", room: u64 = 0 }
 
 fn log_request(meta: http.RequestMeta, method: str, path: str, status: u16, facts: Option<Facts>, work_ns: u64) needs { std.sys.Clock, std.sys.Stdio } {
     let l = line(if status >= 500 { "error" } else if status >= 400 { "warn" } else { "info" }, "request")

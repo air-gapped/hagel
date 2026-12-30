@@ -41,6 +41,29 @@ test "a text longer than the window gives the same as the plain sums did" {
     }
 }
 
+test "work on a text stops within a layer when its caller hangs up" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let b = std.sys.Fs.read(MODEL)?
+        let m = open_model(b)
+        let asked = 0u64
+        assert embed_for(b, m, [2, 23391, 1902, 1], { => { asked += 1; asked > 5 } }) is .None
+        assert asked == 6
+    }
+}
+
+test "an answer never takes more room than was set aside" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let b = std.sys.Fs.read(MODEL)?
+        let m = open_model(b)
+        let t = open_tokens(b, m)
+        let facts = Facts {}
+        let aside = 0u64
+        let r = answer(b, m, t, std.bytes.of_str("{\"input\":[\"a\",\"b\",\"c\",\"d\",\"e\"]}"), mut facts, { bytes => { aside = bytes; true } }, { => false })
+        assert r.status == 200 && answer_length(r) <= aside
+        assert facts.room >= aside && facts.room < aside + PAGE
+    }
+}
+
 @derive(std.Json)
 struct Row { index: u64, embedding: Vec<f32> }
 

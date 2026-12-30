@@ -104,7 +104,11 @@ fn share(mut score: [f32], a: u64, z: u64) {
     for i in a..z { score[i] = score[i] / total }
 }
 
-fn embed(b: [u8], m: Model, ids: [u32]) -> Vec<f32> needs { std.tasks.Tasks } {
+fn embed(b: [u8], m: Model, ids: [u32]) -> Vec<f32> needs { std.tasks.Tasks } { embed_for(b, m, ids, { => false }) ?? [] }
+
+/// Asks before each layer whether the caller is gone, and then stops with nothing.
+fn embed_for(b: [u8], m: Model, ids: [u32], gone: || -> bool) -> Option<Vec<f32>> needs { std.tasks.Tasks } {
+    if gone() { return .None }
     let n = ids.len()
     let words = m.find("token_embd.weight")
     let x: Vec<f32> = Vec.with_capacity(n * 512)
@@ -128,6 +132,7 @@ fn embed(b: [u8], m: Model, ids: [u32]) -> Vec<f32> needs { std.tasks.Tasks } {
     let near = angles(n, 256, 10000.0)
     let far = angles(n, 512, 1000000.0)
     for l in 0..LAYERS {
+        if gone() { return .None }
         let full = l % 6 == 5
         let (d, kv) = if full { (512u64, 1u64) } else { (256u64, 2u64) }
         let place = if full { far.view_of() } else { near.view_of() }
@@ -170,7 +175,7 @@ fn embed(b: [u8], m: Model, ids: [u32]) -> Vec<f32> needs { std.tasks.Tasks } {
     for t in 0..n { add(mut out, wide[t * 768..t * 768 + 768]) }
     let size = dot(out, out).sqrt()
     for i in 0..768 { out[i] = out[i] / size }
-    out
+    .Some(out)
 }
 
 fn Model.layer(m: Model, l: u64, name: str) -> view Tensor { m.tensors[m.find("blk.$l.$name.weight")] }

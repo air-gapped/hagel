@@ -114,7 +114,7 @@ fn text_ids(b: [u8], m: Model, t: Tokens, text: str) -> Vec<u32> fails { Wrong }
 /// About so many bytes an answer takes.
 fn answer_size(texts: u64, size: u64, base64: bool) -> u64 { 200 + texts * (60 + if base64 { size * 16 / 3 + 4 } else { size * 13 }) }
 
-/// room sets aside so many bytes for the answer, or says no. gone says whether the caller has hung up: asked for each text, when its numbers are made and before it is worked on.
+/// room sets aside so many bytes for the answer, or says no. gone says whether the caller has hung up: asked for each text when its numbers are made, and then before each layer.
 fn answer(b: [u8], m: Model, t: Tokens, body: [u8], mut facts: Facts, room: |u64| -> bool, gone: || -> bool) -> http.Response needs { std.tasks.Tasks } {
     let order = try { read_order(b, m, t, body, gone)? } catch {
         Wrong { say, param } => {
@@ -136,39 +136,39 @@ fn answer(b: [u8], m: Model, t: Tokens, body: [u8], mut facts: Facts, room: |u64
     let bytes = answer_size(order.ids.len(), order.size, order.base64)
     if !room(bytes) { return http.Overloaded { in_flight: 0, max_in_flight: 0, retry_after_secs: .Some(1) }.to_response() }
     // The right size from the start: a text that grows by doubling would take more than was set aside.
-    let out = std.text.with_capacity(bytes)
-    out.push("{\"object\":\"list\",\"data\":[")
+    let out = std.text.Builder.with_capacity(bytes)
+    out.push_str("{\"object\":\"list\",\"data\":[")
     let used = 0u64
     for i in 0..order.ids.len() {
-        if gone() {
+        let .Some(v) = embed_for(b, m, order.ids[i], gone) else {
             facts.wrong = HUNG_UP
             return refuse(499, wrong(facts.wrong, "input"))
         }
-        let v = embed(b, m, order.ids[i])
         used = used + order.ids[i].len()
         let size = dot(v[0..order.size], v[0..order.size]).sqrt()
-        if i > 0 { out.push(",") }
-        out.push("{\"object\":\"embedding\",\"index\":$i,\"embedding\":")
+        if i > 0 { out.push_str(",") }
+        out.push_str("{\"object\":\"embedding\",\"index\":$i,\"embedding\":")
         if order.base64 {
             let raw: Vec<u8> = Vec.with_capacity(order.size * 4)
             for z in 0..order.size { raw.push_u32_le((v[z] / size).to_bits()) }
-            out.push("\"")
+            out.push_str("\"")
             let text: Vec<u8> = Vec.filled(std.enc.base64_encoded_len(raw.len(), .Standard), 0u8)
             let _ = std.enc.base64_encode_into(raw, .Standard, mut text)
-            out.push(std.text.from_utf8_slice(text) ?? "")
-            out.push("\"")
+            out.push_str(std.text.from_utf8_slice(text) ?? "")
+            out.push_str("\"")
         } else {
-            out.push("[")
+            out.push_str("[")
             for z in 0..order.size {
-                if z > 0 { out.push(",") }
-                out.push("${v[z] / size}")
+                if z > 0 { out.push_str(",") }
+                out.push_str("${v[z] / size}")
             }
-            out.push("]")
+            out.push_str("]")
         }
-        out.push("}")
+        out.push_str("}")
     }
-    out.push("],\"model\":\"$NAME\",\"usage\":{\"prompt_tokens\":$used,\"total_tokens\":$used}}")
-    http.Response.text(200, out).with_content_type("application/json")
+    out.push_str("],\"model\":\"$NAME\",\"usage\":{\"prompt_tokens\":$used,\"total_tokens\":$used}}")
+    facts.room = out.capacity()
+    http.Response.text(200, out.finish()).with_content_type("application/json")
 }
 
 fn answer_length(r: http.Response) -> u64 {
@@ -231,7 +231,7 @@ layer Logged(meters: Meters): http.Exchange needs { http.App, http.WorkerLane, s
 }
 
 /// Answers calls until a signal or the server's handle says stop.
-fn answer_calls(move server: http.BoundServer, signals: std.sys.SignalWatcher, pool: http.WorkerPool, free: std.sync.Mutex<Vec<std.ReadMap>>, m: Model, t: Tokens, meters: Meters, held: std.sync.Mutex<Held>, workers: u64) needs { std.sys.Host, std.os.Libc, http.SseHub, http.PipeLane, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
+fn answer_calls(move server: http.BoundServer, signals: std.sys.SignalWatcher, pool: http.WorkerPool, free: std.sync.Mutex<Vec<std.ReadMap>>, m: Model, t: Tokens, meters: Meters, held: std.sync.Mutex<Held>, workers: u64) needs { std.sys.Host, std.os.Libc, Sockets, http.SseHub, http.PipeLane, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
     scope {
         let running = fork { provide { OnWorker(free, m, t, meters, held) } { pool.run() } }
         defer std.tasks.Task.join_ok<()>(move running)
@@ -246,7 +246,7 @@ fn open_pool(workers: u64, limits: Limits) -> http.WorkerPool needs { std.tasks.
     http.WorkerPool.new(http.WorkerConfig { offload: http.OffloadOptions { max_in_flight: limits.queue }, workers, max_response_bytes: 64_000_000 })?
 }
 
-fn serve(free: std.sync.Mutex<Vec<std.ReadMap>>, m: Model, t: Tokens) -> u8 needs { std.sys.Host, std.os.Libc, http.SseHub, http.PipeLane, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
+fn serve(free: std.sync.Mutex<Vec<std.ReadMap>>, m: Model, t: Tokens) -> u8 needs { std.sys.Host, std.os.Libc, Sockets, http.SseHub, http.PipeLane, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
     // Not HAGEL_PORT: Kubernetes sets that itself, to tcp://…, when a Service is called hagel.
     let settings = [setting("HAGEL_LISTEN", "127.0.0.1"), setting("HAGEL_LISTEN_PORT", "8080"), setting("BLOOD_THREADS", "")]
     let ip = std.sys.Ipv4Addr.parse(settings[0].value) catch {
@@ -281,7 +281,7 @@ fn serve(free: std.sync.Mutex<Vec<std.ReadMap>>, m: Model, t: Tokens) -> u8 need
     defer signals.close() ?? ()
     let (server, handle) = http.BoundServer.bind(server_config(limits, ip.bits(), port.to_u16()))?
     defer handle.release()
-    log_start(settings, threads)
+    log_start(settings, threads, limits)
     let held = std.sync.Mutex.new(Held { limits })
     defer { let _ = std.sync.Mutex.into_inner(move held) }
     answer_calls(move server, signals, pool, free, m, t, meters, held, workers)?

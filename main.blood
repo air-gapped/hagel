@@ -47,7 +47,7 @@ fn print(b: [u8], m: Model, t: Tokens, texts: [str]) needs { std.sys.Stdio, std.
 
 /// `hagel` serves; `hagel TEXT...` prints the embeddings and ends.
 pub fn main() fails { std.sys.IoError } {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, http.SseHub.None, http.PipeLane.None } {
+    provide { std.sys.Host, std.os.Libc, Sockets, std.tasks.PoolTasks, http.SseHub.None, http.PipeLane.None } {
         let fd = std.sys.Fs.open("/proc/self/exe", std.sys.OpenHow.Read)?
         defer std.sys.close_quiet(move fd)
         let maps = open_maps(fd, std.tasks.Tasks.width())?
