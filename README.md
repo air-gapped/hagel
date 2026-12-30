@@ -29,14 +29,18 @@ hagel would rather refuse than run out of memory:
 | Limit | The caller gets |
 |---|---|
 | 8 MB in one call | 413, before the body is sent |
-| 128 MB in all calls coming in, waiting and being worked on, and 32 MB more for calls under 64 KB | 503 with `Retry-After` |
-| 64 calls waiting or being worked on; 30 seconds in the queue | 503 with `Retry-After` |
+| 112 MB in all calls coming in, waiting and being worked on, and 16 MB more for calls under 64 KB | 503 with `Retry-After` |
+| 84 MB in all answers, from before the work begins until the last byte is read, and 16 MB more for answers under 64 KB | 503 with `Retry-After`, before any work |
+| 64 calls waiting or being worked on, 16 of them only for calls of at most 4 KB | 503 with `Retry-After` |
+| 30 seconds in the queue, and 120 for a call of more than 4 KB | 503 with `Retry-After` |
 | 5 seconds without a byte; 30 seconds for the whole call to come | 408 |
 | 300,000 tokens in one call | 400, before any work |
-| 30 seconds to read the answer; 64 MB in all answers not read yet, the oldest go first | the connection is closed |
+| 60 seconds to read the whole answer; 10 seconds without reading any of it | the connection is closed |
+| 1,000 connections; 5 seconds without a byte on a new one | the connection is closed |
 
 Calls with more than 4 KB in the body leave one worker free, so that short ones need not wait for them. With one CPU there is only one worker, and this cannot help.
 When the caller hangs up, or only closes its sending side, hagel stops before the next text.
+`/health` and `/metrics` are never refused for memory. A connection is closed after 30 seconds without a call: set a load balancer to let go of its own sooner.
 
 | Setting | Default |
 |---|---|

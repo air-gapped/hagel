@@ -56,7 +56,7 @@ test "a request gets one embedding per text, in order and in the size asked for"
         let m = open_model(b)
         let t = open_tokens(b, m)
         let facts = Facts {}
-        let r = answer(b, m, t, std.bytes.of_str(r#"{"model":"embeddinggemma-2","input":["hello world",[2,23391,1902,1]],"dimensions":256}"#), mut facts, { => false })
+        let r = answer(b, m, t, std.bytes.of_str(r#"{"model":"embeddinggemma-2","input":["hello world",[2,23391,1902,1]],"dimensions":256}"#), mut facts, { _ => true }, { => false })
         assert r.status == 200
         assert facts.texts == 2 && facts.tokens == 8 && facts.longest == 4 && facts.size == 256 && facts.wrong == ""
         let reply = std.json.decode<Reply>(match r.body { .Text(s) => s.clone(), _ => "" })?
@@ -74,7 +74,7 @@ test "a bad request is refused and never stops the program" {
         let bad = ["", "[]", "{}", "{\"input\":", "{\"input\":7}", "{\"input\":\"\"}", "{\"input\":[]}", "{\"input\":[\"a\",1]}", "{\"input\":[[]]}", "{\"input\":[262144]}", "{\"input\":[-1]}", "{\"input\":\"a\",\"dimensions\":100}", "{\"input\":\"a\",\"encoding_format\":\"x\"}"]
         for body in bad {
             let facts = Facts {}
-            assert answer(b, m, t, std.bytes.of_str(body), mut facts, { => false }).status == 400
+            assert answer(b, m, t, std.bytes.of_str(body), mut facts, { _ => true }, { => false }).status == 400
             assert facts.wrong.len() > 0
         }
     }
@@ -87,12 +87,12 @@ test "images, audio and video are refused with a clear message" {
         let t = open_tokens(b, m)
         for input in [r#"[{"type":"image_url","image_url":{"url":"data:image/png;base64,AA"}}]"#, r#"{"type":"input_audio"}"#, r#""data:image/png;base64,AA""#, r#"["a","data:audio/wav;base64,AA"]"#, r#""data:video/mp4;base64,AA""#, r#""DATA:Image/PNG;base64,AA""#, r#""data:application/pdf;base64,AA""#] {
             let facts = Facts {}
-            assert answer(b, m, t, std.bytes.of_str("{\"input\":$input}"), mut facts, { => false }).status == 400
+            assert answer(b, m, t, std.bytes.of_str("{\"input\":$input}"), mut facts, { _ => true }, { => false }).status == 400
             assert facts.wrong == ONLY_TEXT
         }
         for input in ["https://example.org/cat.png", "Data: 3 of 4", "data:", "ååååååååååå", "日日日日日日日日"] {
             let facts = Facts {}
-            assert answer(b, m, t, std.bytes.of_str("{\"input\":\"$input\"}"), mut facts, { => false }).status == 200
+            assert answer(b, m, t, std.bytes.of_str("{\"input\":\"$input\"}"), mut facts, { _ => true }, { => false }).status == 200
         }
     }
 }
@@ -104,12 +104,12 @@ test "token numbers must begin and end as the model's own do" {
         let t = open_tokens(b, m)
         for input in ["[15339,1917]", "[2,23391,1902]", "[23391,1902,1]", "[2,1]", "[[2,1]]", "[[2,23391,1902,1],[15339,1917]]"] {
             let facts = Facts {}
-            assert answer(b, m, t, std.bytes.of_str("{\"input\":$input}"), mut facts, { => false }).status == 400
+            assert answer(b, m, t, std.bytes.of_str("{\"input\":$input}"), mut facts, { _ => true }, { => false }).status == 400
             assert facts.wrong.contains("send the text itself")
         }
         for input in ["[2,23391,1902,1]", "[[2,23391,1902,1]]"] {
             let facts = Facts {}
-            assert answer(b, m, t, std.bytes.of_str("{\"input\":$input}"), mut facts, { => false }).status == 200
+            assert answer(b, m, t, std.bytes.of_str("{\"input\":$input}"), mut facts, { _ => true }, { => false }).status == 200
             assert facts.tokens == 4
         }
     }
@@ -122,7 +122,7 @@ test "another model's name is refused, and no name is fine" {
         let t = open_tokens(b, m)
         for (body, status) in [(r#"{"input":"a"}"#, 200u16), (r#"{"model":"embeddinggemma-2","input":"a"}"#, 200u16), (r#"{"model":"embeddinggemma","input":"a"}"#, 404u16)] {
             let facts = Facts {}
-            assert answer(b, m, t, std.bytes.of_str(body), mut facts, { => false }).status == status
+            assert answer(b, m, t, std.bytes.of_str(body), mut facts, { _ => true }, { => false }).status == status
         }
     }
 }
@@ -142,15 +142,40 @@ test "the metrics show the queue under hagel's names and llm-d's" {
     }
 }
 
-test "a call with more than 300,000 tokens is refused before any work" {
+test "each limit on what a call may hold is where it is said to be" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let b = std.sys.Fs.read(MODEL)?
         let m = open_model(b)
         let t = open_tokens(b, m)
-        let one = "[2${",5".repeat(8190)},1]"
-        let facts = Facts {}
-        let r = answer(b, m, t, std.bytes.of_str("{\"input\":[$one${",$one".repeat(36)}]}"), mut facts, { => false })
-        assert r.status == 400
-        assert facts.wrong.contains("300,000 tokens")
+        let longest = "[2${",5".repeat(8190)},1]"
+        // 131,070 bytes, but few tokens.
+        let words = "${"правительства ".repeat(4854)}${"a".repeat(12)}"
+        // There is no room for the answer, so a call that is let through gets 503 and no work is done.
+        for (input, status, say) in [
+            ("[\"a\"${",\"a\"".repeat(2047)}]", 503u16, ""), ("[\"a\"${",\"a\"".repeat(2048)}]", 400u16, "too many items"),
+            (longest.clone(), 503u16, ""), ("[2${",5".repeat(8191)},1]", 400u16, "longer than 8192 tokens"), ("[[2${",5".repeat(8191)},1]]", 400u16, "longer than 8192 tokens"),
+            ("[$longest${",$longest".repeat(35)}]", 503u16, ""), ("[$longest${",$longest".repeat(36)}]", 400u16, "300,000 tokens"),
+            ("\"${words}aa\"", 503u16, ""), ("\"${words}aaa\"", 400u16, "131072 bytes"),
+            ("\"${"a ".repeat(8300)}\"", 400u16, "longer than 8192 tokens"),
+        ] {
+            let facts = Facts {}
+            let got = answer(b, m, t, std.bytes.of_str("{\"input\":$input}"), mut facts, { _ => false }, { => false }).status
+            assert "$got ${facts.wrong}".starts_with("$status") && facts.wrong.contains(say)
+        }
     }
+}
+
+test "the token numbers are counted while they are made, and a caller who is gone ends it" {
+    let o = Order { ids: Vec.new(), size: 768, base64: false }
+    let most = 0u64
+    for _ in 0..100 {
+        let list: Vec<u32> = Vec.filled(MAX_TOKENS, 5u32)
+        list[0] = FIRST_TOKEN
+        list[MAX_TOKENS - 1] = LAST_TOKEN
+        o.add(move list, { => false }) catch { Wrong { .. } => break }
+        most += MAX_TOKENS
+    }
+    assert o.ids.len() == 36 && most == 294_912
+    let said = try { o.add([FIRST_TOKEN, 5u32, LAST_TOKEN], { => true })?; "" } catch { Wrong { say, .. } => say }
+    assert said == HUNG_UP
 }

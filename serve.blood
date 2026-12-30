@@ -11,6 +11,7 @@ const MAX_TOKENS: u64 = 8192
 const MAX_TEXTS: u64 = 2048
 const MAX_CALL_TOKENS: u64 = 300_000
 const MAX_BYTES: u64 = 131_072
+const HUNG_UP: str = "the caller hung up"
 const ONLY_TEXT: str = "input must be text or token numbers; this server does not take images, audio, video or PDF"
 const MODELS: u32 = 1
 const EMBEDDINGS: u32 = 2
@@ -30,12 +31,26 @@ fn refuse(status: u16, w: Wrong) -> http.Response {
     http.Response.json(status, Problems { error: Problem { message: w.say.clone(), type: "invalid_request_error", param: w.param.clone(), code: .None } })
 }
 
-struct Order { ids: Vec<Vec<u32>>, size: u64, base64: bool }
+struct Order { ids: Vec<Vec<u32>>, size: u64, base64: bool, tokens: u64 = 0 }
 
 fn wrong(say: str, param: str) -> Wrong { Wrong { say: say.clone(), param: param.clone() } }
 
+/// Checks one input as soon as its numbers are made, so that a call holds little more than MAX_CALL_TOKENS of them.
+fn Order.add(mut o: Order, move list: Vec<u32>, gone: || -> bool) fails { Wrong } {
+    if gone() { fail wrong(HUNG_UP, "") }
+    o.tokens += list.len()
+    if o.tokens > MAX_CALL_TOKENS { fail wrong("all inputs of a call together are longer than 300,000 tokens: send them in several calls", "input") }
+    if list.len() == 0 { fail wrong("an input is empty", "input") }
+    if list.len() > MAX_TOKENS { fail wrong("an input is longer than $MAX_TOKENS tokens", "input") }
+    // Numbers from another tokenizer would give a wrong embedding without a word.
+    if list.len() < 3 || list[0] != FIRST_TOKEN || list[list.len() - 1] != LAST_TOKEN {
+        fail wrong("token numbers must begin with $FIRST_TOKEN and end with $LAST_TOKEN, with something between: send the text itself, or numbers from this model's own tokenizer with its first and last token", "input")
+    }
+    o.ids.push(move list)
+}
+
 /// "input" is a text, a list of texts, a list of token numbers, or a list of such lists.
-fn read_order(b: [u8], m: Model, t: Tokens, body: [u8]) -> Order fails { Wrong, std.json.Bad } {
+fn read_order(b: [u8], m: Model, t: Tokens, body: [u8], gone: || -> bool) -> Order fails { Wrong, std.json.Bad } {
     let c = std.json.Cursor.new(body)
     if !(c.kind()? is .Object) { fail wrong("the body must be a JSON object", "body") }
     let name = c.str_or("model", NAME)?
@@ -45,16 +60,16 @@ fn read_order(b: [u8], m: Model, t: Tokens, body: [u8]) -> Order fails { Wrong, 
     let format = c.str_or("encoding_format", "float")?
     if format != "float" && format != "base64" { fail wrong("encoding_format must be float or base64", "encoding_format") }
     let .Some(input) = c.opt_field("input")? else { fail wrong("input is missing", "input") }
-    let ids: Vec<Vec<u32>> = Vec.new()
+    let o = Order { ids: Vec.new(), size, base64: format == "base64" }
     match input.kind()? {
-        .Str => ids.push(text_ids(b, m, t, input.as_str()?)?)
+        .Str => o.add(text_ids(b, m, t, input.as_str()?)?, gone)?
         .Array => {
             let each = input
             let numbers: Vec<u32> = Vec.new()
             while each.next_elem()? is .Some(one) {
-                if ids.len() == MAX_TEXTS || numbers.len() > MAX_TOKENS { fail wrong("too many items in input", "input") }
+                if o.ids.len() == MAX_TEXTS || numbers.len() > MAX_TOKENS { fail wrong("too many items in input", "input") }
                 match one.kind()? {
-                    .Str => ids.push(text_ids(b, m, t, one.as_str()?)?)
+                    .Str => o.add(text_ids(b, m, t, one.as_str()?)?, gone)?
                     .Number => numbers.push(token(one)?)
                     .Array => {
                         let inner = one
@@ -63,31 +78,20 @@ fn read_order(b: [u8], m: Model, t: Tokens, body: [u8]) -> Order fails { Wrong, 
                             if list.len() > MAX_TOKENS { fail wrong("an input is longer than $MAX_TOKENS tokens", "input") }
                             list.push(token(n)?)
                         }
-                        ids.push(list)
+                        o.add(move list, gone)?
                     }
                     _ => fail wrong(ONLY_TEXT, "input")
                 }
             }
             if numbers.len() > 0 {
-                if ids.len() > 0 { fail wrong("input mixes text and numbers", "input") }
-                ids.push(numbers)
+                if o.ids.len() > 0 { fail wrong("input mixes text and numbers", "input") }
+                o.add(move numbers, gone)?
             }
         }
         _ => fail wrong(ONLY_TEXT, "input")
     }
-    if ids.len() == 0 { fail wrong("input is empty", "input") }
-    let all = 0u64
-    for list in ids {
-        all += list.len()
-        if all > MAX_CALL_TOKENS { fail wrong("all inputs of a call together are longer than 300,000 tokens: send them in several calls", "input") }
-        if list.len() == 0 { fail wrong("an input is empty", "input") }
-        if list.len() > MAX_TOKENS { fail wrong("an input is longer than $MAX_TOKENS tokens", "input") }
-        // Numbers from another tokenizer would give a wrong embedding without a word.
-        if list.len() < 3 || list[0] != FIRST_TOKEN || list[list.len() - 1] != LAST_TOKEN {
-            fail wrong("token numbers must begin with $FIRST_TOKEN and end with $LAST_TOKEN, with something between: send the text itself, or numbers from this model's own tokenizer with its first and last token", "input")
-        }
-    }
-    Order { ids, size, base64: format == "base64" }
+    if o.ids.len() == 0 { fail wrong("input is empty", "input") }
+    o
 }
 
 fn token(c: std.json.Cursor) -> u32 fails { Wrong, std.json.Bad } {
@@ -107,12 +111,15 @@ fn text_ids(b: [u8], m: Model, t: Tokens, text: str) -> Vec<u32> fails { Wrong }
     tokenize(b, t, m, raw)
 }
 
-/// gone says, before each text, whether the caller has hung up.
-fn answer(b: [u8], m: Model, t: Tokens, body: [u8], mut facts: Facts, gone: || -> bool) -> http.Response needs { std.tasks.Tasks } {
-    let order = try { read_order(b, m, t, body)? } catch {
+/// About so many bytes an answer takes.
+fn answer_size(texts: u64, size: u64, base64: bool) -> u64 { 200 + texts * (60 + if base64 { size * 16 / 3 + 4 } else { size * 13 }) }
+
+/// room sets aside so many bytes for the answer, or says no. gone says whether the caller has hung up: asked for each text, when its numbers are made and before it is worked on.
+fn answer(b: [u8], m: Model, t: Tokens, body: [u8], mut facts: Facts, room: |u64| -> bool, gone: || -> bool) -> http.Response needs { std.tasks.Tasks } {
+    let order = try { read_order(b, m, t, body, gone)? } catch {
         Wrong { say, param } => {
             facts.wrong = say.clone()
-            return refuse(if param == "model" { 404 } else { 400 }, wrong(say, param))
+            return refuse(if param == "model" { 404 } else if param == "" { 499 } else { 400 }, wrong(say, param))
         }
         std.json.Bad { .. } => {
             facts.wrong = "the body is not the JSON this call takes"
@@ -126,11 +133,15 @@ fn answer(b: [u8], m: Model, t: Tokens, body: [u8], mut facts: Facts, gone: || -
         facts.tokens = facts.tokens + list.len()
         if list.len() > facts.longest { facts.longest = list.len() }
     }
-    let out = "{\"object\":\"list\",\"data\":["
+    let bytes = answer_size(order.ids.len(), order.size, order.base64)
+    if !room(bytes) { return http.Overloaded { in_flight: 0, max_in_flight: 0, retry_after_secs: .Some(1) }.to_response() }
+    // The right size from the start: a text that grows by doubling would take more than was set aside.
+    let out = std.text.with_capacity(bytes)
+    out.push("{\"object\":\"list\",\"data\":[")
     let used = 0u64
     for i in 0..order.ids.len() {
         if gone() {
-            facts.wrong = "the caller hung up"
+            facts.wrong = HUNG_UP
             return refuse(499, wrong(facts.wrong, "input"))
         }
         let v = embed(b, m, order.ids[i])
@@ -160,6 +171,14 @@ fn answer(b: [u8], m: Model, t: Tokens, body: [u8], mut facts: Facts, gone: || -
     http.Response.text(200, out).with_content_type("application/json")
 }
 
+fn answer_length(r: http.Response) -> u64 {
+    match r.body {
+        .Text(text) => text.len()
+        .Bytes(bytes) => bytes.len()
+        _ => 0
+    }
+}
+
 /// Embeddings are worked out here, beside the loop that answers /health.
 layer OnWorker(free: std.sync.Mutex<Vec<std.ReadMap>>, m: Model, t: Tokens, meters: Meters, held: std.sync.Mutex<Held>): http.WorkerHandler needs { std.tasks.Tasks, std.sys.Clock, std.sys.Stdio } {
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
@@ -172,11 +191,15 @@ layer OnWorker(free: std.sync.Mutex<Vec<std.ReadMap>>, m: Model, t: Tokens, mete
         })
         meters.working.inc()
         let facts = Facts {}
-        let reply = lend(free, { map => answer(model_bytes(map), m, t, req.body_bytes(), mut facts, { => held.with({ mut h => h.is_gone(meta.conn_id) }) }) }) ?? refuse(503, wrong("no worker is free", "input"))
+        let reply = lend(free, { map => answer(model_bytes(map), m, t, req.body_bytes(), mut facts, { bytes => held.with({ mut h => h.reserve(meta.conn_id, bytes) }) }, { => held.with({ mut h => h.is_gone(meta.conn_id) }) }) }) ?? refuse(503, wrong("no worker is free", "input"))
         meters.working.dec()
         let end = std.sys.Clock.now()
-        meters.done(reply.status, std.u64.saturating_sub(end, meta.start_ns), end - start, facts)
-        log_request(meta, "POST", "/v1/embeddings", reply.status, .Some(facts), end - start)
+        held.with({ mut h => h.made(meta.conn_id, answer_length(reply), end) })
+        // A 503 is logged and counted when it is sent, as when the queue is full.
+        if reply.status != 503 {
+            meters.done(reply.status, std.u64.saturating_sub(end, meta.start_ns), end - start, facts)
+            log_request(meta, "POST", "/v1/embeddings", reply.status, .Some(facts), end - start)
+        }
         .Reply(move reply)
     }
 }
@@ -208,7 +231,7 @@ layer Logged(meters: Meters): http.Exchange needs { http.App, http.WorkerLane, s
 }
 
 /// Answers calls until a signal or the server's handle says stop.
-fn answer_calls(move server: http.BoundServer, signals: std.sys.SignalWatcher, pool: http.WorkerPool, free: std.sync.Mutex<Vec<std.ReadMap>>, m: Model, t: Tokens, meters: Meters, held: std.sync.Mutex<Held>, workers: u64) needs { std.sys.Host, http.SseHub, http.PipeLane, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
+fn answer_calls(move server: http.BoundServer, signals: std.sys.SignalWatcher, pool: http.WorkerPool, free: std.sync.Mutex<Vec<std.ReadMap>>, m: Model, t: Tokens, meters: Meters, held: std.sync.Mutex<Held>, workers: u64) needs { std.sys.Host, std.os.Libc, http.SseHub, http.PipeLane, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
     scope {
         let running = fork { provide { OnWorker(free, m, t, meters, held) } { pool.run() } }
         defer std.tasks.Task.join_ok<()>(move running)
@@ -223,7 +246,7 @@ fn open_pool(workers: u64, limits: Limits) -> http.WorkerPool needs { std.tasks.
     http.WorkerPool.new(http.WorkerConfig { offload: http.OffloadOptions { max_in_flight: limits.queue }, workers, max_response_bytes: 64_000_000 })?
 }
 
-fn serve(free: std.sync.Mutex<Vec<std.ReadMap>>, m: Model, t: Tokens) -> u8 needs { std.sys.Host, http.SseHub, http.PipeLane, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
+fn serve(free: std.sync.Mutex<Vec<std.ReadMap>>, m: Model, t: Tokens) -> u8 needs { std.sys.Host, std.os.Libc, http.SseHub, http.PipeLane, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
     // Not HAGEL_PORT: Kubernetes sets that itself, to tcp://…, when a Service is called hagel.
     let settings = [setting("HAGEL_LISTEN", "127.0.0.1"), setting("HAGEL_LISTEN_PORT", "8080"), setting("BLOOD_THREADS", "")]
     let ip = std.sys.Ipv4Addr.parse(settings[0].value) catch {
