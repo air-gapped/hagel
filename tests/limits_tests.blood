@@ -491,10 +491,10 @@ const SECOND: u64 = 1_000_000_000
 
 fn conn(n: u64) -> http.ConnId { http.ConnId { slot: n.to_u32(), gen: 1 } }
 
-test "by default 112 MB of bodies fit, and 16 MB more for short calls" {
+test "by default 80 MB of bodies fit, and 16 MB more for short calls" {
     let h = Held { limits: Limits {} }
-    for fd in 0..14i32 { assert h.take(fd, 8_000_000) }
-    assert !h.take(14, 65_537)
+    for fd in 0..10i32 { assert h.take(fd, 8_000_000) }
+    assert !h.take(10, 65_537)
     for fd in 100..344i32 { assert h.take(fd, 65_536) }
     assert !h.take(344, 65_536)
     // A page at most is always taken.
@@ -570,7 +570,7 @@ test "a connection's bytes in the kernel are few" {
         defer std.sys.Net.close_quiet(move fd)
         small_buffers(fd)
         // The kernel doubles what it is asked for.
-        assert std.os.get_option(fd, std.os.SOL_SOCKET, std.os.SO_SNDBUF)? == 65_536
+        assert std.os.get_option(fd, std.os.SOL_SOCKET, std.os.SO_SNDBUF)? == 131_072
         assert std.os.get_option(fd, std.os.SOL_SOCKET, std.os.SO_RCVBUF)? == 262_144
     }
 }

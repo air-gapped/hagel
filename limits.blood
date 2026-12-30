@@ -5,7 +5,7 @@ struct Limits {
     /// Bytes in one call's body.
     body: u64 = 8_000_000
     /// Bytes of all calls together: coming in, waiting and being worked on.
-    all: u64 = 112_000_000
+    all: u64 = 80_000_000
     /// Bytes on top of that, and of the answers, which only short calls may use, so that long ones cannot lock them out.
     short: u64 = 16_000_000
     /// Bytes of all answers, each counted whole from before the work begins until its last byte has been read.
@@ -33,7 +33,8 @@ struct Limits {
 }
 
 // Each connection also has bytes in the kernel, which count in a container's memory. Left alone they grow to some MB.
-const SEND_BUFFER: i32 = 32_768
+// With half as much to send, a caller on the same machine waited 6 seconds for an answer of 20 MB instead of none.
+const SEND_BUFFER: i32 = 65_536
 const READ_BUFFER: i32 = 131_072
 /// To shutdown: end both sides.
 const BOTH: i32 = 2

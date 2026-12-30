@@ -29,7 +29,7 @@ hagel would rather refuse than run out of memory:
 | Limit | The caller gets |
 |---|---|
 | 8 MB in one call | 413, before the body is sent |
-| 112 MB in all calls coming in, waiting and being worked on, and 16 MB more for calls under 64 KB | 503 with `Retry-After` |
+| 80 MB in all calls coming in, waiting and being worked on, and 16 MB more for calls under 64 KB | 503 with `Retry-After` |
 | 84 MB in all answers, from before the work begins until the last byte is read, and 16 MB more for answers under 64 KB | 503 with `Retry-After`, before any work |
 | 64 calls waiting or being worked on, 16 of them only for calls of at most 4 KB | 503 with `Retry-After` |
 | 30 seconds in the queue, and 120 for a call of more than 4 KB | 503 with `Retry-After` |
