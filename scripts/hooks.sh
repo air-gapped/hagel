@@ -1,7 +1,7 @@
 #!/bin/sh
 # leak-hooks: stop secrets (gitleaks) and listed names in what a commit or a push adds.
 #   sh scripts/hooks.sh install [LIST] | uninstall
-# Before a commit they also run blood check, lint and the quick tests; before a merge commit, all tests.
+# Before a commit they also run blood check, lint and the quick tests; before a merge commit, all tests, also after a conflict.
 # Your own name may stand as author and in LICENSE.
 # Every worktree runs them, on any branch. LIST is your own file, never committed (git config hagel.names): one name
 # a line, any case, "#" begins a remark. A rule is a line of it.
@@ -137,6 +137,7 @@ pre-push)
 esac
 judge
 case ${0##*/} in pre-commit) tests="--skip-tag slow" ;; pre-merge-commit) tests= ;; *) exit 0 ;; esac
+[ -z "$merged" ] || tests=
 # The code as it lies in the folder, so commit all of a change or stash the rest.
 unset GIT_DIR GIT_INDEX_FILE
 blood check >"$t/out" 2>&1 && blood lint >"$t/out" 2>&1 || { cat "$t/out" >&2; die "not committed: blood check or lint"; }
