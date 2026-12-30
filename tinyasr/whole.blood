@@ -7,6 +7,7 @@ const PIECE: u64 = 625
 const BEFORE: u64 = 50
 const AFTER: u64 = 38
 const SKIPPED: u64 = 35
+const OVERLAP: u64 = 10
 
 // Fixed windows, including 2 seconds of warm-up, whatever the number of threads.
 const STRETCH: u64 = 625
@@ -49,8 +50,7 @@ fn chances_of(vad: tinyasr.vad.Vad, x: [f32], a: u64, b: u64, call: hagel.Call) 
     out
 }
 
-// Both passes use the same cuts. Even an entirely missed recording can be
-// longer than 30 seconds. On the second pass hear the gap in isolation.
+// Even an entirely missed recording can be longer than 30 seconds.
 fn pieces(speech: [bool], from: u64, to: u64) -> Vec<(u64, u64)> {
     let out: Vec<(u64, u64)> = []
     let a = from
@@ -81,14 +81,19 @@ fn pieces(speech: [bool], from: u64, to: u64) -> Vec<(u64, u64)> {
 }
 
 // Ownership spans the pauses. Only hear the usual context around voice,
-// and on a retry stay between the words already heard.
-fn window(speech: [bool], a: u64, end: u64, retry: bool) -> (u64, u64) {
+// with less padding on the last retry. Context never changes ownership.
+fn window(speech: [bool], a: u64, end: u64, pass: u64, following: bool = false) -> (u64, u64) {
     let (first, last) = (a, end)
     while first < end && !speech[first] { first += 1 }
     while last > first && !speech[last - 1] { last -= 1 }
+    if pass == 2 {
+        let from = std.num.max(a, std.u64.saturating_sub(first, 8))
+        let limit = if following { std.num.min(end + OVERLAP, speech.len()) } else { end }
+        return (from, std.num.min(last + 20, limit))
+    }
     let from = std.u64.saturating_sub(first, BEFORE)
     let to = std.num.min(last + AFTER, speech.len())
-    if retry { (std.num.max(a, from), std.num.min(end, to)) } else { (from, to) }
+    if pass == 1 { (std.num.max(a, from), std.num.min(end, to)) } else { (from, to) }
 }
 
 test "pieces are cut at the longest silence" {
@@ -101,23 +106,48 @@ test "pieces are cut at the longest silence" {
     assert pieces([false, false], 0, 2) == []
 }
 
+test "only retry enough unheard voice and separate the speakers" {
+    let s = Vec.filled<bool>(110, true)
+    for i in 35..65u64 { s[i] = false }
+    assert skipped([], s, 0, 34, 1) == []
+    assert skipped([], s, 0, 35, 1) == [(0, 0, 35)]
+    assert skipped([], s, 0, 110, 1) == [(0, 0, 50), (0, 50, 110)]
+    assert window(s, 50, 100, 2, true) == (57, 110)
+}
+
 test "own long pauses without decoding them" {
     let s = Vec.filled<bool>(4000, false)
     for i in 1000..1100u64 { s[i] = true }
     assert pieces(s, 0, s.len()) == [(0, 4000)]
-    assert window(s, 0, 4000, false) == (950, 1138)
-    assert window(s, 990, 1110, true) == (990, 1110)
+    assert window(s, 0, 4000, 0) == (950, 1138)
+    assert window(s, 990, 1110, 1) == (990, 1110)
 }
 
 /// Where voice went unheard, with the index of the following word.
-fn skipped(words: [Word], speech: [bool], start: u64, end: u64) -> Vec<(u64, u64, u64)> {
+fn skipped(words: [Word], speech: [bool], start: u64, end: u64, pass: u64 = 0) -> Vec<(u64, u64, u64)> {
     let gaps: Vec<(u64, u64, u64)> = []
     let from = start
     for i in 0..words.len() + 1 {
         let to = if i < words.len() { std.num.min((words[i].start * 25.0).to_u64(), end) } else { end }
-        let voice = 0u64
-        for k in from..to { if speech[k] { voice += 1 } }
-        if voice >= SKIPPED {
+        let (voice, last, best, cut, left) = (0u64, from, 0u64, from, 0u64)
+        for k in from..to {
+            if !speech[k] { continue }
+            // On the last retry separate speakers at their longest pause.
+            if voice > 0 && k - last > best {
+                best = k - last
+                cut = last + best / 2
+                left = voice
+            }
+            voice += 1
+            last = k + 1
+        }
+        if pass == 0 && voice < SKIPPED && best >= SKIPPED && i > 0 && i < words.len() {
+            // Scattered marks after a long pause need a fresh detector reading.
+            gaps.push((i, cut, std.num.min(to, last + AFTER)))
+        } else if pass == 1 && best >= 12 && (left >= SKIPPED || voice - left >= SKIPPED) {
+            if left >= SKIPPED { gaps.push((i, from, cut)) }
+            if voice - left >= SKIPPED { gaps.push((i, cut, to)) }
+        } else if voice >= SKIPPED {
             for (a, b) in pieces(speech, from, to) { gaps.push((i, a, b)) }
         }
         if i < words.len() { from = std.num.max(from, (words[i].end * 25.0).to_u64() + 1) }
@@ -125,9 +155,14 @@ fn skipped(words: [Word], speech: [bool], start: u64, end: u64) -> Vec<(u64, u64
     gaps
 }
 
-fn piece(e: Engine, b: [u8], x: [f32], speech: [bool], lang: str, a: u64, end: u64, retry: bool, call: hagel.Call) -> Vec<Word> needs { std.tasks.Tasks } {
+fn enough(speech: [bool]) -> bool {
+    let n = 0u64
+    for v in speech { if v { n += 1 } }
+    n >= SKIPPED
+}
+
+fn piece(e: Engine, b: [u8], x: [f32], speech: [bool], lang: str, a: u64, end: u64, from: u64, to: u64, call: hagel.Call) -> Vec<Word> needs { std.tasks.Tasks } {
     if call.gone() { return [] }
-    let (from, to) = window(speech, a, end, retry)
     let sound = x[from * FRAME..std.num.min(to * FRAME, x.len())]
     let words = hear(e, b, sound, speech[from..to], lang, { => call.gone() })
     let offset = from.to_f64() / 25.0
@@ -143,21 +178,44 @@ fn piece(e: Engine, b: [u8], x: [f32], speech: [bool], lang: str, a: u64, end: u
     words
 }
 
-fn finished(e: Engine, b: [u8], x: [f32], speech: [bool], lang: str, a: u64, end: u64, call: hagel.Call) -> Vec<Word> needs { std.tasks.Tasks } {
-    let first = piece(e, b, x, speech, lang, a, end, false, call)
-    let gaps = skipped(first, speech, a, end)
+fn finished(e: Engine, b: [u8], vad: tinyasr.vad.Vad, x: [f32], speech: [bool], lang: str, a: u64, end: u64, call: hagel.Call, pass: u64 = 0, limit: u64 = 0, following: str = "") -> Vec<Word> needs { std.tasks.Tasks } {
+    let (from, to) = window(speech, a, end, pass, following != "")
+    // Never decode the same window twice. If the whole piece was missed,
+    // go straight to the narrower retry.
+    if pass == 2 {
+        to = std.num.min(to, from + limit - 1)
+        let words = piece(e, b, x, speech, lang, a, end, from, to, call)
+        // The next word can move a few frames earlier on replay.
+        let n = words.len()
+        if to > end && n > 0 && words[n - 1].text == following && words[n - 1].end * 25.0 + OVERLAP.to_f64() >= end.to_f64() {
+            words.truncate(n - 1)
+        }
+        return words
+    }
+    let first = if pass == 1 && to - from >= limit { [] } else { piece(e, b, x, speech, lang, a, end, from, to, call) }
+    let gaps = skipped(first, speech, a, end, pass)
     if gaps.len() == 0 { return first }
     let all: Vec<Word> = []
     let i = 0u64
     for (before, left, right) in gaps {
+        let fresh: Vec<bool> = []
+        if pass == 0 && !enough(speech[left..right]) {
+            let (high, low) = voice_limits(e, lang)
+            let marks = voiced(vad, high, low, x[left * FRAME..std.num.min(right * FRAME, x.len())], call)
+            if !enough(marks) { continue }
+            fresh = speech.to_vec()
+            for k in 0..marks.len() { fresh[left + k] = marks[k] }
+        }
+        let mask = if fresh.len() > 0 { fresh[..] } else { speech }
         while i < before { all.push(first[i].clone()); i += 1 }
-        for w in piece(e, b, x, speech, lang, left, right, true, call) { all.push(w.clone()) }
+        let next = if before < first.len() { first[before].text } else if right == end { following } else { "" }
+        for w in finished(e, b, vad, x, mask, lang, left, right, call, pass + 1, to - from, next) { all.push(w.clone()) }
     }
     while i < first.len() { all.push(first[i].clone()); i += 1 }
     all
 }
 
-// Deliver finished pieces in recording order, including their second readings.
+// Deliver finished pieces in recording order, including their retries.
 fn transcribe(e: Engine, b: [u8], vad: tinyasr.vad.Vad, x: [f32], lang: str, width: u64, call: hagel.Call, give: |u64, u64, [Word]| -> ()) needs { std.tasks.Tasks } {
     let (high, low) = voice_limits(e, lang)
     let speech = voiced(vad, high, low, x, call)
@@ -166,10 +224,33 @@ fn transcribe(e: Engine, b: [u8], vad: tinyasr.vad.Vad, x: [f32], lang: str, wid
     while at < cuts.len() {
         if call.gone() { return }
         let to = std.num.min(at + width, cuts.len())
-        let batch = std.tasks.par_map_dynamic(cuts[at..to], 1) { c => finished(e, b, x, speech, lang, c.0, c.1, call) }
+        let batch = std.tasks.par_map_dynamic(cuts[at..to], 1) { c => finished(e, b, vad, x, speech, lang, c.0, c.1, call) }
         for ws in batch {
             give(cuts[at].0, cuts[at].1, ws)
             at += 1
+        }
+    }
+}
+
+@tag("slow")
+test "a quiet gap after a change of speaker still gets its words" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let fd = std.sys.Fs.open("models/$MODEL_FILE", std.sys.OpenHow.Read)?
+        defer std.sys.close_quiet(move fd)
+        let map = std.sys.Fs.mmap_ro_fd(fd)?
+        defer std.ReadMap.close(move map) ?? ()
+        let b = map.view_of()
+        let e = open_engine(b)?
+        let vad = tinyasr.vad.Vad.from_onnx(std.sys.Fs.read("models/silero_vad.onnx")?)?
+        let held = std.sync.Mutex.new(hagel.Held { limits: about("", 1, languages(e)).limits })
+        defer { let _ = std.sync.Mutex.into_inner(move held) }
+        let call = hagel.Call.new(held, http.ConnId { slot: 1, gen: 1 }, 1)
+        for (lang, start, end, phrase) in [("da", 4100u64, 4578u64, "yderliggende øer"), ("ru", 8200u64, 8300u64, "главное направление"), ("ru", 8164u64, 8480u64, "Она")] {
+            let x = hagel.read_sound(std.sys.Fs.read("known/gone/$lang-1.wav")?, 400, 400)?
+            let words: Vec<Word> = []
+            transcribe(e, b, vad, x[start * FRAME..end * FRAME], lang, 1, call) { _a, _b, ws => for w in ws { words.push(w.clone()) } }
+            let text = write_out(words, rules(e, lang)).0
+            assert std.text.split(text, phrase).len() == 2
         }
     }
 }
