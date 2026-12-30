@@ -7,6 +7,7 @@ Small self-contained programs, each with one model inside, that spend spare CPU 
 - Nothing beside the one file: no libraries, no downloads at start, no calls out.
 - Tests are in Blood.
 - A commit runs the quick tests. Before a branch is joined, run all: `blood test --release`, also when git only moves `main` forward, since no hook runs then.
+- `blood test --release` keeps the checks for overflow, bounds, division, shifts, assert, requires and ensures; conversions such as `to_u8` wrap silently in both builds (tried with Blood 0.0.26, 2026-12-30).
 - After a change to the sums: `blood test --release` compares with known answers. Speed: lock to a named core and say which.
 - Blood is young: read `blood guide` and its topics before writing it.
 - A trap ends the whole server: check everything in a request before using it.
