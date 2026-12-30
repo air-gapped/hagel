@@ -33,7 +33,7 @@ Scores are sigmoid values from 0 to 1. Ties keep the caller's order. Each result
 
 Shorten a query over 256 tokens. Split a call that exceeds the document or total token limit. A passage that runs past the pair limit or the requested `max_tokens_per_doc` loses its end. If any passages are cut, the reply includes `truncation.documents`, `truncation.max_tokens_per_doc` (the effective passage allowance) and `truncation.max_pair_tokens`. Empty document text is valid.
 
-A call is short if its body is at most 4,096 bytes, it has at most eight documents, and their estimated total paired work is at most 512. The estimate uses JSON string bytes, caps each passage at the requested limit or 512, and adds the query bytes and three special tokens to each pair. With two or more workers, long calls leave a worker free for short ones. `/health` and `/metrics` answer while the model works. Metrics include total documents and tokens scored.
+A call is short if its body is at most 4,096 bytes, it has at most eight documents, and their estimated total paired work is at most 512. The estimate uses JSON string bytes, caps each passage at the requested limit or 512, and adds the query bytes and three special tokens to each pair. With two or more workers, long calls leave a worker free for short ones. With one thread, long calls can be turned away while many short ones come. `/health` and `/metrics` answer while the model works. Metrics include total documents and tokens scored.
 
 ## How many passages and how long?
 

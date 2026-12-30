@@ -182,9 +182,9 @@ pub fn Held.next(mut h: Held, workers: u64, now: u64) -> Option<Waiting> {
 }
 
 /// Are all places taken? Of those that work, the pool says how many.
-pub fn Held.is_full(h: Held, working: u64, long: bool) -> bool {
-    // Where short calls go first, those that wait leave the places of long ones alone.
-    let waiting = if long && h.short_first { h.waiting.count({ w => !(w.kind is .Short) }) } else { h.waiting.len() }
+pub fn Held.is_full(h: Held, working: u64, long: bool, workers: u64 = 1) -> bool {
+    // Short calls that wait leave the places of long ones alone, if they go first or have a worker of their own.
+    let waiting = if long && (h.short_first || workers > 1) { h.waiting.count({ w => !(w.kind is .Short) }) } else { h.waiting.len() }
     let used = waiting + if h.queue_waiting_only { 0 } else { working }
     used >= h.limits.queue + if long { 0 } else { h.limits.short_queue }
 }
@@ -418,7 +418,7 @@ pub layer Queue(held: std.sync.Mutex<Held>, workers: u64): http.WorkerLane needs
         let working = http.WorkerLane.in_flight()
         let early = Classify.kind(req, false)
         if held.with({ mut h =>
-            if bytes <= h.limits.body && !h.is_full(working, !(early is .Short)) { return false }
+            if bytes <= h.limits.body && !h.is_full(working, !(early is .Short), workers) { return false }
             h.set(h.last, 0)
             let reply = if bytes > h.limits.body { h.too_large(bytes) } else { overloaded(h.refusal_param) }
             h.turned_away.push((conn, move reply))

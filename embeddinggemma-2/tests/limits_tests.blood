@@ -781,6 +781,34 @@ test "by default a call waits 30 seconds, a long one 120, or 300 with media, and
     assert !h.is_full(79, false) && h.is_full(80, false)
 }
 
+fn with_waiting(shorts: u64, longs: u64) -> hagel.Held fails { http.Rejected } {
+    let h = hagel.Held { limits: LIMITS }
+    let head = "POST / HTTP/1.1\r\nHost: x\r\n\r\n"
+    for n in 0..shorts + longs {
+        let rx = std.bytes.Bytes.new()
+        rx.push_str(head)
+        let conn = http.ConnId { slot: n.to_u32(), gen: 1 }
+        let req = http.Request { head: http.parse_head(rx.view_of(), head.len())?, body_span: std.bytes.Span { off: head.len().to_u32(), len: 0 }, rx: move rx }
+        h.last = n.to_i32()
+        h.queue(hagel.Waiting { conn, meta: http.RequestMeta { conn_id: conn }, req: move req, body: .Buffered, kind: if n < shorts { hagel.QueueKind.Short } else { hagel.QueueKind.Long } })
+    }
+    h
+}
+
+test "with two workers 80 short calls that wait leave the 64 places of long ones alone" {
+    let h = with_waiting(80, 63)?
+    assert h.is_full(0, false, 2) && !h.is_full(0, true, 2)
+    let h = with_waiting(80, 64)?
+    assert h.is_full(0, true, 2)
+}
+
+test "with one worker 64 short calls that wait take the places of long ones" {
+    let h = with_waiting(63, 0)?
+    assert !h.is_full(0, true, 1)
+    let h = with_waiting(64, 0)?
+    assert h.is_full(0, true, 1) && !h.is_full(0, false, 1)
+}
+
 fn check_media_queue(held: std.sync.Mutex<hagel.Held>) needs { std.test.Asserts, std.sys.Clock, std.sys.Clock.TestControl, http.WorkerLane } fails { http.Rejected, std.json.Bad } {
     let picture = r#"{"input":[{"content":[{"type":"im\u0061ge_url","image_url":{"url":"data:image/png;base64,AA=="}}]}]}"#
     let sound = r#"{"input":[{"content":[{"type":"input_audio","input_audio":{"data":"AA==","format":"wav"}}]}]}"#

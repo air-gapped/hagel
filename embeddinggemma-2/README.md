@@ -33,7 +33,7 @@ LiteLLM refuses `dimensions` for this model on its own. Pass `extra_body={"dimen
 | Body of one call | 8 MB, or 20 MB in the media build |
 | Bodies coming in, waiting and being worked on | 80 MB, with 16 MB more for calls under 64 KB |
 | Answers from before work begins until the last byte is read | 84 MB, with 16 MB more for answers under 64 KB |
-| Calls waiting or being worked on | 64, with 16 more of at most 1 KB |
+| Calls waiting or being worked on | 80 in all for calls of at most 1 KB. 64 for longer ones, not counting the short ones that wait when there are two threads or more |
 | Time in the queue | 30 seconds, 120 for long text calls, 300 for pictures, sound or video |
 | Time to send a call | 5 seconds without a byte, 30 seconds for the whole call |
 | Tokens in one call | 300,000. More gets status 400 before any work |
@@ -41,6 +41,7 @@ LiteLLM refuses `dimensions` for this model on its own. Pass `extra_body={"dimen
 | Open connections | 256, more than three times what the 80 calls need |
 
 Any body over 1 KB counts as long. In the media build, a second opening brace also makes it long, even in a text string. With four sound calls ahead of it, a short text waited 12.6 seconds on one CPU and 0.3 on two.
+With one thread, long calls can be turned away while many short ones come.
 When the caller hangs up or closes its sending side, work stops before the next layer of the model.
 When hagel is told to stop, it takes no new calls and gives the ones it has 20 seconds. A longer one, such as a call with many pictures or a long video, is cut off then. Send it again.
 
