@@ -155,26 +155,31 @@ fn nearness(which: u64, tokens: u64) -> f32 needs { std.sys.Fs, std.tasks.Tasks,
     dot(reply.data[0].embedding, known[which].embedding)
 }
 
+@tag("slow")
 @timeout(ms: 180000)
 test "a picture of just the right size gives nearly Google's embedding" {
     provide { std.sys.Host, std.tasks.PoolTasks } { assert nearness(0, 276)? > 0.9995f32 }
 }
 
+@tag("slow")
 @timeout(ms: 180000)
 test "a picture that is made smaller gives nearly Google's embedding" {
     provide { std.sys.Host, std.tasks.PoolTasks } { assert nearness(1, 264)? > 0.9995f32 }
 }
 
+@tag("slow")
 @timeout(ms: 180000)
 test "a JPEG picture gives nearly Google's embedding" {
     provide { std.sys.Host, std.tasks.PoolTasks } { assert nearness(2, 264)? > 0.9995f32 }
 }
 
+@tag("slow")
 @timeout(ms: 180000)
 test "a picture that is made larger gives nearly Google's embedding" {
     provide { std.sys.Host, std.tasks.PoolTasks } { assert nearness(3, 270)? > 0.9995f32 }
 }
 
+@tag("slow")
 @timeout(ms: 180000)
 test "a picture between words gives nearly Google's embedding" {
     provide { std.sys.Host, std.tasks.PoolTasks } { assert nearness(4, 275)? > 0.9995f32 }

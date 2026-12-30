@@ -1,7 +1,8 @@
 #!/bin/sh
 # leak-hooks: stop secrets (gitleaks) and listed names in what a commit or a push adds.
 #   sh scripts/hooks.sh install [LIST] | uninstall
-# Before a commit they also run blood check, lint and test. Your own name may stand as author and in LICENSE.
+# Before a commit they also run blood check, lint and the quick tests; before a merge commit, all tests.
+# Your own name may stand as author and in LICENSE.
 # Every worktree runs them, on any branch. LIST is your own file, never committed (git config hagel.names): one name
 # a line, any case, "#" begins a remark. A rule is a line of it.
 # Not caught: UTF-16, base64, split names, å typed as two signs, a written "gitleaks:allow", core.hooksPath set later.
@@ -135,9 +136,10 @@ pre-push)
 *) die "run as a git hook, or: sh scripts/hooks.sh install [LIST] | uninstall" ;;
 esac
 judge
-[ "${0##*/}" = pre-commit ] || exit 0
+case ${0##*/} in pre-commit) tests="--skip-tag slow" ;; pre-merge-commit) tests= ;; *) exit 0 ;; esac
 # The code as it lies in the folder, so commit all of a change or stash the rest.
 unset GIT_DIR GIT_INDEX_FILE
 blood check >"$t/out" 2>&1 && blood lint >"$t/out" 2>&1 || { cat "$t/out" >&2; die "not committed: blood check or lint"; }
 [ -f models/embeddinggemma-2-Q8_0.gguf ] || { echo "hooks: no model in models/, so the tests did not run" >&2; exit 0; }
-blood test >"$t/out" 2>&1 || { cat "$t/out" >&2; die "not committed: blood test"; }
+# shellcheck disable=SC2086 # two words or none
+blood test --release $tests >"$t/out" 2>&1 || { cat "$t/out" >&2; die "not committed: blood test"; }

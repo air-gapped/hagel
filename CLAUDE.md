@@ -6,6 +6,7 @@ Small self-contained programs, each with one model inside, that spend spare CPU 
 - Speak the APIs people already use: OpenAI's `/v1/embeddings` and `/v1/audio/transcriptions`; rerank as Cohere and Jina.
 - Nothing beside the one file: no libraries, no downloads at start, no calls out.
 - Tests are in Blood.
-- After a change to the sums: `blood test` compares with known answers. Speed: lock to a named core and say which.
+- A commit runs the quick tests. Before a branch is joined, run all: `blood test --release`, also when git only moves `main` forward, since no hook runs then.
+- After a change to the sums: `blood test --release` compares with known answers. Speed: lock to a named core and say which.
 - Blood is young: read `blood guide` and its topics before writing it.
 - A trap ends the whole server: check everything in a request before using it.
