@@ -1,0 +1,93 @@
+namespace hagel
+
+// The plain way to join a word, slow for a long one: looks through all pairs for each join. The right answers come from here.
+
+@derive(Copy)
+struct Piece { from: u64, len: u64 }
+
+fn pair(b: [u8], t: Tokens, m: Model, text: [u8], x: Piece, y: Piece) -> u32 { rank(b, t, m, text, Part { from: x.from, len: x.len, last: 0, next: 0 }, Part { from: y.from, len: y.len, last: 0, next: 0 }) }
+
+fn join_slowly(b: [u8], t: Tokens, m: Model, text: [u8], mut out: Vec<u32>) {
+    let parts: Vec<Piece> = Vec.new()
+    let i = 0u64
+    while i < text.len() {
+        let c = text[i]
+        let n = if c < 0x80 { 1u64 } else if c < 0xe0 { 2u64 } else if c < 0xf0 { 3u64 } else { 4u64 }
+        if n > text.len() - i { n = text.len() - i }
+        parts.push(Piece { from: i, len: n })
+        i = i + n
+    }
+    let ranks: Vec<u32> = Vec.new()
+    for j in 1..parts.len() { ranks.push(pair(b, t, m, text, parts[j - 1], parts[j])) }
+    loop {
+        let (best, where_) = (FREE, 0u64)
+        for j in 0..ranks.len() { if ranks[j] < best { best = ranks[j]; where_ = j } }
+        if best == FREE { break }
+        parts[where_].len = parts[where_].len + parts[where_ + 1].len
+        let _ = (try parts.remove(where_ + 1)).ok()
+        let _ = (try ranks.remove(where_)).ok()
+        if where_ > 0 { ranks[where_ - 1] = pair(b, t, m, text, parts[where_ - 1], parts[where_]) }
+        if where_ < ranks.len() { ranks[where_] = pair(b, t, m, text, parts[where_], parts[where_ + 1]) }
+    }
+    for p in parts {
+        let id = t.words[place(b, t.words, m.pieces, text[p.from..p.from + p.len])]
+        if id != FREE { out.push(id) } else { for j in p.from..p.from + p.len { out.push(t.bytes[text[j].to_u64()]) } }
+    }
+}
+
+fn differs(b: [u8], t: Tokens, m: Model, text: [u8]) -> bool {
+    let quick: Vec<u32> = Vec.new()
+    let slow: Vec<u32> = Vec.new()
+    join_word(b, t, m, text, mut quick)
+    join_slowly(b, t, m, text, mut slow)
+    quick != slow
+}
+
+const REAL: [str; 13] = [
+    "Hail▁fell▁on▁the▁roof▁of▁the▁old▁barn,▁and▁nobody▁slept▁until▁4:30.",
+    "Föräldrarna▁såg▁hur▁åskan▁drog▁bort▁över▁sjön;▁överraskningsmoment▁och▁hagelskurar▁i▁juli.",
+    "เมื่อคืนลูกเห็บตกหนักมากจนหลังคาบ้านเก่าเสียหายและไม่มีใครนอนหลับ",
+    "昨日の夜は雹が降って屋根が鳴り、子供たちは窓から庭を眺めていた。それでも意味は変わらない。",
+    "昨晚下了一场大冰雹,老谷仓的屋顶被砸坏了,谁也没有睡着。",
+    "سقط▁البَرَد▁على▁سطح▁الحظيرة▁القديمة▁ولم▁ينم▁أحد▁حتى▁الصباح",
+    "कल▁रात▁पुराने▁खलिहान▁की▁छत▁पर▁ओले▁गिरे▁और▁कोई▁नहीं▁सोया।",
+    "🌨️🧊👩‍👩‍👧‍👦🇸🇪👍🏽🌨️🌨️🌨️❤️‍🔥",
+    "ha▁g▁▁el▁▁▁sk\tur-\ne▁n>▁</p>▁<b>hag",
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "{\"id\":10482,\"url\":\"https://example.org/a?b=%20c#d\",\"x\":[1.50,-2e10,null]}",
+    "\n\n\n\n\n▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁",
+    "é Å ﬁ ½ ß ẞ İ ı",
+]
+
+fn next(mut seed: u64) -> u64 {
+    seed = std.u64.wrapping_add(std.u64.wrapping_mul(seed, 6364136223846793005), 1442695040888963407)
+    seed >> 33
+}
+
+@timeout(ms: 120000)
+test "a word is joined the same as the plain way does it" {
+    provide { std.sys.Host } {
+        let b = std.sys.Fs.read(MODEL)?
+        let m = open_model(b)
+        let t = open_tokens(b, m)
+        let seed = 2189u64
+        let all: Vec<u32> = Vec.new()
+        for one in REAL {
+            assert !differs(b, t, m, std.bytes.of_str(one))
+            for c: u32 in one.chars() { all.push(c) }
+        }
+        for round in 0..3000u64 {
+            // From all letters above, from one real text, from two letters, or any character at all.
+            let from = next(mut seed) % all.len()
+            let few = [all.len(), 40, 2][round % 4 % 3]
+            let text: Vec<u8> = Vec.new()
+            for _ in 0..1 + next(mut seed) % if round % 101 == 0 { 3000 } else { 60 } {
+                let c = if round % 4 == 3 { (next(mut seed) % 0x11_0000).to_u32() } else { all[(from + next(mut seed) % few) % all.len()] }
+                let _ = text.push_scalar(c)
+            }
+            assert (differs(b, t, m, text), round) == (false, round)
+        }
+        // Parts of the real texts, cut anywhere, also within a character.
+        for one in REAL { for cut in 0..one.len() { assert !differs(b, t, m, std.bytes.of_str(one)[cut..]) } }
+    }
+}

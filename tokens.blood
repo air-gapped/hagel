@@ -36,8 +36,9 @@ fn open_tokens(b: [u8], m: Model) -> Tokens {
     Tokens { words, pairs, bytes }
 }
 
+/// A piece of a word, with its neighbours, and the rank of the pair it makes with the next one.
 @derive(Copy)
-struct Part { from: u64, len: u64 }
+struct Part { from: u64, len: u64, last: u64, next: u64, rank: u32 = FREE }
 
 fn rank(b: [u8], t: Tokens, m: Model, text: [u8], x: Part, y: Part) -> u32 {
     let key: Vec<u8> = Vec.with_capacity(x.len + y.len + 1)
@@ -47,6 +48,8 @@ fn rank(b: [u8], t: Tokens, m: Model, text: [u8], x: Part, y: Part) -> u32 {
     t.pairs[place(b, t.pairs, m.merges, key)]
 }
 
+/// Joins the pair with the lowest rank, the leftmost first, until none is left. The queue holds every pair's rank and
+/// place. When a pair changes, what the queue said about it no longer matches its part and is passed over.
 fn join_word(b: [u8], t: Tokens, m: Model, text: [u8], mut out: Vec<u32>) {
     let parts: Vec<Part> = Vec.new()
     let i = 0u64
@@ -54,25 +57,37 @@ fn join_word(b: [u8], t: Tokens, m: Model, text: [u8], mut out: Vec<u32>) {
         let c = text[i]
         let n = if c < 0x80 { 1u64 } else if c < 0xe0 { 2u64 } else if c < 0xf0 { 3u64 } else { 4u64 }
         if n > text.len() - i { n = text.len() - i }
-        parts.push(Part { from: i, len: n })
+        parts.push(Part { from: i, len: n, last: if i == 0 { FREE.to_u64() } else { parts.len() - 1 }, next: parts.len() + 1 })
         i = i + n
     }
-    let ranks: Vec<u32> = Vec.new()
-    for j in 1..parts.len() { ranks.push(rank(b, t, m, text, parts[j - 1], parts[j])) }
-    loop {
-        let (best, where_) = (FREE, 0u64)
-        for j in 0..ranks.len() { if ranks[j] < best { best = ranks[j]; where_ = j } }
-        if best == FREE { break }
-        parts[where_].len = parts[where_].len + parts[where_ + 1].len
-        let _ = (try parts.remove(where_ + 1)).ok()
-        let _ = (try ranks.remove(where_)).ok()
-        if where_ > 0 { ranks[where_ - 1] = rank(b, t, m, text, parts[where_ - 1], parts[where_]) }
-        if where_ < ranks.len() { ranks[where_] = rank(b, t, m, text, parts[where_], parts[where_ + 1]) }
+    let queue = std.BinaryHeap.new<u64>()
+    for j in 0..parts.len() { rate(b, t, m, text, mut parts, mut queue, j) }
+    while queue.pop() is .Some(top) {
+        let best = ~top
+        let j = best & 0xffff_ffff
+        if parts[j].rank.to_u64() != best >> 32 { continue }
+        let gone = parts[parts[j].next]
+        parts[parts[j].next].rank = FREE
+        parts[j].len += gone.len
+        parts[j].next = gone.next
+        if gone.next < parts.len() { parts[gone.next].last = j }
+        rate(b, t, m, text, mut parts, mut queue, j)
+        rate(b, t, m, text, mut parts, mut queue, parts[j].last)
     }
-    for p in parts {
+    let j = 0u64
+    while j < parts.len() {
+        let p = parts[j]
         let id = t.words[place(b, t.words, m.pieces, text[p.from..p.from + p.len])]
-        if id != FREE { out.push(id) } else { for j in p.from..p.from + p.len { out.push(t.bytes[text[j].to_u64()]) } }
+        if id != FREE { out.push(id) } else { for k in p.from..p.from + p.len { out.push(t.bytes[text[k].to_u64()]) } }
+        j = p.next
     }
+}
+
+/// Looks up the pair that part j makes with the next one, and puts it in the queue. The queue gives the greatest first, so all bits are turned.
+fn rate(b: [u8], t: Tokens, m: Model, text: [u8], mut parts: Vec<Part>, mut queue: std.BinaryHeap<u64>, j: u64) {
+    if j >= parts.len() { return }
+    parts[j].rank = if parts[j].next < parts.len() { rank(b, t, m, text, parts[j], parts[parts[j].next]) } else { FREE }
+    if parts[j].rank != FREE { queue.push(~(parts[j].rank.to_u64() << 32 | j)) }
 }
 
 /// Does a word begin here? No piece in Gemma's list goes on past a letter and a space, save "> </",
