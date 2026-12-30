@@ -29,6 +29,8 @@ check() {
 }
 
 check sv sv-SE stenar
+file=known/recordings/sv/10038003841559301831.wav
+post | jq -e '.text | startswith("De andra nomineringarna")' >/dev/null
 check en EN communication
 check zh zh 告别
 case $text in *' '*) exit 1 ;; esac

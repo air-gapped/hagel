@@ -55,8 +55,13 @@ fn pieces(speech: [bool], from: u64, to: u64) -> Vec<(u64, u64)> {
     let out: Vec<(u64, u64)> = []
     let a = from
     while a < to {
+        // The previous cut is the border, even when voice resumes later.
+        let start = a
         while a < to && !speech[a] { a += 1 }
-        if a == to { break }
+        if a == to {
+            if out.len() > 0 { out[out.len() - 1].1 = to }
+            break
+        }
         let left = to - a
         let long = left / ((left + PIECE - 1) / PIECE)
         let end = if left <= PIECE { to } else {
@@ -68,17 +73,39 @@ fn pieces(speech: [bool], from: u64, to: u64) -> Vec<(u64, u64)> {
             }
             chosen
         }
-        out.push((a, end))
+        out.push((start, end))
         a = end
     }
     out
 }
 
+// Ownership spans the pauses. Only hear the usual context around voice,
+// and on a retry stay between the words already heard.
+fn window(speech: [bool], a: u64, end: u64, retry: bool) -> (u64, u64) {
+    let (first, last) = (a, end)
+    while first < end && !speech[first] { first += 1 }
+    while last > first && !speech[last - 1] { last -= 1 }
+    let from = std.u64.saturating_sub(first, BEFORE)
+    let to = std.num.min(last + AFTER, speech.len())
+    if retry { (std.num.max(a, from), std.num.min(end, to)) } else { (from, to) }
+}
+
 test "pieces are cut at the longest silence" {
     let s: Vec<bool> = []
     for i in 0..1500u64 { s.push(i >= 100 && !(i >= 400 && i < 410) && !(i >= 500 && i < 530) && i < 1400) }
-    assert pieces(s, 0, s.len()) == [(100, 515), (530, 1112), (1112, 1500)]
+    assert pieces(s, 0, s.len()) == [(0, 515), (515, 1112), (1112, 1500)]
+    assert pieces(s, 0, 400) == [(0, 400)]
+    assert skipped([], s, 40, 400) == [(0, 40, 400)]
+    assert skipped([], s, 40, s.len()) == [(0, 40, 515), (0, 515, 1112), (0, 1112, 1500)]
     assert pieces([false, false], 0, 2) == []
+}
+
+test "own long pauses without decoding them" {
+    let s = Vec.filled<bool>(4000, false)
+    for i in 1000..1100u64 { s[i] = true }
+    assert pieces(s, 0, s.len()) == [(0, 4000)]
+    assert window(s, 0, 4000, false) == (950, 1138)
+    assert window(s, 990, 1110, true) == (990, 1110)
 }
 
 /// Where voice went unheard, with the index of the following word.
@@ -99,8 +126,7 @@ fn skipped(words: [Word], speech: [bool], start: u64, end: u64) -> Vec<(u64, u64
 
 fn piece(e: Engine, b: [u8], x: [f32], speech: [bool], lang: str, a: u64, end: u64, retry: bool, call: hagel.Call) -> Vec<Word> needs { std.tasks.Tasks } {
     if call.gone() { return [] }
-    let from = if retry { a } else { std.u64.saturating_sub(a, BEFORE) }
-    let to = if retry { end } else { std.num.min(end + AFTER, speech.len()) }
+    let (from, to) = window(speech, a, end, retry)
     let sound = x[from * FRAME..std.num.min(to * FRAME, x.len())]
     let words = hear(e, b, sound, speech[from..to], lang, { => call.gone() })
     let offset = from.to_f64() / 25.0
