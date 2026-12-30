@@ -37,6 +37,8 @@ fn wrong(say: str, param: str) -> Wrong { Wrong { say: say.clone(), param: param
 fn read_order(b: [u8], m: Model, t: Tokens, body: [u8]) -> Order fails { Wrong, std.json.Bad } {
     let c = std.json.Cursor.new(body)
     if !(c.kind()? is .Object) { fail wrong("the body must be a JSON object", "body") }
+    let name = c.str_or("model", NAME)?
+    if name != NAME { fail wrong("this server has only the model $NAME", "model") }
     let size = c.opt_u64("dimensions")? ?? 768
     if !(size == 768 || size == 512 || size == 256 || size == 128) { fail wrong("dimensions must be 768, 512, 256 or 128", "dimensions") }
     let format = c.str_or("encoding_format", "float")?
@@ -98,7 +100,7 @@ fn answer(b: [u8], m: Model, t: Tokens, body: [u8], mut facts: Facts) -> http.Re
     let order = try { read_order(b, m, t, body)? } catch {
         Wrong { say, param } => {
             facts.wrong = say.clone()
-            return refuse(400, wrong(say, param))
+            return refuse(if param == "model" { 404 } else { 400 }, wrong(say, param))
         }
         std.json.Bad { .. } => {
             facts.wrong = "the body is not the JSON this call takes"

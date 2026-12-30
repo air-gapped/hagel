@@ -55,7 +55,7 @@ test "a request gets one embedding per text, in order and in the size asked for"
         let m = open_model(b)
         let t = open_tokens(b, m)
         let facts = Facts {}
-        let r = answer(b, m, t, std.bytes.of_str(r#"{"model":"x","input":["hello world",[2,23391,1902,1]],"dimensions":256}"#), mut facts)
+        let r = answer(b, m, t, std.bytes.of_str(r#"{"model":"embeddinggemma-2","input":["hello world",[2,23391,1902,1]],"dimensions":256}"#), mut facts)
         assert r.status == 200
         assert facts.texts == 2 && facts.tokens == 8 && facts.longest == 4 && facts.size == 256 && facts.wrong == ""
         let reply = std.json.decode<Reply>(match r.body { .Text(s) => s.clone(), _ => "" })?
@@ -88,6 +88,18 @@ test "images, audio and video are refused with a clear message" {
             let facts = Facts {}
             assert answer(b, m, t, std.bytes.of_str("{\"input\":$input}"), mut facts).status == 400
             assert facts.wrong == ONLY_TEXT
+        }
+    }
+}
+
+test "another model's name is refused, and no name is fine" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let b = std.sys.Fs.read(MODEL)?
+        let m = open_model(b)
+        let t = open_tokens(b, m)
+        for (body, status) in [(r#"{"input":"a"}"#, 200u16), (r#"{"model":"embeddinggemma-2","input":"a"}"#, 200u16), (r#"{"model":"embeddinggemma","input":"a"}"#, 404u16)] {
+            let facts = Facts {}
+            assert answer(b, m, t, std.bytes.of_str(body), mut facts).status == status
         }
     }
 }

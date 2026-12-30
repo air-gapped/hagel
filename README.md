@@ -19,7 +19,7 @@ The first one is **EmbeddingGemma 2** in 8 bits (text only), written in Blood.
 | `GET /v1/models` | the one model |
 | `GET /health`, `GET /metrics` | answer also while the model works |
 
-Text only: images, audio and video get status 400. `model` in a request is not checked. There is no login. An input may hold 8,192 tokens and 131,072 bytes.
+Text only: images, audio and video get status 400. Another name than `embeddinggemma-2` in `model` gets status 404; no name is fine. There is no login. An input may hold 8,192 tokens and 131,072 bytes.
 Put the model's own task words first yourself, for example `task: search result | query: `.
 
 | Setting | Default |
