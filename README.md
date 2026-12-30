@@ -20,7 +20,7 @@ The first one is **EmbeddingGemma 2** in 8 bits (text only), written in Blood.
 | `GET /health`, `GET /metrics` | answer also while the model works |
 
 Text only: images, audio, video and PDF get status 400. Another name than `embeddinggemma-2` in `model` gets status 404; no name is fine. There is no login. An input may hold 8,192 tokens and 131,072 bytes.
-Token numbers must come from this model's own tokenizer; without its first (2) and last (1) token they get status 400. With LangChain's `OpenAIEmbeddings`, set `check_embedding_ctx_length=False`.
+Token numbers must come from this model's own tokenizer; without its first (2) and last (1) token they get status 400. LangChain's `OpenAIEmbeddings` sends OpenAI's numbers unless told not to: set `model="embeddinggemma-2"` and `check_embedding_ctx_length=False`.
 Put the model's own task words first yourself: `task: search result | query: ` for a question, `title: none | text: ` for a document, or its title in place of `none`.
 Fields hagel does not know are ignored.
 
