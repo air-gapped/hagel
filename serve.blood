@@ -232,6 +232,12 @@ fn request_samples(file: [u8], param: str) -> Vec<f32> fails { Wrong } {
 }
 
 fn embed_mixed(b: [u8], m: Model, ids: [u32], move pictures: Vec<Picture>, move sound: Option<Sound>, gone: || -> bool) -> Option<Vec<f32>> needs { std.tasks.Tasks } fails { Wrong } {
+    let ready_sound: Option<Sound> = if move sound is .Some(s) {
+        if gone() { return .None }
+        if s.samples.len() == 0 { s.samples = request_samples(s.file, s.param)? }
+        s.file = []
+        .Some(move s)
+    } else { .None }
     let x: Vec<f32> = Vec.with_capacity(ids.len() * 512)
     look_up(b, m, ids, mut x)
     for p in move pictures {
@@ -239,12 +245,11 @@ fn embed_mixed(b: [u8], m: Model, ids: [u32], move pictures: Vec<Picture>, move 
         let .Some(seen) = see(b, m, p, gone)? else { return .None }
         copy(mut x[p.at * 512..(p.at + p.tokens) * 512], seen)
     }
-    if move sound is .Some(s) {
+    if move ready_sound is .Some(s) {
         if gone() { return .None }
-        let Sound { file, samples, at, tokens, param } = move s
-        let bands = {
-            let mono = if samples.len() == 0 { request_samples(file, param)? } else { move samples }
-            spectrum(mono)
+        let (bands, at, tokens, param) = {
+            let Sound { samples, at, tokens, param, .. } = move s
+            (spectrum(samples), at, tokens, move param)
         }
         if sound_rows(bands.len() / SOUND_BANDS) != tokens {
             fail wrong("The sound does not match the length in its header.", param)
@@ -299,6 +304,8 @@ fn answer(b: [u8], m: Model, t: Tokens, body: [u8], mut facts: Facts, room: |u64
     }
     facts.texts = order.texts()
     facts.pictures = order.pictures.count({ p => p.budget == PICTURE_BUDGET })
+    facts.sounds = if order.sound is .Some(_) { 1 } else { 0 }
+    facts.frames = order.pictures.len() - facts.pictures
     facts.size = order.size
     facts.base64 = order.base64
     for list in order.ids {

@@ -52,11 +52,12 @@ priv fn work_bytes(l: Limits) -> u64 {
     let bands = sound_frames(samples) * SOUND_BANDS * 4
     let rows = MAX_TOKENS * 512 * 4
     // One picture or frame is decoded and worked on at a time. Frames use the same JPEG caps
-    // and a smaller patch grid. A sound with unknown FLAC length can hold its mono samples here.
+    // and a smaller patch grid. The decoded sound can hold its mono samples here.
     let vision = 268_000_000 + mono
     // RssAnon sampled on four cores in a native release server. A 69 KB, 30 s,
     // 192 kHz, 8-channel, 32-bit FLAC added up to 206 MB, with and without a sample count.
     // Allow room for all 184.32 MB of PCM, 23.04 MB of mono and the largest FLAC frame scratch.
+    // A WAV can need one copy to add a pad byte. Its 15 MB plus one byte and up to 23.04 MB of mono fit here too.
     let unpack = 215_000_000u64 + rows
     // A 30 s WAV added 50.2 MB. Round up for the layers and count the input and rows here too.
     let hearing = 55_000_000u64 + mono + bands + rows

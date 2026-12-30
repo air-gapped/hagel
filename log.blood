@@ -83,7 +83,7 @@ fn log_start(settings: [Setting], threads: u64, limits: Limits, media: bool) nee
 }
 
 /// What is worth knowing about a request for embeddings, but not what it says.
-struct Facts { texts: u64 = 0, pictures: u64 = 0, tokens: u64 = 0, longest: u64 = 0, size: u64 = 0, base64: bool = false, wrong: str = "", room: u64 = 0 }
+struct Facts { texts: u64 = 0, pictures: u64 = 0, sounds: u64 = 0, frames: u64 = 0, tokens: u64 = 0, longest: u64 = 0, size: u64 = 0, base64: bool = false, wrong: str = "", room: u64 = 0 }
 
 fn log_request(meta: http.RequestMeta, method: str, path: str, status: u16, facts: Option<Facts>, work_ns: u64) needs { std.sys.Clock, std.sys.Stdio } {
     let l = line(if status >= 500 { "error" } else if status >= 400 { "warn" } else { "info" }, "request")
@@ -99,6 +99,8 @@ fn log_request(meta: http.RequestMeta, method: str, path: str, status: u16, fact
         if f.wrong.len() > 0 { l.text("error", f.wrong) } else {
             l.number("texts", f.texts)
             if f.pictures > 0 { l.number("pictures", f.pictures) }
+            if f.sounds > 0 { l.number("sounds", f.sounds) }
+            if f.frames > 0 { l.number("frames", f.frames) }
             l.number("tokens", f.tokens)
             l.number("longest", f.longest)
             l.number("dimensions", f.size)

@@ -94,6 +94,8 @@ The body cap is 20,000,000 bytes. A file of `n` bytes contributes `4 × ceil(n /
 | Video | Up to 32 retained JPEG frames per video | 250,000 → 333,336 each | 4,480 per video |
 | Sound | One WAV or FLAC, up to 30 seconds | 960,044 → 1,280,060 for 30 s of 16 kHz mono 16-bit PCM WAV with a 44-byte header | 750 |
 
+Two videos of 32 frames each can share a call within the body and token limits.
+
 File sizes vary with encoding, source sample rate and channels. Thirty seconds decoded to mono at 16 kHz is at most 480,000 samples or 1,920,000 bytes of float32 samples. The sound reader checks duration when it reads the file. The parts reader checks counts and base64.
 
 | Example call | Base64 bytes before JSON | Media tokens before text and marks | Limit reached first |

@@ -38,7 +38,7 @@ hagel would rather refuse than run out of memory:
 | 60 seconds to read the whole answer; 10 seconds without reading any of it. Its last 128 KB may take longer | the connection is closed |
 | 256 connections, more than three times what the 80 calls need | one gives way for each new one: first one with no call and no answer to read, then one with an answer, last one whose call still arrives or that has just come; of each the one that has been still the longest |
 
-Long calls leave one worker free when there is more than one CPU. Any body over 1 KB counts as long. In the media build, a body with a second opening brace also counts as long, including a brace in a text string.
+Give hagel at least two CPUs if long and short calls mix. Long calls leave one worker free when there is more than one CPU: with four sound calls ahead of it, a short text waited 12.6 seconds on one CPU and 0.3 on two. Any body over 1 KB counts as long. In the media build, a body with a second opening brace also counts as long, including a brace in a text string.
 When the caller hangs up, or only closes its sending side, hagel stops before the next layer of the model.
 `/health` and `/metrics` are never refused for memory.
 Behind a proxy that keeps connections open: hagel holds at most 256, with 80 calls at a time. It closes an idle one after 30 seconds, or sooner when more than 224 are open, but never one whose call waits or is worked on. Let the proxy close its own idle ones before that, and try again on a closed one.
@@ -76,7 +76,7 @@ Start `dist/hagel-media` and set `sound` to a local WAV file. The supplied refer
 - One WAV or FLAC up to 30 seconds per message. For FLAC, set `format` to `flac`. Sample rates from 8 to 192 kHz are converted to 16 kHz mono.
 - Sound, words and pictures can share one message in caller order. Sound costs up to 750 tokens and two boundary marks, all counted in `usage` and the 8,192-token limit.
 - A call with sound counts as long and can wait up to 300 seconds for a worker.
-- Ten seconds of 16 kHz mono WAV took a median of 3.59 seconds on four performance cores of an Intel Core Ultra 9 285H in a native release build, measured over loopback HTTP.
+- Ten seconds of 16 kHz mono WAV took about 1.3 seconds on four performance cores of an Intel Core Ultra 9 285H and 2.7 seconds on one. Calls ran one at a time over loopback HTTP in a running native release server on a nearly idle machine.
 
 ### Video
 
@@ -90,7 +90,7 @@ Start `dist/hagel-media`. From the checkout, send two JPEG frames in playback or
     ]}]}
     END
 
-- Extract JPEG frames at the desired rate before sending. Hagel samples lists longer than 32 uniformly, keeping both ends. The retained frames in each video part must have the same size after EXIF orientation. The picture size limits apply to each frame.
+- Extract JPEG frames at the desired rate before sending. Hagel keeps up to 32 frames per video and samples longer lists uniformly, keeping both ends. Two videos of 32 frames each can share a call within the body and token limits. The retained frames in each video part must have the same size after EXIF orientation. The picture size limits apply to each frame.
 - Each retained frame uses up to 140 tokens plus two marks. The 8,192-token limit and `usage` include them. Video frames have their own count alongside the eight still pictures.
 - A call with video counts as long and can wait up to 300 seconds for a worker.
 
@@ -134,7 +134,9 @@ Needs Blood 0.0.26, clang and a folder with musl. The model file (309,855,456 by
     BLOOD_MUSL_SYSROOT=/path/to/musl ./build.sh            # the program: dist/hagel
     BLOOD_MUSL_SYSROOT=/path/to/musl ./build.sh media      # text, pictures, sound and video: dist/hagel-media
     BLOOD_MUSL_SYSROOT=/path/to/musl ./image.sh [REGISTRY] # the program and its image, with podman
-    blood test --release
+    BLOOD_JOBS=3 blood test --release
+
+Three test jobs leave the slow-reader tests enough processor time to finish within 30 seconds while sound and video tests run.
 
 The image's name stands in one place: the `image:` line of `deploy/1-hagel.yaml`. `image.sh` puts REGISTRY in front of its last two parts. Commit first; it pushes nothing.
 

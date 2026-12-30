@@ -23,18 +23,20 @@ fn sound_too_long(most_seconds: u64) -> WrongSound {
 
 // The WAV decoder has no probe or size limit. Walk just the chunk sizes and the
 // fmt fields needed to bound its allocation, leaving format validation to audio.
-fn wav_length(file: [u8], most_seconds: u64) -> (u64, u32) fails { WrongSound } {
+fn wav_length(file: [u8], most_seconds: u64) -> (u64, u32, Option<u64>) fails { WrongSound } {
     let riff = std.bytes.load_u32_le(file, 4)
     let streamed = riff == std.u32.MAX
-    let end = if streamed { file.len() } else { 8 + riff.to_u64() }
+    let declared_end = if streamed { file.len() } else { 8 + riff.to_u64() }
+    let end = std.num.min(declared_end, file.len())
     let cut = "The WAV file is cut off."
-    if end > file.len() { fail WrongSound { say: cut.clone() } }
+    if declared_end - end > 1 { fail WrongSound { say: cut.clone() } }
     let at = 12u64
     let rate = 0u32
     let align = 0u64
     let size = 0u64
     let saw_format = false
     let saw_data = false
+    let pad: Option<u64> = .None
     while at < end {
         if end - at < 8 { fail WrongSound { say: cut.clone() } }
         let tag = file[at..at + 4]
@@ -49,9 +51,11 @@ fn wav_length(file: [u8], most_seconds: u64) -> (u64, u32) fails { WrongSound } 
             }
             saw_data = true
             size = bytes
+            // Some writers leave out the pad after the last, odd data chunk.
+            if bytes % 2 == 1 && bytes == left { pad = .Some(end) }
         }
         let padded = bytes + bytes % 2
-        if padded > left { fail WrongSound { say: cut.clone() } }
+        if padded > left && pad is .None { fail WrongSound { say: cut.clone() } }
         if std.bytes.eq(tag, b"fmt ") {
             if bytes < 16 { fail WrongSound { say: cut.clone() } }
             saw_format = true
@@ -60,6 +64,7 @@ fn wav_length(file: [u8], most_seconds: u64) -> (u64, u32) fails { WrongSound } 
         }
         at = body + padded
     }
+    if declared_end > end && pad is .None { fail WrongSound { say: cut.clone() } }
     if !saw_format || !saw_data || align == 0 {
         fail WrongSound { say: "The WAV file has a missing or invalid format or data chunk." }
     }
@@ -72,7 +77,7 @@ fn wav_length(file: [u8], most_seconds: u64) -> (u64, u32) fails { WrongSound } 
     if frames / hz + (if frames % hz == 0 { 0u64 } else { 1u64 }) > most_seconds {
         fail sound_too_long(most_seconds)
     }
-    (frames, rate)
+    (frames, rate, pad)
 }
 
 fn wrong_flac(error: flac.Error, most_seconds: u64) -> WrongSound {
@@ -148,7 +153,7 @@ fn sound_rows(frames: u64) -> u64 {
 /// The length the model will see. A FLAC without a sample count must be read to find it.
 fn sound_length(file: [u8], most_seconds: u64) -> Option<u64> fails { WrongSound } {
     if is_wav(file) {
-        let (frames, rate) = wav_length(file, most_seconds)?
+        let (frames, rate, _) = wav_length(file, most_seconds)?
         return .Some(mono_length(frames, rate))
     }
     if sound_magic(file, b"fLaC") {
@@ -169,8 +174,15 @@ fn read_sound(file: [u8], most_seconds: u64) -> Vec<f32> fails { WrongSound } {
     let (samples, rate) = if sound_magic(file, b"fLaC") {
         read_flac_sound(file, most_seconds)?
     } else if is_wav(file) {
-        let _ = wav_length(file, most_seconds)?
-        let clip = audio.decode_wav_mono(file) catch {
+        let (_, _, pad) = wav_length(file, most_seconds)?
+        let fixed: Vec<u8> = if pad is .Some(end) {
+            let bytes: Vec<u8> = Vec.with_capacity(end + 1)
+            bytes.push_bytes(file[0..end])
+            bytes.push(0)
+            std.bytes.store_u32_le_slice(mut bytes, 4, (end + 1 - 8).to_u32())
+            bytes
+        } else { [] }
+        let clip = audio.decode_wav_mono(if fixed.len() > 0 { fixed.view_of() } else { file }) catch {
             audio.Error { detail } => fail WrongSound { say: "Cannot read WAV: ${detail}." }
         }
         (move clip.samples, clip.sample_rate)

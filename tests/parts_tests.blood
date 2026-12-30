@@ -171,13 +171,12 @@ fn media_test_host(started: std.sync.Channel<http.ServerHandle>) needs { std.sys
     provide { http.SseHub.None, http.PipeLane.None } { answer_calls(move server, signals, pool, free, m, t, meters, held, 1)? }
 }
 
-fn media_reply(body: str) -> str needs { std.sys.Host, std.os.Libc, Sockets, std.tasks.Tasks, std.test.Asserts } {
+fn media_call(call: |u16| -> str) -> str needs { std.sys.Host, std.os.Libc, Sockets, std.tasks.Tasks, std.test.Asserts } {
     let started = std.sync.Channel.new<http.ServerHandle>(1)
     defer started.close_drain({ move handle => handle.release() })
-    let request = "${head_of(body.len())}$body"
     let response = ""
     scope {
-        let caller = fork { talk(started, { port => ask(port, request) ?? "the server cannot be reached" }) }
+        let caller = fork { talk(started, call) }
         let served = try {
             media_test_host(started)?
             true
@@ -191,6 +190,11 @@ fn media_reply(body: str) -> str needs { std.sys.Host, std.os.Libc, Sockets, std
         assert served
     }
     response
+}
+
+fn media_reply(body: str) -> str needs { std.sys.Host, std.os.Libc, Sockets, std.tasks.Tasks, std.test.Asserts } {
+    let request = "${head_of(body.len())}$body"
+    media_call({ port => ask(port, request) ?? "the server cannot be reached" })
 }
 
 fn post_media(parts: Vec<str>) -> Reply needs { std.sys.Host, std.os.Libc, Sockets, std.tasks.Tasks, std.test.Asserts } fails { std.NotFound, std.json.Bad } {
@@ -231,7 +235,7 @@ struct SoundAnswers {
     noise_tokens: SoundRows
 }
 
-// Google's float32 code with both Q8 GGUFs loaded, plus full-weight vectors for five cases.
+// Google's float32 code with both Q8 GGUFs loaded, plus full-weight vectors.
 fn sound_answers() -> SoundAnswers needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     std.json.decode<SoundAnswers>(std.sys.Fs.read_text("tests/sound.json")?)?
 }
@@ -256,6 +260,7 @@ test "HTTP sound embeddings match Google with the same weights" {
     provide { std.sys.Host, std.os.Libc, Sockets, std.tasks.PoolTasks } {
         let answers = sound_answers()?
         assert answers.calls.len() == 7
+        assert answers.calls.count({ want => want.full.len() == 768 }) == 7
         let least = 1.0f32
         for want in answers.calls {
             let parts: Vec<str> = []
@@ -266,9 +271,10 @@ test "HTTP sound embeddings match Google with the same weights" {
             assert reply.usage.prompt_tokens == want.prompt_tokens
             let got = reply.data[0].embedding
             least = std.num.min(least, sound_cosine("${want.name} Q8", got, want.embedding))
-            if want.name != "noise" && want.name != "r16000c1b24flac" {
-                least = std.num.min(least, sound_cosine("${want.name} full", got, want.full))
-            }
+            let full = sound_cosine("${want.name} full", got, want.full)
+            // Google's Q8 run scores 0.999497 and 0.999542 against full weights for these two.
+            if want.name == "noise" || want.name == "r16000c1b24flac" { assert full >= 0.9994f32 }
+            else { least = std.num.min(least, full) }
         }
         assert least >= SOUND_COSINE
     }
@@ -280,7 +286,79 @@ test "HTTP refuses a cut-off sound with its field and a reason" {
         assert reply.starts_with("HTTP/1.1 400 ")
         assert reply.contains("invalid_request_error")
         assert reply.contains("input[0].content[0].input_audio.data")
-        assert reply.contains("cut off")
+        assert reply.contains("The sound header is cut off. Send WAV or FLAC.")
+    }
+}
+
+test "sound with a bad sample is refused before a bad picture is decoded" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let (b, m) = both()?
+        let file = sound_wav(16000, 1, 32, 3, [0u8, 0, 192, 127])
+        let sound = Sound { file: move file, samples: [], at: 1, tokens: 0, param: "sound" }
+        let picture = Picture { file: [], at: 1, tokens: 0, way: 1, size: (1, 1), budget: PICTURE_BUDGET, param: "picture" }
+        let param = try { let _ = embed_mixed(b, m, [FIRST_TOKEN, LAST_TOKEN], [move picture], .Some(move sound), { => false })?; "" } catch {
+            Wrong { param, .. } => param
+        }
+        assert param == "sound"
+    }
+}
+
+test "sound stops before the next hearing layer when the caller hangs up" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let (b, m) = both()?
+        let t = open_tokens(b, m)
+        let body = message([sound_part("tests/sound/first.wav")?])
+        // Three checks before listen, then stop before its second layer.
+        for stop in [0u64, 5] {
+            let order = read_order(b, m, t, body, { => false })?
+            let asked = 0u64
+            let result = embed_mixed(b, m, order.ids[0], [], std.mem.replace(mut order.sound, .None), { =>
+                asked += 1
+                asked == stop
+            })?
+            if stop == 0 { assert result.is_some() && asked == 3 + AUDIO_LAYERS + LAYERS }
+            else { assert result is .None && asked == stop }
+        }
+    }
+}
+
+fn hang_up_sound(port: u16, body: str) -> str needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let caller = send_call(port, body)?
+    for _ in 0..100 {
+        if (ask(port, get("/metrics")) ?? "").contains("hagel_requests_running 1\n") { break }
+        pause(10)
+    }
+    pause(100)
+    std.sys.Net.close_quiet(move caller)
+    ask(port, short_call())?
+}
+
+test "HTTP logs 499 for a caller who hangs up during sound and serves the next call" {
+    provide { std.sys.Host, std.os.Libc, Sockets, std.tasks.PoolTasks } {
+        let pcm: Vec<u8> = Vec.filled(16000 * 30, 128u8)
+        let body = message([test_audio("wav", std.enc.base64_str(sound_wav(16000, 1, 8, 1, pcm), .Standard))])
+        provide { std.sys.Stdio.Capture } {
+            let reply = media_call({ port => hang_up_sound(port, body) ?? "the server cannot be reached" })
+            assert is_fine(reply)
+            let log = std.sys.Stdio.Capture.stdout_text()?
+            assert log.contains("\"status\":499") && log.contains(HUNG_UP)
+            assert !log.contains("\"sounds\":") && !log.contains("\"frames\":")
+        }
+    }
+}
+
+test "HTTP logs sounds and frames when present" {
+    provide { std.sys.Host, std.os.Libc, Sockets, std.tasks.PoolTasks } {
+        let audio = sound_part("tests/sound/first.wav")?
+        let frame = frame_text("tiny-frame-0.jpg")?
+        provide { std.sys.Stdio.Capture } {
+            let reply = media_reply(message([audio, test_video("$TEST_VIDEO_URL$frame,$frame")]))
+            assert is_fine(reply)
+            let log = std.sys.Stdio.Capture.stdout_text()?
+            assert log.contains("\"sounds\":1")
+            assert log.contains("\"frames\":2")
+            assert !log.contains("\"pictures\"")
+        }
     }
 }
 

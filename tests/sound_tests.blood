@@ -101,6 +101,21 @@ test "sound WAV reads all widths and averages three channels" {
     assert loud[0] == 1.0f32 && loud[1] == -1.0f32
 }
 
+test "sound WAV accepts a missing pad after an odd data chunk" {
+    for bits in [8u16, 24] {
+        let pcm: Vec<u8> = Vec.filled(16001 * (bits / 8).to_u64(), 128u8)
+        let file = sound_wav(16000, 1, bits, 1, pcm)
+        file.truncate(file.len() - 1)
+        assert read_sound(file, 2)?.len() == 16001
+        let riff = (file.len() - 8).to_u32()
+        std.bytes.store_u32_le_slice(mut file, 4, riff)
+        assert sound_refusal(file, 2) == ""
+        assert sound_length(file, 2)? == .Some(16001u64)
+        assert read_sound(file, 2)?.len() == 16001
+        assert sound_refusal(file[0..file.len() - 1], 2) == "The WAV file is cut off."
+    }
+}
+
 test "sound resamples the supported rates and flushes the tail" {
     for rate in [8000u64, 44100, 48000, 192000] {
         let source = sound_tone(rate, rate / 20, 1000.0)
@@ -131,8 +146,10 @@ test "sound refuses every WAV and FLAC prefix through 100 bytes" {
     let compressed = flac.encode(flac.Format { sample_rate: 16000, channels: 1, bits_per_sample: 16 }, pcm)?
     assert wav.len() > 100 && compressed.len() > 100
     for n in 0..101 {
-        assert sound_refusal(wav[0..n], 1).len() > 0
-        assert sound_refusal(compressed[0..n], 1).len() > 0
+        let header = "The sound header is cut off. Send WAV or FLAC."
+        let empty = "The sound file is empty. Send WAV or FLAC."
+        assert sound_refusal(wav[0..n], 1) == (if n == 0 { empty } else if n < 12 { header } else { "The WAV file is cut off." })
+        assert sound_refusal(compressed[0..n], 1) == (if n == 0 { empty } else if n < 4 { header } else { "The FLAC file is cut off or has no samples." })
     }
 }
 
