@@ -42,6 +42,7 @@ Calls with more than 1 KB in the body leave one worker free, so that short ones 
 When the caller hangs up, or only closes its sending side, hagel stops within the text or the picture, before the next layer of the model.
 `/health` and `/metrics` are never refused for memory.
 Behind a proxy that keeps connections open: hagel holds at most 256, with 80 calls at a time. It closes an idle one after 30 seconds, or sooner when more than 224 are open, but never one whose call waits or is worked on. Let the proxy close its own idle ones before that, and try again on a closed one.
+Known limits: with more than 224 open connections a proxy has to reconnect now and then. And some 250 callers who never finish their calls can get slow uploads of others cut off; quick calls and `/health` still get through.
 
 ### Pictures
 
@@ -56,7 +57,8 @@ With `dist/hagel-media`, a picture, or words and pictures in any order, give one
 - PNG, JPEG, WebP or GIF (its first picture), in the call itself: hagel fetches nothing from the web. A picture is turned upright by its EXIF mark.
 - One such message a call, with at most 8 pictures, and no other input beside it.
 - A picture may hold 25,000,000 pixels, or 12,500,000 with 16 bits a colour, and no side over 65,535. It costs up to 282 of the 8,192 tokens; `usage` counts them.
-- Large or small, a picture takes about 6 seconds with four CPUs of an Intel Core Ultra 9 285H, and longer beside other calls. It needs up to 200 MB while it is worked on, and its call.
+- Large or small, a picture takes about 6 seconds with four CPUs of an Intel Core Ultra 9 285H. It needs up to 200 MB while it is worked on, its call included.
+- How many at once? On those four CPUs hagel works on three such calls at a time and gets through 8 to 12 pictures a minute, however they are shared out. A call that has waited 120 seconds for its turn gets 503. So of calls that come together, about 24 pictures are answered: 24 of 40 callers with one picture each, but only 3 of 4 callers with 8 each. On a computer busy with other work it was 18 of 40.
 - A call with a picture always counts as a long one, however small.
 - hagel adds no task words.
 
