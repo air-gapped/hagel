@@ -1,0 +1,158 @@
+namespace hagel
+
+// These JPEGs and vectors are from the generated video cases in known/video.
+@derive(std.Json)
+struct VideoCase {
+    name: str
+    files: Vec<str>
+    before: str
+    after: str
+    width: u64
+    height: u64
+    tokens: u64
+    front: Vec<u32>
+    back: Vec<u32>
+    embedding: Vec<f32>
+}
+
+fn video_cases() -> Vec<VideoCase> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    std.json.decode<Vec<VideoCase>>(std.sys.Fs.read_text("tests/video.json")?)?
+}
+
+fn frame_text(file: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.enc.base64_str(std.sys.Fs.read("tests/video/$file")?, .Standard)
+}
+
+fn video_parts(v: VideoCase) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let parts: Vec<str> = []
+    let frames: Vec<str> = []
+    for file in v.files { frames.push(frame_text(file)?) }
+    if v.before.len() > 0 { parts.push(text_part(v.before)) }
+    parts.push(test_video("$TEST_VIDEO_URL${std.text.join(frames, ",")}"))
+    if v.after.len() > 0 { parts.push(text_part(v.after)) }
+    parts
+}
+
+fn video_row(v: VideoCase, frames: u64) -> Vec<u32> {
+    let ids = v.front.clone()
+    for _ in 0..frames {
+        ids.push(255_999u32)
+        for _ in 0..v.tokens { ids.push(258_884u32) }
+        ids.push(258_882u32)
+    }
+    for id in v.back { ids.push(id) }
+    ids
+}
+
+test "video parts sample forty frames uniformly, keeping both ends" {
+    let frames: Vec<str> = []
+    for i in 0..40u64 { frames.push(std.enc.base64_str([255u8, 216u8, i.to_u8()], .Standard)) }
+    let p = parts_of("[${test_video("$TEST_VIDEO_URL${std.text.join(frames, ",")}")}]")?
+    assert p.len() == 1
+    let .Video(f) = p[0] else { assert false; return }
+    assert f.len() == 32
+    let dropped: Vec<u64> = [4, 9, 14, 19, 24, 29, 34, 38]
+    let at = 0u64
+    for i in 0..40u64 {
+        if dropped.contains(i) { continue }
+        assert f[at][2] == i.to_u8()
+        at += 1
+    }
+}
+
+test "video rows match Google before the model runs" {
+    provide { std.sys.Host } {
+        let cases = video_cases()?
+        let (b, m) = both()?
+        let t = open_tokens(b, m)
+        for v in cases {
+            let body = std.bytes.of_str(message(video_parts(v)?))
+            let order = read_order(b, m, t, body, { => false })?
+            let ids = video_row(v, v.files.len())
+            assert order.ids.len() == 1 && order.ids[0] == ids
+            assert order.tokens == ids.len()
+            assert order.texts() == if v.before.len() > 0 { 1 } else { 0 }
+            assert order.pictures.len() == v.files.len()
+            for frame in order.pictures {
+                let (w, h) = frame.size
+                let (across, down) = fit(w.to_u64(), h.to_u64(), frame.budget)
+                assert (across * 48, down * 48) == (v.width, v.height)
+            }
+        }
+        let frame = frame_text(cases[0].files[0])?
+        let long = test_video("$TEST_VIDEO_URL$frame${",$frame".repeat(39)}")
+        let order = read_order(b, m, t, message([long.clone()]), { => false })?
+        assert order.ids[0] == video_row(cases[0], 32)
+        let refusal = try { let _ = read_order(b, m, t, message([long.clone(), long]), { => false })?; "" } catch {
+            Wrong { say, .. } => say
+            std.json.Bad { .. } => "bad JSON"
+        }
+        assert refusal.contains("longer than 8192 tokens")
+    }
+}
+
+test "HTTP refuses differently sized JPEG frames in one video" {
+    provide { std.sys.Host, std.os.Libc, Sockets, std.tasks.PoolTasks } {
+        let joined = "$TEST_VIDEO_URL${frame_text("first-frame-0.jpg")?},${frame_text("tiny-frame-0.jpg")?}"
+        let reply = media_reply(message([test_video(joined)]))
+        assert reply.starts_with("HTTP/1.1 400 ")
+        assert reply.contains("input[0].content[0].video_url.url")
+        assert reply.contains("same size")
+    }
+}
+
+fn check_video_cases(multiple: bool)
+    needs { std.sys.Host, std.os.Libc, Sockets, std.tasks.Tasks, std.test.Asserts }
+    fails { std.sys.IoError, std.NotFound, std.Malformed, std.json.Bad } {
+    let least = 1.0f32
+    for v in video_cases()? {
+        if (v.files.len() > 1) != multiple { continue }
+        let reply = post_media(video_parts(v)?)?
+        assert reply.usage.prompt_tokens == video_row(v, v.files.len()).len()
+        let got = reply.data[0].embedding
+        let want = v.embedding
+        let cosine = dot(got, want) / (dot(got, got) * dot(want, want)).sqrt()
+        std.sys.Stdio.eprintln("video ${v.name} cosine $cosine")
+        least = std.num.min(least, cosine)
+    }
+    assert least >= 0.9995f32
+}
+
+@timeout(ms: 180000)
+test "HTTP embeds single-frame videos at the expected sizes" {
+    provide { std.sys.Host, std.os.Libc, Sockets, std.tasks.PoolTasks } { check_video_cases(false)? }
+}
+
+@timeout(ms: 180000)
+test "HTTP embeds multiple JPEG frames as one video" {
+    provide { std.sys.Host, std.os.Libc, Sockets, std.tasks.PoolTasks } { check_video_cases(true)? }
+}
+
+test "video frames do not spend the still-picture allowance" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let (b, m) = both()?
+        let t = open_tokens(b, m)
+        let still = picture_part(std.sys.Fs.read("tests/pictures/small.png")?)
+        let parts = Vec.filled(8, move still)
+        parts.push(test_video("$TEST_VIDEO_URL${frame_text("tiny-frame-0.jpg")?}"))
+        let facts = Facts {}
+        let reply = answer(b, m, t, message(parts), mut facts, { _ => false }, { => false })
+        assert reply.status == 503 && facts.pictures == 8 && facts.texts == 0
+    }
+}
+
+test "video stops between vision layers when the caller hangs up" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let (b, m) = both()?
+        let t = open_tokens(b, m)
+        let frame = frame_text("tiny-frame-0.jpg")?
+        let request = message([test_video("$TEST_VIDEO_URL$frame,$frame")])
+        let order = read_order(b, m, t, request, { => false })?
+        let asked = 0u64
+        let result = embed_mixed(b, m, order.ids[0], std.mem.replace(mut order.pictures, []), .None, { =>
+            asked += 1
+            asked == 4
+        })?
+        assert result is .None && asked == 4
+    }
+}

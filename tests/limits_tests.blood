@@ -782,8 +782,9 @@ test "by default a call waits 30 seconds, a long one 120, or 300 with media, and
 fn check_media_queue(held: std.sync.Mutex<Held>) needs { std.test.Asserts, std.sys.Clock, std.sys.Clock.TestControl, http.WorkerLane } fails { http.Rejected, std.json.Bad } {
     let picture = r#"{"input":[{"content":[{"type":"im\u0061ge_url","image_url":{"url":"data:image/png;base64,AA=="}}]}]}"#
     let sound = r#"{"input":[{"content":[{"type":"input_audio","input_audio":{"data":"AA==","format":"wav"}}]}]}"#
+    let video = r#"{"input":[{"content":[{"type":"video_url","video_url":{"url":"data:video/jpeg;base64,/9g="}}]}]}"#
     let text = r#"{"input":[{"content":[{"type":"text","text":"image_url"}]}]}"#
-    let calls = [picture, "${sound}${" ".repeat(70_000)}", text, r#"{"input":"a"}"#]
+    let calls = [picture, "${sound}${" ".repeat(70_000)}", text, r#"{"input":"a"}"#, video]
     provide { Queue(held, 0) } {
         for i in 0..calls.len() {
             let body = calls[i]
@@ -811,7 +812,7 @@ fn check_media_queue(held: std.sync.Mutex<Held>) needs { std.test.Asserts, std.s
         assert http.WorkerLane.drain_into(1, mut replies) == 0
         assert !held.with({ mut h => h.take(9, 70_000) })
         std.sys.Clock.Test.advance(std.time.Duration { ns: 2_000_000_000 })
-        assert http.WorkerLane.drain_into(1, mut replies) == 2
+        assert http.WorkerLane.drain_into(1, mut replies) == 3
         for reply in replies {
             let http.Outcome.Reply(r) = reply.value else { assert false; return }
             assert r.status == 503

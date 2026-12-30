@@ -15,7 +15,7 @@ const MEDIA_FILE: str = "ggml-org/embeddinggemma-2-GGUF/mmproj-embeddinggemma-2-
 const MEDIA_SHA256: str = "0531309472a6bc6f4b146c3736eee7795ec9db1903c25490d3c937490cef6dd8"
 const HUNG_UP: str = "the caller hung up"
 const ONLY_TEXT: str = "input must be text or token numbers; this server does not take images, audio, video or PDF"
-const TEXT_AND_MEDIA: str = "input must be text, token numbers, or a list of one message with a content list of text, image_url or input_audio parts"
+const TEXT_AND_MEDIA: str = "input must be text, token numbers, or a list of one message with a content list of text, image_url, input_audio or video_url parts"
 const ALONE: str = "a message with parts must be the only input in its call"
 const MODELS: u32 = 1
 const EMBEDDINGS: u32 = 2
@@ -72,7 +72,7 @@ fn has_media(body: [u8]) -> bool fails { std.json.Bad } {
         // A JSON escape takes at most six bytes per letter.
         if kind.as_str_raw()?.len() > 6 * "input_audio".len() { continue }
         let name = kind.as_str()?
-        if name == "image_url" || name == "input_audio" { return true }
+        if name == "image_url" || name == "input_audio" || name == "video_url" { return true }
     }
     false
 }
@@ -159,6 +159,15 @@ fn Order.texts(o: Order) -> u64 {
     if media > 0 && o.tokens == media + 2 { 0 } else { o.ids.len() }
 }
 
+fn Order.add_picture(mut o: Order, mut ids: Vec<u32>, move picture: Picture, token: u32) fails { Wrong } {
+    // Leave room for both marks and the message's last token.
+    if ids.len() + picture.tokens + 3 > MAX_TOKENS { fail wrong("an input is longer than $MAX_TOKENS tokens", "input") }
+    ids.push(PICTURE_START)
+    for _ in 0..picture.tokens { ids.push(token) }
+    ids.push(PICTURE_END)
+    o.pictures.push(move picture)
+}
+
 /// Read words that touch as one text. Media part them and leave slots at their places.
 fn read_message(b: [u8], m: Model, t: Tokens, c: std.json.Cursor, mut order: Order, gone: || -> bool) -> Vec<u32> fails { Wrong, std.json.Bad } {
     if c.str_or("role", "user")? != "user" { fail wrong("role must be user, or left out", "input") }
@@ -182,10 +191,7 @@ fn read_message(b: [u8], m: Model, t: Tokens, c: std.json.Cursor, mut order: Ord
         match move part {
             .Picture(file) => {
                 let picture = picture_file(move file, ids.len() + 1)?
-                ids.push(PICTURE_START)
-                for _ in 0..picture.tokens { ids.push(PICTURE_TOKEN) }
-                ids.push(PICTURE_END)
-                order.pictures.push(move picture)
+                order.add_picture(mut ids, move picture, PICTURE_TOKEN)?
             }
             .Sound(file) => {
                 let param = "input[0].content[${i - 1}].input_audio.data"
@@ -199,7 +205,19 @@ fn read_message(b: [u8], m: Model, t: Tokens, c: std.json.Cursor, mut order: Ord
                 for _ in 0..tokens { ids.push(SOUND_TOKEN) }
                 ids.push(SOUND_END)
             }
-            .Video(_) => fail wrong("this server takes pictures and sound. Send pictures as image_url parts.", "input[0].content[${i - 1}].video_url")
+            .Video(frames) => {
+                let param = "input[0].content[${i - 1}].video_url.url"
+                let size: Option<(u32, u32)> = .None
+                for frame in move frames {
+                    if gone() { fail wrong(HUNG_UP, "") }
+                    let picture = picture_file(move frame, ids.len() + 1, FRAME_BUDGET, param)?
+                    if size is .Some(want) && want != picture.size {
+                        fail wrong("send JPEG frames of the same size after turning them upright", param)
+                    }
+                    size = .Some(picture.size)
+                    order.add_picture(mut ids, move picture, VIDEO_TOKEN)?
+                }
+            }
             .Text(_) => ()
         }
     }
@@ -280,7 +298,7 @@ fn answer(b: [u8], m: Model, t: Tokens, body: [u8], mut facts: Facts, room: |u64
         }
     }
     facts.texts = order.texts()
-    facts.pictures = order.pictures.len()
+    facts.pictures = order.pictures.count({ p => p.budget == PICTURE_BUDGET })
     facts.size = order.size
     facts.base64 = order.base64
     for list in order.ids {

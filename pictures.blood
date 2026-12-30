@@ -8,9 +8,10 @@ const MAX_PIXELS: u64 = 25_000_000
 /// JPEG allows no longer side either. Without it, a picture one pixel wide would need gigabytes while it is resized.
 const MAX_SIDE: u32 = 65_535
 const NO_PICTURE: str = "a picture must be a whole PNG, JPEG, WebP or GIF file"
+const NO_FRAME: str = "a video frame must be a whole JPEG file"
 
 /// A picture's file, its place and number of tokens in the input, and its EXIF mark for the way up, 1 to 8.
-struct Picture { file: Vec<u8>, at: u64, tokens: u64, way: u64 }
+struct Picture { file: Vec<u8>, at: u64, tokens: u64, way: u64, size: (u32, u32), budget: u64, param: str }
 
 fn picture_caps() -> image.Caps { image.Caps { max_pixels: MAX_PIXELS } }
 
@@ -19,28 +20,31 @@ fn let_in(f: [u8]) -> bool {
     f.starts_with(b"\x89PNG") || f.starts_with(b"\xff\xd8") || f.starts_with(b"GIF8") || f.starts_with(b"RIFF")
 }
 
-fn picture_file(move file: Vec<u8>, at: u64) -> Picture fails { Wrong } {
-    if !let_in(file) { fail wrong(NO_PICTURE, "input") }
+fn picture_file(move file: Vec<u8>, at: u64, budget: u64 = PICTURE_BUDGET, param: str = "input") -> Picture fails { Wrong } {
+    let advice = if budget == FRAME_BUDGET { NO_FRAME } else { NO_PICTURE }
+    if !let_in(file) { fail wrong(advice, param) }
     let head = image.inspect(file, picture_caps()) catch {
-        image.Error.PixelLimit { .. } => fail wrong("a picture has more than $MAX_PIXELS pixels: make it smaller first", "input")
-        _ => fail wrong(NO_PICTURE, "input")
+        image.Error.PixelLimit { .. } => fail wrong("a picture has more than $MAX_PIXELS pixels: make it smaller first", param)
+        _ => fail wrong(advice, param)
     }
-    if head.w > MAX_SIDE || head.h > MAX_SIDE { fail wrong("a picture has a side longer than $MAX_SIDE pixels: make it smaller first", "input") }
+    if head.w > MAX_SIDE || head.h > MAX_SIDE { fail wrong("a picture has a side longer than $MAX_SIDE pixels: make it smaller first", param) }
     // Where a PNG says how many bits a colour has.
     if file[0] == 0x89u8 && number(file, 24, 1, true) == 16 && head.w.to_u64() * head.h.to_u64() > MAX_PIXELS / 2 { fail wrong("a picture has more than ${MAX_PIXELS / 2} pixels of 16 bits a colour: make it smaller, or save it with 8 bits", "input") }
     let way = way_up(file)
-    Picture { tokens: tokens_of(head.w, head.h, way), file: move file, at, way }
+    Picture { tokens: tokens_of(head.w, head.h, way, budget), file: move file, at, way, size: upright_size(head.w, head.h, way), budget, param: param.clone() }
 }
 
-fn tokens_of(w: u32, h: u32, way: u64) -> u64 {
-    let (across, down) = if way >= 5 { fit(h.to_u64(), w.to_u64()) } else { fit(w.to_u64(), h.to_u64()) }
+fn tokens_of(w: u32, h: u32, way: u64, budget: u64 = PICTURE_BUDGET) -> u64 {
+    let (width, height) = upright_size(w, h, way)
+    let (across, down) = fit(width.to_u64(), height.to_u64(), budget)
     across * down
 }
 
 fn see(b: [u8], m: Model, p: Picture, gone: || -> bool) -> Option<Vec<f32>> needs { std.tasks.Tasks } fails { Wrong } {
-    let picture = image.decode(p.file, picture_caps()) catch { _ => fail wrong(NO_PICTURE, "input") }
-    if tokens_of(picture.w, picture.h, p.way) != p.tokens { fail wrong(NO_PICTURE, "input") }
-    look_at(b, m, move picture, p.way, gone)
+    let advice = if p.budget == FRAME_BUDGET { NO_FRAME } else { NO_PICTURE }
+    let picture = image.decode(p.file, picture_caps()) catch { _ => fail wrong(advice, p.param) }
+    if upright_size(picture.w, picture.h, p.way) != p.size { fail wrong(advice, p.param) }
+    look_at(b, m, move picture, p.way, gone, p.budget)
 }
 
 /// A number of n bytes, or 0 when it does not lie wholly inside b.

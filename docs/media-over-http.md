@@ -1,6 +1,6 @@
 # Pictures, sound and video over HTTP
 
-The media build embeds text, pictures and sound. Video support is planned. Compatibility was checked against published types and examples on 2026-12-30.
+The media build embeds text, pictures, sound and video frames. Compatibility was checked against published types and examples on 2026-12-30.
 
 ## The form
 
@@ -15,7 +15,7 @@ One input gives one vector. The message's `content` is a nonempty list of parts.
 - **Why this one:** by their code, both OpenAI clients, LiteLLM, vLLM and llama.cpp let it through unchanged. No other form does.
   vLLM needs `role`; LiteLLM refuses a call without `input`.
 - For sound, use `input_audio` with `format` set to `wav` or `flac`. Put the file's base64 directly in `data`.
-- The planned video form uses JPEG frames in playback order, with each frame independently base64-encoded and joined with commas after `data:video/jpeg;base64,`.
+- A video uses JPEG frames in playback order, with each frame independently base64-encoded and joined with commas after `data:video/jpeg;base64,`. Extract frames at the desired rate before sending. Hagel keeps up to 32 per video and samples longer lists uniformly.
 
 Send a local WAV file with curl.
 
@@ -25,7 +25,7 @@ Send a local WAV file with curl.
     ]}]}
     END
 
-The planned form for two local JPEG frames in one video part.
+Send two local JPEG frames in one video part.
 
     curl http://127.0.0.1:8080/v1/embeddings -H 'Content-Type: application/json' --data-binary @- <<END
     {"input":[{"role":"user","content":[
@@ -44,7 +44,7 @@ Wrong parts get status 400 with `error.type` set to `invalid_request_error`. The
 | vLLM's `messages` without `input` | LiteLLM stops it on the way |
 | Bare `{"text", "image"}` as SGLang and Ollama take it | those two do not agree with each other either |
 | Sound over 30 seconds | Shorten the sound |
-| Video | Send still pictures using `image_url` |
+| Full video files, or JPEG frames of different sizes in one video part | Send JPEG frames of one size after EXIF orientation |
 
 ## The standard
 
@@ -91,7 +91,7 @@ The body cap is 20,000,000 bytes. A file of `n` bytes contributes `4 × ceil(n /
 | Kind | Limit | Example file bytes → base64 bytes | Media tokens at the limit |
 |---|---|---|---:|
 | Picture | 8 per call | 200,000 → 266,668 each | 2,240 |
-| Video | 32 JPEG frames per video | 250,000 → 333,336 each | 4,480 per video |
+| Video | Up to 32 retained JPEG frames per video | 250,000 → 333,336 each | 4,480 per video |
 | Sound | One WAV or FLAC, up to 30 seconds | 960,044 → 1,280,060 for 30 s of 16 kHz mono 16-bit PCM WAV with a 44-byte header | 750 |
 
 File sizes vary with encoding, source sample rate and channels. Thirty seconds decoded to mono at 16 kHz is at most 480,000 samples or 1,920,000 bytes of float32 samples. The sound reader checks duration when it reads the file. The parts reader checks counts and base64.
@@ -102,7 +102,7 @@ File sizes vary with encoding, source sample rate and channels. Thirty seconds d
 | 32 frames at 500,000 file bytes each | 21,333,376 | 4,480 | Body. Use smaller JPEGs or fewer frames. |
 | Two 32-frame videos at 100,000 file bytes per frame, at 140 tokens per frame | 8,533,504 | 8,960 | Tokens. Send fewer frames or split the call. |
 
-Hagel adds two marks per picture or sound and two per message. Allow room for all marks when working close to 8,192 tokens. The video examples show the planned limits.
+Hagel adds two marks per picture, sound or retained frame, and two per message. Allow room for all marks when working close to 8,192 tokens.
 
 ## Clients for pictures
 

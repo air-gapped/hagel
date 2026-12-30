@@ -15,21 +15,21 @@
 
 ## One frame through the picture code
 
-- `fit` line 16 uses the same square-root area scale as the Google image and video processors. Video budgets
+- `fit` uses the same square-root area scale as the Google image and video processors. Video budgets
   `140 * 3² = 1,260` 16×16 patches per frame. A still picture budgets `280 * 3² = 2,520`. (V:103–109,268, I:46–52,219–220, `processor_config.json:42–46,68–74`)
-- `fit` line 17 floors each scaled side to units of 48 pixels. Google returns pixels, so multiply hagel's units by 48.
+- `fit` floors each scaled side to units of 48 pixels. Google returns pixels, so multiply hagel's units by 48.
   The rule can enlarge tiny frames. A square becomes 528×528 and yields 121 tokens. (V:103–112, I:46–55)
-- `fit` lines 18–19 set a zero side to one unit and the far side to its original integer aspect ratio capped at
+- `fit` sets a zero side to one unit and the far side to its original integer aspect ratio capped at
   the token budget. Google also checks for two zero sides and excess area. At video limits, 8×1280 becomes 48×6720. (V:114–141, I:57–84)
-- `look_at` lines 71–76 orient a decoded picture via EXIF, fit it, then use Pillow-style separable bicubic only if its size changes.
+- `look_at` orients a decoded picture via EXIF, fits it, then uses Pillow-style separable bicubic only if its size changes.
   Google's video step takes decoded RGB frames of one size and uses torchvision bicubic with antialiasing. Its image processor uses
   that same resize and flags. Reuse the geometry with the lower limit and check pixel rounding against the fixtures. (V:178–185,214–239,275–289, I:175–191, `gemma4/video_processing_gemma4.py:187–212`)
-- `look_at` lines 77–90 scale each RGB byte by `1/127.5` and subtract 1, project the patch, and add separate x and y embeddings.
+- `look_at` scales each RGB byte by `1/127.5` and subtracts 1, projects the patch, and adds separate x and y embeddings.
   Google rescales by `1/255` in the processor and doubles around 0.5 in the model. Its patch vector is y,x,channel.
   Hagel indexes channel,y,x for its GGUF weights. Both walk patches in row order. (V:144–156,285–304, G:572–614)
-- `look_at` lines 91–123 run the same 16 vision layers on one grid, with 2-D rotary positions and full attention within that grid.
+- `look_at` runs the same 16 vision layers on one grid, with 2-D rotary positions and full attention within that grid.
   Google pads each grid to the patch budget and masks padding. Hagel works on real patches. (G:888–1044,2080–2087, `config.json:157–173`)
-- `look_at` lines 124–134 average each 3×3 patch square, scale by √768, RMS-normalize and project to 512 numbers.
+- `look_at` averages each 3×3 patch square, scales by √768, RMS-normalizes and projects to 512 numbers.
   Google uses the same spatial groups, drops padding and applies the same projection path. Real tokens per frame
   are `(width/48) * (height/48)` at the resized size, at most 140. (V:285–292, G:617–681,2089–2105, M:564–590,916–932)
 
@@ -55,25 +55,15 @@
 - The vision tower treats frames as batch items, each with its own 2-D grid. The model puts their projected
   rows into the video slots and then mixes frames and words in the bidirectional text layers,
   through sliding attention and periodic full attention. (V:294–311, G:919–953,1013–1044, M:528–556,804–824,848–854,887–933)
-- With only frames, send a decoded RGB array of shape `[frames, height, width, 3]` in `videos`, in order.
+- For a reference run with Google's processor, pass the ordered RGB array of shape `[frames, height, width, 3]` in `videos`.
   Hagel's `Part.Video` carries the ordered image files. No spacing is required. If the Google sampler has no source
   FPS or duration, it skips the rate step and still applies the frame cap. For rate sampling, supply `VideoMetadata`
   with total frame count, source FPS and duration. With timestamps off, the model gets frame order via text positions
   and gets no elapsed time. The frame counts just split the batch back into videos. (V:321–376, P:265–295, M:528–540,887–933)
 
-- Run `python3 video-google.py` with the checkpoint at `/g/model`. In `/g/out`, `CASE.frames.json` maps original JPEG indices to resized sizes and real token counts.
+## Sending frames to hagel
 
-## What hagel's picture code lacks
-
-- Select up to 32 ordered frame files with integer indices `i * (n - 1) / 31` on overflow. Refuse an empty video.
-  Reuse picture header checks on the selected files and require one common oriented size per video for Google parity.
-  Keep the still-picture count separate. **~25 lines.** (`pictures.blood:17–49`, `serve.blood:135–166`, V:275–292,347–376)
-- Give the size calculation, the header token count and `look_at` the same per-frame budget of 140.
-  Reuse the existing vision layers, one frame at a time, and check the resize against the tall/wide/tiny fixtures.
-  **~12 lines.** (`vision.blood:5–19,69–90`, `pictures.blood:46–49`, V:268–304)
-- Emit one block per retained frame with ID 258884 in its slots. Keep word order, record each frame's first slot,
-  and count each pair of boundary marks toward the token budget. A full video can use 4,546 IDs including BOS/EOS.
-  **~18 lines.** (`serve.blood:57–65,135–167`, P:254–273, `config.json:132`)
-- Check cancellation before decoding and during each frame's layers, replace the matching 512-wide rows, and free each
-  frame as it finishes. Send the whole row once through `embed_rows`. Account for all retained frames in admission and usage.
-  **~20 lines.** (`pictures.blood:51–64`, `vision.blood:99–100`, `serve.blood:128–132,218–228`, `limits.blood:5–15,38–39`)
+- Send JPEGs in playback order with `data:video/jpeg;base64,`. The caller chooses the frame rate. For more than 32 frames, hagel retains indices `i * (n - 1) / 31` for `i` from 0 to 31. Every retained frame in a video must have the same oriented size.
+- Each retained frame uses the 140-token vision budget. The two boundary marks count toward the request's usage and token limit. A full video can use 4,546 IDs including BOS and EOS.
+- Hagel decodes and runs vision on one picture or frame at a time, copies its 512-wide rows into place, and releases it. The whole row goes through the text layers once. Hagel checks for a hangup before decoding and before each vision layer.
+- The standalone cases in `tests/video.json` use generated JPEGs in `tests/video/` and reference vectors from Google's model.

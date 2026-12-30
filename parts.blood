@@ -113,16 +113,34 @@ fn read_video_part(part: std.json.Cursor, at: str) -> Vec<Vec<u8>> fails { hagel
     let param = "$at.url"
     if !has_prefix(bytes, "data:") { fail hagel.wrong("this server does not take audio or video from a URL. Send the video frames in the call itself as $VIDEO_URL…. hagel fetches nothing.", param) }
     if !has_prefix(bytes, VIDEO_URL) { fail hagel.wrong(VIDEO_FRAMES, param) }
-    let frames: Vec<Vec<u8>> = Vec.new()
+    let advice = "send one whole base64 JPEG frame between each pair of commas"
     let start = VIDEO_URL.len()
+    let count = 0u64
     while true {
-        if frames.len() >= MAX_VIDEO_FRAMES { fail hagel.wrong("a video may hold at most $MAX_VIDEO_FRAMES JPEG frames. Sample fewer frames and send them again.", param) }
         let end = std.bytes.find_byte(bytes, start, bytes.len(), ',')
-        let frame = file_bytes(bytes[start..end], param, "send one whole base64 JPEG frame between each pair of commas")?
-        if !frame.view_of().starts_with(b"\xff\xd8") { fail hagel.wrong(VIDEO_FRAMES, param) }
-        frames.push(move frame)
+        if end == start { fail hagel.wrong(advice, param) }
+        count += 1
         if end == bytes.len() { break }
         start = end + 1
+    }
+
+    // Keep both ends of a long list and decode only the frames that will be used.
+    let keep = std.num.min(count, MAX_VIDEO_FRAMES)
+    let frames: Vec<Vec<u8>> = Vec.with_capacity(keep)
+    start = VIDEO_URL.len()
+    let index = 0u64
+    for i in 0..keep {
+        let want = if count > keep { i * (count - 1) / (MAX_VIDEO_FRAMES - 1) } else { i }
+        while index < want {
+            start = std.bytes.find_byte(bytes, start, bytes.len(), ',') + 1
+            index += 1
+        }
+        let end = std.bytes.find_byte(bytes, start, bytes.len(), ',')
+        let frame = file_bytes(bytes[start..end], param, advice)?
+        if !frame.view_of().starts_with(b"\xff\xd8") { fail hagel.wrong(VIDEO_FRAMES, param) }
+        frames.push(move frame)
+        start = end + 1
+        index += 1
     }
     frames
 }

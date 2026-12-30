@@ -118,14 +118,6 @@ test "parts take eight pictures and refuse a ninth" {
     refused_part("[$eight,$TEST_PICTURE]", "input[0].content[8]", "at most 8 pictures")
 }
 
-test "parts take 32 frames per video and refuse a 33rd" {
-    let frames = "${TEST_VIDEO_URL}/9g=${",/9g=".repeat(31)}"
-    let p = parts_of("[${test_video(frames)}]")?
-    assert p.len() == 1
-    assert p[0] is .Video(f) && f.len() == 32
-    refused_part("[${test_video("$frames,/9g=")}]", "input[0].content[0].video_url.url", "at most 32 JPEG frames")
-}
-
 test "parts take one sound and refuse the next even in another format" {
     let wav = test_audio("wav", "UklGRg==")
     let flac = test_audio("flac", "ZkxhQw==")
@@ -307,14 +299,5 @@ test "sound slots match Google's row before the model runs" {
             std.json.Bad { .. } => "bad JSON"
         }
         assert refusal.contains("longer than 8192 tokens")
-    }
-}
-
-@skip("enable when the video layers and HTTP wiring are ready")
-@timeout(ms: 180000)
-test "HTTP embeds JPEG frames as one video" {
-    provide { std.sys.Host, std.os.Libc, Sockets, std.tasks.PoolTasks } {
-        let frame = std.enc.base64_str(std.sys.Fs.read("tests/pictures/big.jpg")?, .Standard)
-        assert post_media([test_video("$TEST_VIDEO_URL$frame,$frame")])?.usage.prompt_tokens > 2
     }
 }

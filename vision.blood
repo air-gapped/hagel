@@ -1,22 +1,26 @@
 namespace hagel
 
-// Pictures: Gemma 4's vision part. A picture becomes at most 280 tokens, which the text model takes in among the words.
+// Pictures and video frames go through Gemma 4's vision layers.
 
 const PATCH: u64 = 16
 const SIDE: u64 = 768
-const PATCHES: u64 = 2520
+const PICTURE_BUDGET: u64 = 280
+const FRAME_BUDGET: u64 = 140
 const PLACES: u64 = 10_240
 const BLOCKS: u64 = 16
 const PICTURE_START: u32 = 255_999
 const PICTURE_TOKEN: u32 = 258_880
+const VIDEO_TOKEN: u32 = 258_884
 const PICTURE_END: u32 = 258_882
 
-/// The size a picture is worked on in: the same shape, at most 2,520 patches, and sides that 48 divides.
-fn fit(w: u64, h: u64) -> (u64, u64) {
-    let factor = ((PATCHES * PATCH * PATCH).to_f64() / (w * h).to_f64()).sqrt()
+/// Fit a token budget, with sides in units of three patches.
+fn fit(w: u64, h: u64, budget: u64) -> (u64, u64) {
+    let factor = ((budget * 9 * PATCH * PATCH).to_f64() / (w * h).to_f64()).sqrt()
     let (x, y) = ((factor * w.to_f64() / 48.0).to_u64(), (factor * h.to_f64() / 48.0).to_u64())
-    if y == 0 { (if w / h < 280 { w / h } else { 280 }, 1u64) } else if x == 0 { (1u64, if h / w < 280 { h / w } else { 280 }) } else { (x, y) }
+    if y == 0 { (std.num.min(w / h, budget), 1u64) } else if x == 0 { (1u64, std.num.min(h / w, budget)) } else { (x, y) }
 }
+
+fn upright_size(w: u32, h: u32, way: u64) -> (u32, u32) { if way >= 5 { (h, w) } else { (w, h) } }
 
 fn cubic(x: f64) -> f64 {
     let a = if x < 0.0 { -x } else { x }
@@ -67,9 +71,10 @@ fn upright(move picture: image.Image, way: u64) -> Vec<u8> {
 }
 
 /// The tokens of a picture, 512 numbers each. Asks gone before each layer.
-fn look_at(b: [u8], m: Model, move picture: image.Image, way: u64, gone: || -> bool) -> Option<Vec<f32>> needs { std.tasks.Tasks } {
-    let (w, h) = if way >= 5 { (picture.h.to_u64(), picture.w.to_u64()) } else { (picture.w.to_u64(), picture.h.to_u64()) }
-    let (across, down) = fit(w, h)
+fn look_at(b: [u8], m: Model, move picture: image.Image, way: u64, gone: || -> bool, budget: u64 = PICTURE_BUDGET) -> Option<Vec<f32>> needs { std.tasks.Tasks } {
+    let (width, height) = upright_size(picture.w, picture.h, way)
+    let (w, h) = (width.to_u64(), height.to_u64())
+    let (across, down) = fit(w, h, budget)
     let (nx, ny) = (across * 3, down * 3)
     let plain = upright(move picture, way)
     if (w, h) != (nx * PATCH, ny * PATCH) { plain = resize_turned(resize_turned(plain, w, h, nx * PATCH), h, nx * PATCH, ny * PATCH) }

@@ -25,7 +25,7 @@ struct Limits {
     wait_ns: u64 = 30_000_000_000
     /// The same for a long call.
     long_wait_ns: u64 = 120_000_000_000
-    /// The same for a call with pictures or sound.
+    /// The same for a call with pictures, sound or video.
     media_wait_ns: u64 = 300_000_000_000
     /// Calls waiting or being worked on.
     queue: u64 = 64
@@ -51,15 +51,16 @@ priv fn work_bytes(l: Limits) -> u64 {
     let mono = samples * 4
     let bands = sound_frames(samples) * SOUND_BANDS * 4
     let rows = MAX_TOKENS * 512 * 4
-    // A picture can be worked on while a sound with an unknown FLAC length holds its mono samples.
-    let picture = 268_000_000 + mono
+    // One picture or frame is decoded and worked on at a time. Frames use the same JPEG caps
+    // and a smaller patch grid. A sound with unknown FLAC length can hold its mono samples here.
+    let vision = 268_000_000 + mono
     // RssAnon sampled on four cores in a native release server. A 69 KB, 30 s,
     // 192 kHz, 8-channel, 32-bit FLAC added up to 206 MB, with and without a sample count.
     // Allow room for all 184.32 MB of PCM, 23.04 MB of mono and the largest FLAC frame scratch.
     let unpack = 215_000_000u64 + rows
     // A 30 s WAV added 50.2 MB. Round up for the layers and count the input and rows here too.
     let hearing = 55_000_000u64 + mono + bands + rows
-    std.num.max(TEXT_WORK_BYTES, files + std.num.max(picture, std.num.max(unpack, hearing)))
+    std.num.max(TEXT_WORK_BYTES, files + std.num.max(vision, std.num.max(unpack, hearing)))
 }
 
 // Each connection also has bytes in the kernel, which count in a container's memory. Left alone they grow to some MB.

@@ -4,7 +4,7 @@ One model, one file, one job. A hagel is a single program for Linux x86-64 with 
 
 *Hagel* is Swedish for hail: small, hard, and it comes in numbers.
 
-The first one is **EmbeddingGemma 2** in 8 bits, written in Blood. The media build takes text, pictures and sound.
+The first one is **EmbeddingGemma 2** in 8 bits, written in Blood. The media build takes text, pictures, sound and video frames.
 
 ## Use
 
@@ -19,7 +19,7 @@ The first one is **EmbeddingGemma 2** in 8 bits, written in Blood. The media bui
 | `GET /v1/models` | the one model |
 | `GET /health`, `GET /metrics` | answer also while the model works |
 
-Pictures and sound are available in `dist/hagel-media`. Video and PDF get status 400. Another name than `embeddinggemma-2` in `model` gets status 404. The model name is optional, and there is no login. An input may hold 8,192 tokens and 131,072 bytes of text.
+Pictures, sound and video frames are available in `dist/hagel-media`. PDF gets status 400. Another name than `embeddinggemma-2` in `model` gets status 404. The model name is optional, and there is no login. An input may hold 8,192 tokens and 131,072 bytes of text.
 Token numbers must come from this model's own tokenizer; without its first (2) and last (1) token they get status 400. LangChain's `OpenAIEmbeddings` sends OpenAI's numbers unless told not to: set `model="embeddinggemma-2"` and `check_embedding_ctx_length=False`.
 Put the model's own task words first yourself: `task: search result | query: ` for a question, `title: none | text: ` for a document, or its title in place of `none`.
 Fields hagel does not know are ignored.
@@ -32,7 +32,7 @@ hagel would rather refuse than run out of memory:
 | 80 MB in all calls coming in, waiting and being worked on, and 16 MB more for calls under 64 KB | 503 with `Retry-After` |
 | 84 MB in all answers, from before the work begins until the last byte is read, and 16 MB more for answers under 64 KB | 503 with `Retry-After`, before any work |
 | 64 calls waiting or being worked on, and 16 more of at most 1 KB | 503 with `Retry-After` |
-| 30 seconds in the queue, 120 for long text calls, 300 for calls with pictures or sound | 503 with the time waited and `Retry-After` |
+| 30 seconds in the queue, 120 for long text calls, 300 for calls with pictures, sound or video | 503 with the time waited and `Retry-After` |
 | 5 seconds without a byte; 30 seconds for the whole call to come | 408 |
 | 300,000 tokens in one call | 400, before any work |
 | 60 seconds to read the whole answer; 10 seconds without reading any of it. Its last 128 KB may take longer | the connection is closed |
@@ -78,6 +78,22 @@ Start `dist/hagel-media` and set `sound` to a local WAV file. The supplied refer
 - A call with sound counts as long and can wait up to 300 seconds for a worker.
 - Ten seconds of 16 kHz mono WAV took a median of 3.59 seconds on four performance cores of an Intel Core Ultra 9 285H in a native release build, measured over loopback HTTP.
 
+### Video
+
+Start `dist/hagel-media`. From the checkout, send two JPEG frames in playback order.
+
+    frame1=tests/video/three-frame-0.jpg
+    frame2=tests/video/three-frame-1.jpg
+    curl -fsS http://127.0.0.1:8080/v1/embeddings --json @- <<END
+    {"input":[{"role":"user","content":[
+      {"type":"video_url","video_url":{"url":"data:video/jpeg;base64,$(base64 -w0 "$frame1"),$(base64 -w0 "$frame2")"}}
+    ]}]}
+    END
+
+- Extract JPEG frames at the desired rate before sending. Hagel samples lists longer than 32 uniformly, keeping both ends. The retained frames in each video part must have the same size after EXIF orientation. The picture size limits apply to each frame.
+- Each retained frame uses up to 140 tokens plus two marks. The 8,192-token limit and `usage` include them. Video frames have their own count alongside the eight still pictures.
+- A call with video counts as long and can wait up to 300 seconds for a worker.
+
 | Setting | Default |
 |---|---|
 | `HAGEL_LISTEN` | `127.0.0.1` (the container sets `0.0.0.0`) |
@@ -113,10 +129,10 @@ Each builds on the first. All pods pass the Pod Security level `restricted`: no 
 ## Build
 
 Needs Blood 0.0.26, clang and a folder with musl. The model file (309,855,456 bytes) comes from
-[ggml-org/embeddinggemma-2-GGUF](https://huggingface.co/ggml-org/embeddinggemma-2-GGUF) and goes in `models/`. `build.sh` checks its sum. For pictures and sound, put `mmproj-embeddinggemma-2-Q8_0.gguf` (554,821,056 bytes) from the same place there too. `blood test` needs both.
+[ggml-org/embeddinggemma-2-GGUF](https://huggingface.co/ggml-org/embeddinggemma-2-GGUF) and goes in `models/`. `build.sh` checks its sum. For pictures, sound and video, put `mmproj-embeddinggemma-2-Q8_0.gguf` (554,821,056 bytes) from the same place there too. `blood test` needs both.
 
     BLOOD_MUSL_SYSROOT=/path/to/musl ./build.sh            # the program: dist/hagel
-    BLOOD_MUSL_SYSROOT=/path/to/musl ./build.sh media      # text, pictures and sound: dist/hagel-media
+    BLOOD_MUSL_SYSROOT=/path/to/musl ./build.sh media      # text, pictures, sound and video: dist/hagel-media
     BLOOD_MUSL_SYSROOT=/path/to/musl ./image.sh [REGISTRY] # the program and its image, with podman
     blood test --release
 
