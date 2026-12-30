@@ -1,0 +1,6 @@
+Package {
+    name: "lupe-converter"
+    version: "0.1.0"
+    entry: "lupe_converter.main"
+    toolchain: "0.0.27"
+}

@@ -1,0 +1,165 @@
+namespace lupe_converter
+
+const NAME: str = "lupe-multilingual-reranker-small"
+const REPOSITORY: str = "syntriq/lupe-multilingual-reranker-small"
+const REVISION: str = "b61c95d623db5627c7839911f91b2c9542871de7"
+const MODEL_SHA: str = "b68bf2b3130a0ef845cf29b07d6ec1360bae481c04e815975dfbb3e5f3df181f"
+const TOKENS_SHA: str = "17f7d8b9518c403d7429ad9eeeabb6eed49c8d3311de8ef4ed5ad811381a2ced"
+
+@derive(std.Json)
+struct SavedTensor { shape: Vec<u64>, data_offsets: Vec<u64> }
+
+struct Tensor { name: str, dims: Vec<u64>, from: u64, to: u64, kind: u32 }
+
+fn align(n: u64) -> u64 { (n + 31) / 32 * 32 }
+
+fn checked_file(path: str, expected: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
+    let b = std.sys.Fs.read(path)?
+    let sum = std.enc.hex_32(std.crypto.sha256(b))
+    if sum != expected {
+        std.sys.Stdio.eprintln("Wrong SHA-256 for $path (got $sum, expected $expected)")
+        std.sys.Process.exit(2)
+    }
+    b
+}
+
+fn tensors(b: [u8]) -> Vec<Tensor> fails { std.json.Bad } {
+    let base = 8 + std.bytes.load_u64_le(b, 0)
+    let doc = std.json.Doc.parse_bytes(b[8..base])?
+    let root = doc.root()
+    let fields = root.fields()
+    let out: Vec<Tensor> = Vec.new()
+    while fields.next(root) is .Some(field) {
+        if field.key_eq("__metadata__") { continue }
+        let name = field.key_str()
+        let saved = std.json.decode_bytes<SavedTensor>(field.value.raw_bytes())?
+        let dims: Vec<u64> = Vec.new()
+        // GGUF lists the contiguous dimension first.
+        for i in 0..saved.shape.len() { dims.push(saved.shape[saved.shape.len() - 1 - i]) }
+        let kind = if dims.len() == 2 && name != "classifier.weight" { 8u32 } else { 0u32 }
+        out.push(Tensor { name, dims, from: base + saved.data_offsets[0], to: base + saved.data_offsets[1], kind })
+    }
+    out.sort_by_key({ t => t.name.clone() })
+    out
+}
+
+fn write_text(mut out: std.bytes.Bytes, text: [u8]) {
+    out.push_u64_le(text.len())
+    out.push_bytes(text)
+}
+
+fn write_array(mut out: std.bytes.Bytes, key: str, len: u64) {
+    write_text(mut out, std.bytes.of_str(key))
+    out.push_u32_le(9)
+    out.push_u32_le(8)
+    out.push_u64_le(len)
+}
+
+fn write_tokens(mut out: std.bytes.Bytes, b: [u8]) fails { std.json.Bad, std.Malformed } {
+    let doc = std.json.Doc.parse_bytes(b)?
+    let model = doc.root().get("model") ?? fail std.Malformed { at: 0 }
+    let vocab = model.get("vocab") ?? fail std.Malformed { at: 0 }
+    let words: Vec<str> = Vec.filled(vocab.len(), "")
+    let fields = vocab.fields()
+    while fields.next(vocab) is .Some(field) {
+        let id = field.value.as_u64() ?? fail std.Malformed { at: 0 }
+        words[id] = field.key_str()
+    }
+    write_array(mut out, "tokenizer.ggml.tokens", words.len())
+    for word in words { write_text(mut out, std.bytes.of_str(word)) }
+
+    let merges = model.get("merges") ?? fail std.Malformed { at: 0 }
+    write_array(mut out, "tokenizer.ggml.merges", merges.len())
+    let pairs = merges.elems()
+    while pairs.next(merges) is .Some(pair) {
+        let x = pair.at(0) ?? fail std.Malformed { at: 0 }
+        let y = pair.at(1) ?? fail std.Malformed { at: 0 }
+        let left = x.as_str_bytes() ?? fail std.Malformed { at: 0 }
+        let right = y.as_str_bytes() ?? fail std.Malformed { at: 0 }
+        out.push_u64_le(left.len() + 1 + right.len())
+        out.push_bytes(left)
+        out.push_byte(32)
+        out.push_bytes(right)
+    }
+}
+
+fn q8(b: [u8], mut out: std.bytes.Bytes) {
+    for block in 0..b.len() / 128 {
+        let values = [0.0f32; 32]
+        let greatest = 0.0f32
+        for i in 0..32u64 {
+            let x = std.f32.from_bits(std.bytes.load_u32_le(b, block * 128 + i * 4))
+            values[i] = x
+            greatest = std.num.max(greatest, x.abs())
+        }
+        let step = greatest / 127.0f32
+        let inverse = if step == 0.0 { 0.0 } else { 1.0 / step }
+        out.push_u16_le(step.to_f16().to_bits())
+        for x in values { out.push_byte((x * inverse).round().to_i32().to_u8()) }
+    }
+}
+
+fn gguf(model: [u8], tokenizer: [u8]) -> Vec<u8> fails { std.json.Bad, std.Malformed } {
+    let table = tensors(model)?
+    let out = std.bytes.Bytes.new()
+    out.push_str("GGUF")
+    out.push_u32_le(3)
+    out.push_u64_le(table.len())
+    out.push_u64_le(7)
+    for k in [
+        ("general.architecture", "modernbert"),
+        ("general.name", NAME),
+        ("general.license", "apache-2.0"),
+        ("general.source.huggingface.repository", REPOSITORY),
+        ("general.source.revision", REVISION),
+    ] {
+        write_text(mut out, std.bytes.of_str(k.0))
+        out.push_u32_le(8)
+        write_text(mut out, std.bytes.of_str(k.1))
+    }
+    write_tokens(mut out, tokenizer)?
+    let offset = 0u64
+    for t in table {
+        write_text(mut out, std.bytes.of_str(t.name))
+        out.push_u32_le(t.dims.len().to_u32())
+        for d in t.dims { out.push_u64_le(d) }
+        out.push_u32_le(t.kind)
+        out.push_u64_le(offset)
+        let bytes = t.to - t.from
+        offset = align(offset + if t.kind == 8 { bytes / 128 * 34 } else { bytes })
+    }
+    out.resize(align(out.len()), 0)
+    out.reserve(offset)
+    for t in table {
+        let b = model[t.from..t.to]
+        if t.kind == 8 { q8(b, mut out) } else { out.push_bytes(b) }
+        out.resize(align(out.len()), 0)
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn main() fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 2 {
+            std.sys.Stdio.eprintln("usage: lupe-converter SOURCE_DIR OUTPUT.gguf")
+            std.sys.Process.exit(2)
+        }
+        let dir = args[0]
+        let model = checked_file("$dir/model.safetensors", MODEL_SHA)?
+        let tokenizer = checked_file("$dir/tokenizer.json", TOKENS_SHA)?
+        let out = gguf(model, tokenizer)?
+        std.sys.Fs.write(args[1], out)?
+    }
+}
+
+test "q8 blocks keep the step in f16 and round ties away from zero" {
+    let source = std.bytes.Bytes.new()
+    for x in [127.0f32, 0.5, -0.5, 0.49999997, -0.49999997, -63.5, 3.0] { source.push_u32_le(x.to_bits()) }
+    source.resize(256, 0)
+    let out = std.bytes.Bytes.new()
+    q8(source.view_of(), mut out)
+    assert out.len() == 68
+    assert out.view_of()[..9] == [0u8, 0x3c, 127, 1, 255, 0, 0, 192, 3]
+    assert out.view_of()[9..] == [0u8; 59]
+}

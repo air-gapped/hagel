@@ -1,0 +1,114 @@
+namespace lupe
+
+pub struct Tokens { words: Vec<u32>, pairs: Vec<u32>, bytes: Vec<u32>, added: Vec<Added> }
+
+struct Added { id: u32 = hagel.FREE, next: [u16; 256] = [0u16; 256] }
+
+pub fn open_tokens(b: [u8], m: hagel.Model) -> Tokens {
+    let added: Vec<Added> = [Added {}]
+    // The added_tokens IDs in tokenizer.json. IDs 0–4 and 106–107 are control words.
+    for id in 5..217u64 {
+        if id != 106 && id != 107 { add_word(mut added, hagel.piece(b, m.pieces[id]), id.to_u32()) }
+    }
+    for id in 255968..256000u64 { add_word(mut added, hagel.piece(b, m.pieces[id]), id.to_u32()) }
+    let (words, pairs, bytes) = hagel.open_bpe(b, m)
+    Tokens { words, pairs, bytes, added }
+}
+
+fn add_word(mut added: Vec<Added>, key: [u8], id: u32) {
+    let at = 0u64
+    for byte in key {
+        let c = byte.to_u64()
+        if added[at].next[c] == 0 {
+            added[at].next[c] = added.len().to_u16()
+            added.push(Added {})
+        }
+        at = added[at].next[c].to_u64()
+    }
+    added[at].id = id
+}
+
+/// Find the longest added word starting here. These words are matched on the raw text.
+fn added_word(added: [Added], raw: [u8]) -> (u32, u64) {
+    let (at, id, n) = (0u64, hagel.FREE, 0u64)
+    for i in 0..raw.len() {
+        at = added[at].next[raw[i].to_u64()].to_u64()
+        if at == 0 { break }
+        if added[at].id != hagel.FREE { id = added[at].id; n = i + 1 }
+    }
+    (id, n)
+}
+
+fn add_text(b: [u8], t: Tokens, m: hagel.Model, raw: [u8], mut out: Vec<u32>) {
+    if raw.len() == 0 { return }
+    let text = hagel.space_marks(raw, true)
+    let start = 0u64
+    for i in 1..text.len() {
+        if i + 3 <= text.len() && hagel.is_space(text, i) {
+            hagel.join_word(b, m, t.words, t.pairs, t.bytes, text[start..i], mut out)
+            start = i
+        }
+    }
+    if start < text.len() { hagel.join_word(b, m, t.words, t.pairs, t.bytes, text[start..], mut out) }
+}
+
+pub fn numbers(b: [u8], t: Tokens, m: hagel.Model, text: [u8]) -> Vec<u32> {
+    let out: Vec<u32> = Vec.new()
+    let (start, i) = (0u64, 0u64)
+    while i < text.len() {
+        let (id, n) = added_word(t.added, text[i..])
+        if n == 0 { i += 1; continue }
+        add_text(b, t, m, text[start..i], mut out)
+        out.push(id)
+        i += n
+        start = i
+    }
+    add_text(b, t, m, text[start..], mut out)
+    out
+}
+
+/// Keep the entire question. The caller budgets at least its length plus the three marks.
+pub fn pair(question: [u32], passage: [u32], most: u64) -> Vec<u32> {
+    let room = most.saturating_sub(question.len() + 3)
+    let n = std.num.min(passage.len(), room)
+    let out: Vec<u32> = Vec.with_capacity(question.len() + n + 3)
+    out.push(2)
+    for id in question { out.push(id) }
+    out.push(1)
+    for id in passage[..n] { out.push(id) }
+    out.push(1)
+    out
+}
+
+test "lupe splits on space marks and finds ordinary added words before normalization" {
+    provide { std.sys.Host } {
+        let b = std.sys.Fs.read("models/lupe-multilingual-reranker-small-Q8_0.gguf")?
+        let m = hagel.open_model(b)?
+        let t = open_tokens(b, m)
+        let cases: Vec<(str, Vec<u32>)> = [
+            ("", []),
+            ("  two  spaces ", [235248u32, 1378, 235248, 14130, 235248]),
+            ("a\nb\n\n\nc", [476u32, 108, 518, 110, 498]),
+            ("\t\ttab", [255969u32, 6684]),
+            ("▁already", [3303u32]),
+            ("▁▁a", [139u32, 476]),
+            ("<unused7>[@BOS@]", [14u32, 6]),
+            ("</s> <h1>x</h1>", [213u32, 235248, 185, 1141, 192]),
+            ("> </", [1562u32, 2692]),
+            ("x<eos>y", [1141u32, 235322, 96396, 235313, 235267]),
+        ]
+        for k in cases {
+            assert numbers(b, t, m, std.bytes.of_str(k.0)) == k.1
+        }
+        for word in ["<pad>", "<eos>", "<bos>", "<unk>", "<mask>", "<start_of_turn>", "<end_of_turn>"] {
+            let ids = numbers(b, t, m, std.bytes.of_str("x${word}y"))
+            assert ids.len() > 2
+            for id in ids { assert id > 4 && id != 106 && id != 107 }
+        }
+    }
+}
+
+test "lupe pairs keep the question and trim the end of the passage" {
+    assert pair([9u32, 10], [11u32, 12], 6) == [2u32, 9, 10, 1, 11, 1]
+    assert pair([], [], 3) == [2u32, 1, 1]
+}

@@ -1,0 +1,105 @@
+namespace hagel
+
+pub const FREE: u32 = 0xffff_ffffu32
+
+pub fn place(b: [u8], table: [u32], at: [u64], key: [u8]) -> u64 {
+    let mask = table.len() - 1
+    let i = std.hash.wyhash(key, 0) & mask
+    while table[i] != FREE && piece(b, at[table[i].to_u64()]) != key { i = (i + 1) & mask }
+    i
+}
+
+priv fn index(b: [u8], at: [u64], size: u64, keep_first: bool) -> Vec<u32> {
+    let table: Vec<u32> = Vec.filled(size, FREE)
+    for i in 0..at.len() {
+        let p = place(b, table, at, piece(b, at[i]))
+        if table[p] == FREE || !keep_first { table[p] = i.to_u32() }
+    }
+    table
+}
+
+pub fn open_bpe(b: [u8], m: Model) -> (Vec<u32>, Vec<u32>, Vec<u32>) {
+    let words = index(b, m.pieces, 1 << 20, false)
+    let pairs = index(b, m.merges, 1 << 21, true)
+    let bytes: Vec<u32> = Vec.new()
+    let hex = std.bytes.of_str("0123456789ABCDEF")
+    for i in 0..256u64 {
+        let name = [60u8, 48u8, 120u8, hex[i / 16], hex[i % 16], 62u8]
+        bytes.push(words[place(b, words, m.pieces, name)])
+    }
+    (words, pairs, bytes)
+}
+
+/// A piece of a word, with its neighbours, and the rank of the pair it makes with the next one.
+@derive(Copy)
+priv struct Part { from: u64, len: u64, last: u64, next: u64, rank: u32 = FREE }
+
+pub fn rank(b: [u8], pairs: [u32], m: Model, x: [u8], y: [u8]) -> u32 {
+    let key: Vec<u8> = Vec.with_capacity(x.len() + y.len() + 1)
+    for c in x { key.push(c) }
+    key.push(32u8)
+    for c in y { key.push(c) }
+    pairs[place(b, pairs, m.merges, key)]
+}
+
+/// Joins the pair with the lowest rank, the leftmost first, until none is left. The queue holds every pair's rank and
+/// place. When a pair changes, what the queue said about it no longer matches its part and is passed over.
+pub fn join_word(b: [u8], m: Model, words: [u32], pairs: [u32], bytes: [u32], text: [u8], mut out: Vec<u32>) {
+    let parts: Vec<Part> = Vec.new()
+    let i = 0u64
+    while i < text.len() {
+        let c = text[i]
+        let n = if c < 0x80 { 1u64 } else if c < 0xe0 { 2u64 } else if c < 0xf0 { 3u64 } else { 4u64 }
+        if n > text.len() - i { n = text.len() - i }
+        parts.push(Part { from: i, len: n, last: if i == 0 { FREE.to_u64() } else { parts.len() - 1 }, next: parts.len() + 1 })
+        i = i + n
+    }
+    let queue = std.BinaryHeap.new<u64>()
+    for j in 0..parts.len() { rate(b, pairs, m, text, mut parts, mut queue, j) }
+    while queue.pop() is .Some(top) {
+        let best = ~top
+        let j = best & 0xffff_ffff
+        if parts[j].rank.to_u64() != best >> 32 { continue }
+        let gone = parts[parts[j].next]
+        parts[parts[j].next].rank = FREE
+        parts[j].len += gone.len
+        parts[j].next = gone.next
+        if gone.next < parts.len() { parts[gone.next].last = j }
+        rate(b, pairs, m, text, mut parts, mut queue, j)
+        rate(b, pairs, m, text, mut parts, mut queue, parts[j].last)
+    }
+    let j = 0u64
+    while j < parts.len() {
+        let p = parts[j]
+        let id = words[place(b, words, m.pieces, text[p.from..p.from + p.len])]
+        if id != FREE { out.push(id) } else { for k in p.from..p.from + p.len { out.push(bytes[text[k].to_u64()]) } }
+        j = p.next
+    }
+}
+
+/// Looks up the pair that part j makes with the next one, and puts it in the queue. The queue gives the greatest first, so all bits are turned.
+priv fn rate(b: [u8], pairs: [u32], m: Model, text: [u8], mut parts: Vec<Part>, mut queue: std.BinaryHeap<u64>, j: u64) {
+    if j >= parts.len() { return }
+    let x = parts[j]
+    parts[j].rank = FREE
+    if x.next < parts.len() {
+        let y = parts[x.next]
+        parts[j].rank = rank(b, pairs, m, text[x.from..x.from + x.len], text[y.from..y.from + y.len])
+    }
+    if parts[j].rank != FREE { queue.push(~(parts[j].rank.to_u64() << 32 | j)) }
+}
+
+@inline
+pub fn is_space(text: [u8], i: u64) -> bool { text[i] == 0xe2u8 && text[i + 1] == 0x96u8 && text[i + 2] == 0x81u8 }
+
+@inline
+pub fn space_marks(raw: [u8], prepend: bool = false) -> Vec<u8> {
+    let text: Vec<u8> = Vec.with_capacity(raw.len() * 2)
+    if prepend && raw.len() > 0 && raw[0] != 32u8 && !(raw.len() >= 3 && is_space(raw, 0)) {
+        text.push(0xe2u8); text.push(0x96u8); text.push(0x81u8)
+    }
+    for c in raw {
+        if c == 32u8 { text.push(0xe2u8); text.push(0x96u8); text.push(0x81u8) } else { text.push(c) }
+    }
+    text
+}
