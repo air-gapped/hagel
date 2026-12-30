@@ -38,16 +38,24 @@ tags="$long $version latest"
 
 changed=$(git status --porcelain --untracked-files=no)
 [ -z "$changed" ] || stop "commit first, so that the image can be traced"
-extra=$(git ls-files --others -- "$program/LICENSE" "$program/MODEL") # Include ignored files too.
+set -- "$program/LICENSE" "$program/MODEL"
+for file in "$program/NOTICE" "$program/THIRD-PARTY.md"; do
+    if [ -f "$file" ]; then set -- "$@" "$file"; fi
+done
+extra=$(git ls-files --others -- "$@") # Include ignored files too.
 [ -z "$extra" ] || stop "not in git, but would go into the image: $extra"
 revision=$(git rev-parse HEAD)
 ! podman image exists "$name:$long" || stop "$name:$long exists already"
 
 ./build.sh "$program" ${mode:+"$mode"}
+licenses=$(mktemp -d dist/licenses.XXXXXXXX)
+trap 'rm -rf "$licenses"' EXIT
+cp "$@" "$licenses/"
 set --
 for tag in $tags; do set -- "$@" -t "$name:$tag"; done
 podman build "$@" \
     --build-arg "PROGRAM=$program" \
+    --build-arg "LICENSES=$licenses" \
     --build-arg "BINARY=$binary" \
     --label "org.opencontainers.image.version=$long" \
     --label "org.opencontainers.image.revision=$revision" .

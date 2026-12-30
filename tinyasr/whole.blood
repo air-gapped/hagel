@@ -1,0 +1,148 @@
+// Adapted and changed from blood-stt/ears/whole.blood (Apache-2.0).
+// Copyright 2026 The blood-stt authors
+namespace tinyasr
+
+const FRAME: u64 = 640
+const PIECE: u64 = 625
+const BEFORE: u64 = 50
+const AFTER: u64 = 38
+const SKIPPED: u64 = 35
+
+// Fixed windows, including 2 seconds of warm-up, whatever the number of threads.
+const STRETCH: u64 = 625
+const WARM: u64 = 62
+const TOGETHER: u64 = 16
+
+fn voiced(vad: tinyasr.vad.Vad, high: f32, low: f32, x: [f32], call: hagel.Call) -> Vec<bool> needs { std.tasks.Tasks } {
+    let n = x.len() / tinyasr.vad.CHUNK
+    let starts: Vec<u64> = []
+    while starts.len() * STRETCH < n { starts.push(starts.len() * STRETCH) }
+    let chances = std.tasks.par_map_dynamic(starts, 1) { a => chances_of(vad, x, a, std.num.min(a + STRETCH, n), call) }
+    let steps: Vec<bool> = []
+    let on = false
+    for ps in chances {
+        for p in ps {
+            on = p > high || on && p > low
+            steps.push(on)
+        }
+    }
+    let speech: Vec<bool> = []
+    for i in 0..(x.len() + FRAME - 1) / FRAME {
+        let k = i * FRAME / tinyasr.vad.CHUNK
+        speech.push(k < steps.len() && steps[k])
+    }
+    speech
+}
+
+/// How likely each step from `a` to `b` is to hold a voice.
+fn chances_of(vad: tinyasr.vad.Vad, x: [f32], a: u64, b: u64, call: hagel.Call) -> Vec<f32> {
+    let state = tinyasr.vad.State.new()
+    let out: Vec<f32> = []
+    let at = if a > WARM { a - WARM } else { 0 }
+    while at < b {
+        if call.gone() { break }
+        let to = std.num.min(at + TOGETHER, b)
+        let ps = vad.chunks(mut state, x[at * tinyasr.vad.CHUNK..to * tinyasr.vad.CHUNK])
+        for i in at..to { if i >= a { out.push(ps[i - at]) } }
+        at = to
+    }
+    out
+}
+
+// Both passes use the same cuts. Even an entirely missed recording can be
+// longer than 30 seconds. On the second pass hear the gap in isolation.
+fn pieces(speech: [bool], from: u64, to: u64) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let a = from
+    while a < to {
+        while a < to && !speech[a] { a += 1 }
+        if a == to { break }
+        let left = to - a
+        let long = left / ((left + PIECE - 1) / PIECE)
+        let end = if left <= PIECE { to } else {
+            let limit = std.num.min(a + long + long / 5, a + PIECE)
+            let (best, run, chosen) = (0u64, 0u64, limit)
+            for i in a + long * 4 / 5..limit {
+                run = if speech[i] { 0 } else { run + 1 }
+                if run > best { best = run; chosen = i + 1 - run / 2 }
+            }
+            chosen
+        }
+        out.push((a, end))
+        a = end
+    }
+    out
+}
+
+test "pieces are cut at the longest silence" {
+    let s: Vec<bool> = []
+    for i in 0..1500u64 { s.push(i >= 100 && !(i >= 400 && i < 410) && !(i >= 500 && i < 530) && i < 1400) }
+    assert pieces(s, 0, s.len()) == [(100, 515), (530, 1112), (1112, 1500)]
+    assert pieces([false, false], 0, 2) == []
+}
+
+/// Where voice went unheard, with the index of the following word.
+fn skipped(words: [Word], speech: [bool], start: u64, end: u64) -> Vec<(u64, u64, u64)> {
+    let gaps: Vec<(u64, u64, u64)> = []
+    let from = start
+    for i in 0..words.len() + 1 {
+        let to = if i < words.len() { std.num.min((words[i].start * 25.0).to_u64(), end) } else { end }
+        let voice = 0u64
+        for k in from..to { if speech[k] { voice += 1 } }
+        if voice >= SKIPPED {
+            for (a, b) in pieces(speech, from, to) { gaps.push((i, a, b)) }
+        }
+        if i < words.len() { from = std.num.max(from, (words[i].end * 25.0).to_u64() + 1) }
+    }
+    gaps
+}
+
+fn piece(e: Engine, b: [u8], x: [f32], speech: [bool], lang: str, a: u64, end: u64, retry: bool, call: hagel.Call) -> Vec<Word> needs { std.tasks.Tasks } {
+    if call.gone() { return [] }
+    let from = if retry { a } else { std.u64.saturating_sub(a, BEFORE) }
+    let to = if retry { end } else { std.num.min(end + AFTER, speech.len()) }
+    let sound = x[from * FRAME..std.num.min(to * FRAME, x.len())]
+    let words = hear(e, b, sound, speech[from..to], lang, { => call.gone() })
+    let offset = from.to_f64() / 25.0
+    for i in 0..words.len() {
+        words[i].start += offset
+        words[i].end += offset
+    }
+    // Only the piece containing the middle of a word owns it.
+    words.retain({ w =>
+        let middle = (w.start + w.end) * 12.5
+        middle >= a.to_f64() && (middle < end.to_f64() || end == speech.len())
+    })
+    words
+}
+
+fn finished(e: Engine, b: [u8], x: [f32], speech: [bool], lang: str, a: u64, end: u64, call: hagel.Call) -> Vec<Word> needs { std.tasks.Tasks } {
+    let first = piece(e, b, x, speech, lang, a, end, false, call)
+    let gaps = skipped(first, speech, a, end)
+    if gaps.len() == 0 { return first }
+    let all: Vec<Word> = []
+    let i = 0u64
+    for (before, left, right) in gaps {
+        while i < before { all.push(first[i].clone()); i += 1 }
+        for w in piece(e, b, x, speech, lang, left, right, true, call) { all.push(w.clone()) }
+    }
+    while i < first.len() { all.push(first[i].clone()); i += 1 }
+    all
+}
+
+// Deliver finished pieces in recording order, including their second readings.
+fn transcribe(e: Engine, b: [u8], vad: tinyasr.vad.Vad, x: [f32], lang: str, width: u64, call: hagel.Call, give: |u64, u64, [Word]| -> ()) needs { std.tasks.Tasks } {
+    let (high, low) = voice_limits(e, lang)
+    let speech = voiced(vad, high, low, x, call)
+    let cuts = pieces(speech, 0, speech.len())
+    let at = 0u64
+    while at < cuts.len() {
+        if call.gone() { return }
+        let to = std.num.min(at + width, cuts.len())
+        let batch = std.tasks.par_map_dynamic(cuts[at..to], 1) { c => finished(e, b, x, speech, lang, c.0, c.1, call) }
+        for ws in batch {
+            give(cuts[at].0, cuts[at].1, ws)
+            at += 1
+        }
+    }
+}

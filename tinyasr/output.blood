@@ -1,0 +1,54 @@
+namespace tinyasr
+
+fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+fn stamp(seconds: f64, dot: str) -> str {
+    let ms = (seconds * 1000.0 + 0.5).to_u64()
+    "${two(ms / 3600000)}:${two(ms / 60000 % 60)}:${two(ms / 1000 % 60)}$dot${ms / 100 % 10}${two(ms % 100)}"
+}
+
+fn json_reply(move text: str) -> http.Response {
+    http.Response.text(200, move text).with_content_type("application/json")
+}
+
+fn render(words: [Word], o: Options, duration: f64) -> http.Response {
+    let text = if words.len() == 0 { "" } else { write_out(words, o.lang) }
+    if o.format == "text" { return http.Response.text(200, text) }
+    if o.format == "json" { return json_reply("{\"text\":${std.json.encode(text)}}") }
+    let verbose = o.format == "verbose_json"
+    let srt = o.format == "srt"
+    let dot = if srt { "," } else { "." }
+    let out = if verbose {
+        "{\"task\":\"transcribe\",\"language\":${std.json.encode(o.lang.clone())},\"duration\":$duration,\"text\":${std.json.encode(text)},\"segments\":["
+    } else if srt { "" } else { "WEBVTT\n\n" }
+    // One segment per cue. Break on a pause or after six seconds.
+    let (a, id) = (0u64, 0u64)
+    while a < words.len() {
+        let start = words[a].start
+        let b = a + 1
+        while b < words.len() && words[b].start - words[b - 1].end < 1.0 && words[b].end - start <= 6.0 { b += 1 }
+        let end = words[b - 1].end
+        let line = write_out(words[a..b], o.lang)
+        if verbose {
+            if id > 0 { out.push(",") }
+            out.push("{\"id\":$id,\"start\":$start,\"end\":$end,\"text\":${std.json.encode(line)}}")
+        } else {
+            if srt { out.push("${id + 1}\n") }
+            out.push("${stamp(start, dot)} --> ${stamp(end, dot)}\n$line\n\n")
+        }
+        id += 1
+        a = b
+    }
+    if !verbose { return http.Response.text(200, out).with_content_type(if srt { "application/x-subrip" } else { "text/vtt" }) }
+    out.push("]")
+    if o.words {
+        out.push(",\"words\":[")
+        for i in 0..words.len() {
+            if i > 0 { out.push(",") }
+            out.push("{\"word\":${std.json.encode(words[i].text.clone())},\"start\":${words[i].start},\"end\":${words[i].end}}")
+        }
+        out.push("]")
+    }
+    out.push("}")
+    json_reply(move out)
+}

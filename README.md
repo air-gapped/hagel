@@ -8,6 +8,7 @@ One model, one file, one job. A hagel is a small program for Linux x86-64, writt
 |---|---|
 | [EmbeddingGemma 2](embeddinggemma-2/README.md) | Makes embeddings |
 | [Lupe Multilingual Reranker Small](lupe-multilingual-reranker-small/README.md) | Reranks passages for a question |
+| [TinyASR](tinyasr/README.md) | Transcribes speech in a named language |
 
 ## Use
 
@@ -98,6 +99,7 @@ Before committing, run `sh scripts/hooks.sh install LIST`. LIST is your own file
 | `shared/gguf.blood` | finding the tensors in a GGUF file |
 | `shared/maths.blood` | the sums |
 | `shared/sound.blood` | reading WAV and FLAC into mono samples at 16 kHz |
+| `shared/form.blood` | reading multipart fields and locating the file in the request |
 | `shared/log.blood` | JSON log lines |
 | `shared/program.blood`, `shared/server.blood` | model mappings, HTTP and the JSON form of refusals |
 | `shared/resample.blood` | turning other sample rates into 16 kHz |

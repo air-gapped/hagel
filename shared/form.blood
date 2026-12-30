@@ -1,0 +1,93 @@
+namespace hagel
+
+/// The file stays in the request. Only small text fields are copied.
+pub struct Form { pub start: u64 = 0, pub end: u64 = 0, pub fields: Vec<(str, str)> = [] }
+
+// Split at semicolons outside quotes. The filename need never be interpreted.
+fn parameter(s: str, kind: str, key: str) -> str {
+    let b: [u8] = s
+    let at = std.bytes.find(b, 0, b.len(), b";")
+    if !s[0..at].trim().eq_ignore_ascii_case(kind) { return "" }
+    while at < b.len() {
+        at += 1
+        let first = at
+        let quoted = false
+        while at < b.len() {
+            if b[at] == ';' && !quoted { break }
+            if b[at] == '"' { quoted = !quoted }
+            if quoted && b[at] == '\\' && at + 1 < b.len() { at += 1 }
+            at += 1
+        }
+        let eq = std.bytes.find(b, first, at, b"=")
+        if eq == at || !s[first..eq].trim().eq_ignore_ascii_case(key) { continue }
+        let value = s[eq + 1..at].trim()
+        if value.len() >= 2 && value.starts_with("\"") && value.ends_with("\"") {
+            return value[1..value.len() - 1].clone()
+        }
+        return value
+    }
+    ""
+}
+
+pub fn read_form(kind: str, body: [u8]) -> Form fails { Wrong } {
+    let boundary = parameter(kind, "multipart/form-data", "boundary")
+    if boundary.len() == 0 || boundary.len() > 70 || !std.bytes.starts_with(body, "--$boundary\r\n") {
+        fail wrong("send multipart/form-data with a boundary and a file", "file")
+    }
+    let marker = "\r\n--$boundary"
+    let pos = marker.len()
+    let form = Form {}
+    loop {
+        let limit = std.num.min(pos + 8192, body.len())
+        let head = std.bytes.find(body, pos, limit, b"\r\n\r\n")
+        if head == limit { fail wrong("missing or oversized multipart headers (8192 bytes at most)", "file") }
+        let lines = std.bytes.Span { off: pos.to_u32(), len: (head + 2 - pos).to_u32() }
+        let span = http.header_in(body, lines, "content-disposition") ?? fail wrong("missing Content-Disposition", "file")
+        let off = span.off.to_u64()
+        let value = std.text.from_utf8_slice(body[off..off + span.len.to_u64()]) ?? ""
+        let name = parameter(value, "form-data", "name")
+        if name == "" { fail wrong("missing multipart field name", "file") }
+        let start = head + 4
+        let end = start
+        loop {
+            end = std.bytes.find(body, end, body.len(), marker)
+            if end == body.len() { fail wrong("the multipart body is cut short", "file") }
+            let rest = body[end + marker.len()..]
+            if std.bytes.starts_with(rest, b"\r\n") || rest == b"--" || std.bytes.starts_with(rest, b"--\r\n") { break }
+            end += 1
+        }
+        if name == "file" {
+            if form.end > 0 { fail wrong("send only one file", "file") }
+            if end == start { fail wrong("the file is empty", "file") }
+            form.start = start
+            form.end = end
+        } else {
+            if form.fields.len() >= 64 || end - start > 8192 { fail wrong("send at most 64 fields of at most 8192 bytes each", "body") }
+            let text = std.text.from_utf8_slice(body[start..end]) ?? fail wrong("send text fields as UTF-8", "body")
+            form.fields.push((name, text))
+        }
+        pos = end + marker.len() + 2
+        if body[pos - 2..pos] == b"--" { break }
+    }
+    if form.end == 0 { fail wrong("send a file", "file") }
+    form
+}
+
+const FORM_TYPE: str = "multipart/form-data; boundary=\"abc\""
+const FILE_PART: str = "--abc\r\nContent-Disposition: form-data; name=\"file\"; filename=\"å; \\\"one\\\".wav\"\r\n\r\n"
+
+test "multipart keeps binary file bounds and later fields" {
+    let sound = "abc\r\n--abcX\r\n--abc--more"
+    let body = "$FILE_PART$sound\r\n--abc\r\nContent-Disposition: form-data; name=language\r\n\r\nsv\r\n--abc--\r\n"
+    let form = read_form(FORM_TYPE, body)?
+    assert body[form.start..form.end] == sound
+    assert form.fields == [("language", "sv")]
+}
+
+test "multipart needs one nonempty file and a closing boundary" {
+    let end = "\r\n--abc--"
+    for body in ["--abc\r\nContent-Disposition: form-data; name=x\r\n\r\nx$end",
+        "${FILE_PART}a\r\n${FILE_PART}b$end", "$FILE_PART$end", "${FILE_PART}a\r\n--abc-"] {
+        assert (try read_form(FORM_TYPE, body)) is .Err(_)
+    }
+}

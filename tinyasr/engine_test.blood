@@ -1,0 +1,55 @@
+namespace tinyasr
+
+test "a recording without words stays empty" {
+    assert write_out([], "sv") == ""
+}
+
+test "capitals, joins and the last comma" {
+    let a = Word { text: "hej", start: 0.0, end: 0.4, join: false }
+    let b = Word { text: "san,", start: 0.4, end: 0.8, join: true }
+    assert write_out([a, b], "sv") == "Hejsan."
+}
+
+test "the archive checks a short header" {
+    let _ = open_engine(b"GGUF") catch { tinyasr.tensors.Wrong { why } => { assert why.len() > 0; return } }
+    assert false
+}
+
+test "the model lists each language once and stops between layers" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let fd = std.sys.Fs.open("models/tinyasr.gguf", std.sys.OpenHow.Read)?
+        defer std.sys.close_quiet(move fd)
+        let maps = hagel.open_maps(fd, 1)?
+        defer hagel.close_maps(move maps)
+        let b = maps[0].view_of()
+        let e = open_engine(b)?
+        let codes = languages(e)
+        assert codes.len() == 75
+        for i in 0..codes.len() {
+            for j in 0..i { assert codes[i] != codes[j] }
+        }
+        for code in ["en", "sv", "zh", "pt", "ckb"] {
+            let found = false
+            for c in codes { if code == c { found = true } }
+            assert found
+        }
+        assert voice_limits(e, "ar") == (0.10f32, 0.06f32)
+        assert voice_limits(e, "sv") == (0.5f32, 0.35f32)
+        let sound = Vec.filled<f32>(8000, 0.0)
+        for code in ["en", "sv"] {
+            let calls = 0u64
+            assert hear(e, b, sound, [], code, { => { calls += 1; calls >= 8 } }).len() == 0
+            assert calls == 8
+        }
+    }
+}
+
+test "the recording uses the language's quotes and sentence ending" {
+    let a = Word { text: "»ahoj", start: 0.0, end: 0.4, join: false }
+    let b = Word { text: "světe«", start: 0.4, end: 0.8, join: false }
+    assert write_out([a, b], "cs") == "„Ahoj světe“."
+    let c = Word { text: "你好，", start: 0.0, end: 0.4, join: false }
+    assert write_out([c], "zh") == "你好。"
+    let d = Word { text: "終わり。", start: 0.0, end: 0.4, join: false }
+    assert write_out([d], "ja") == "終わり。"
+}

@@ -32,6 +32,8 @@ pub struct About {
     pub refusal_param: str = "input"
     /// Count waiting calls separately from the workers.
     pub queue_waiting_only: bool = false
+    pub max_workers: u64 = std.u64.MAX
+    pub short_first: bool = false
     pub counters: Vec<(str, str)> = []
     pub start_fields: str = ""
     pub limit_fields: str = ""
@@ -46,6 +48,11 @@ pub struct Done { pub reply: http.Response, pub counts: Vec<u64> = [], pub field
 /// The caller can give up while work is running. Room for a large reply is set aside before making it.
 @derive(Copy)
 pub struct Call { priv held: view std.sync.Mutex<Held>, priv conn: http.ConnId, pub request_id: u64 }
+
+pub fn Call.new(held: std.sync.Mutex<Held>, conn: http.ConnId, id: u64) -> Call from { held } {
+    let lock: view std.sync.Mutex<Held> = held
+    Call { held: lock, conn, request_id: id }
+}
 
 pub fn Call.gone(c: Call) -> bool { c.held.with({ mut h => h.is_gone(c.conn) }) }
 
@@ -117,8 +124,7 @@ layer OnWorker(free: std.sync.Mutex<Vec<std.ReadMap>>, from: u64, to: u64, paths
             h.done(meta.conn_id, bytes)
         })
         meters.working.inc()
-        let lock: view std.sync.Mutex<Held> = held
-        let call = Call { held: lock, conn: meta.conn_id, request_id: meta.request_id }
+        let call = Call.new(held, meta.conn_id, meta.request_id)
         let done = if from == to { Work.answer([], path, req, call) } else {
             lend(free, { map => Work.answer(map.view_of()[from..to], path, req, call) }) ?? Done { reply: overloaded(held.with({ mut h => h.refusal_param.clone() })) }
         }
@@ -192,6 +198,7 @@ pub fn answer_calls(move server: http.BoundServer, signals: std.sys.SignalWatche
         h.body_refusal = about.body_refusal.clone()
         h.refusal_param = about.refusal_param.clone()
         h.queue_waiting_only = about.queue_waiting_only
+        h.short_first = about.short_first
     })
     scope {
         let running = fork { provide { OnWorker(free, from, to, about.paths, meters, held) } { pool.run() } }
@@ -228,7 +235,7 @@ pub fn serve(free: std.sync.Mutex<Vec<std.ReadMap>>, from: u64, to: u64, about: 
     }
     let threads = std.tasks.Tasks.width()
     let limits = about.limits
-    let workers = if threads < http.WorkerPool.max_workers() { threads } else { http.WorkerPool.max_workers() }
+    let workers = std.num.min(about.max_workers, std.num.min(threads, http.WorkerPool.max_workers()))
     let pool = open_pool(workers, about) catch {
         _ => {
             log_error("cannot start the worker")

@@ -71,7 +71,7 @@ fn resample_dot(input: [f32], weights: [f32]) -> f64 {
     sum
 }
 
-fn resample_sound(samples: [f32], rate: u32, length: u64) -> Vec<f32> {
+fn resample_sound(samples: [f32], rate: u32, length: u64, gone: || -> bool) -> Vec<f32> {
     let scale = resample_scale(rate)
     let radius = resample_radius(scale)
     let width = 2 * radius + 2
@@ -83,6 +83,7 @@ fn resample_sound(samples: [f32], rate: u32, length: u64) -> Vec<f32> {
     let out: Vec<f32> = Vec.with_capacity(length)
     let hz = SOUND_RATE.to_u64()
     for i in 0..length {
+        if i % 16384 == 0 && gone() { return [] }
         let at = i * rate.to_u64()
         let center = at / hz
         let phase = (at % hz) * phases

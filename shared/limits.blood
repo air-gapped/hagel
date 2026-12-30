@@ -91,6 +91,7 @@ pub struct Held {
     pub body_refusal: Option<(str, str)> = .None
     pub refusal_param: str = "input"
     pub queue_waiting_only: bool = false
+    pub short_first: bool = false
     pub total: u64 = 0
     pub each: Map<i32, u64> = Map.new()
     /// The connection read from or written to last. A whole call always comes from this one.
@@ -154,7 +155,9 @@ pub fn Held.queue(mut h: Held, move one: Waiting) {
     if (h.each.lookup(h.last) ?? 0) == weight(bytes) { h.set(h.last, 0) }
     h.callers.push(Caller { fd: h.last, conn: one.conn, long: !(one.kind is .Short) })
     h.total += weight(bytes)
-    h.waiting.push(move one)
+    if h.short_first && one.kind is .Short && h.waiting.find_index({ w => !(w.kind is .Short) }) is .Some(i) {
+        h.waiting.insert(i, move one) ?? ()
+    } else { h.waiting.push(move one) }
 }
 
 /// The next call to work on: long ones only while another worker is left for short ones.

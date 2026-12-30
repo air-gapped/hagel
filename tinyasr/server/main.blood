@@ -1,0 +1,55 @@
+namespace tinyasr
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks, http.SseHub.None, http.PipeLane.None } {
+        let fd = std.sys.Fs.open("/proc/self/exe", std.sys.OpenHow.Read)?
+        defer std.sys.close_quiet(move fd)
+        let threads = std.tasks.Tasks.width()
+        let maps = hagel.open_maps(fd, std.num.min(threads, 2))?
+        let whole = maps[0].view_of()
+        let (from, to) = hagel.model_range(whole)
+        let (start, end) = hagel.model_range(whole[..from])
+        if start < 64 || start == end || from == to {
+            hagel.log_error("missing voice detector or model. Build with ./build.sh tinyasr")
+            hagel.close_maps(move maps)
+            return std.sys.Process.exit(2)
+        }
+        let sum = std.text.from_utf8_slice(whole[start - 64..start]) ?? ""
+        let vad = tinyasr.vad.Vad.from_onnx(whole[start..end]) catch {
+            err => {
+                hagel.log_error(err.why)
+                hagel.close_maps(move maps)
+                return std.sys.Process.exit(2)
+            }
+        }
+        let engine = open_engine(whole[from..to]) catch {
+            err => {
+                hagel.log_error(err.why)
+                hagel.close_maps(move maps)
+                return std.sys.Process.exit(2)
+            }
+        }
+        let width = parallelism(threads)
+        if width == 0 {
+            hagel.log_error("engine needs more than $ENGINE_ROOM bytes for a long and a short piece")
+            hagel.close_maps(move maps)
+            return std.sys.Process.exit(2)
+        }
+        let codes = languages(engine, true)
+        let free = std.sync.Mutex.new(move maps)
+        let code = try {
+            provide { Transcriptions(engine, vad, codes, width), SoundKinds } { hagel.serve(free, from, to, about(sum, width, codes))? }
+        } catch {
+            std.sys.IoError { kind, path } => {
+                hagel.log_error("cannot serve. ${std.sys.IoError { kind, path: path.clone() }}")
+                1u8
+            }
+            _ => {
+                hagel.log_error("two calls have the same path")
+                1u8
+            }
+        }
+        hagel.close_maps(std.sync.Mutex.into_inner(move free))
+        std.sys.Process.exit(code)
+    }
+}

@@ -1,0 +1,137 @@
+// Changed from blood-stt, ears/whole.blood (Apache-2.0).
+namespace tinyasr
+
+pub struct Word { pub text: str, pub start: f64, pub end: f64, pub join: bool }
+struct Route { code: str, model: u64, bank: u64, lang: u64, on: f32, off: f32 }
+pub struct Engine { fb: tinyasr.fbank.Fbank, models: Vec<tinyasr.model.Model>, routes: Vec<Route>, size: u64 }
+
+fn bank(b: [u8], t: hagel.Tensor) -> [u8] from { b } {
+    b[t.at..t.at + if t.kind == 0 { 4 * t.k } else { t.k }]
+}
+
+fn tables(b: [u8], banks: [hagel.Tensor], i: u64) -> tinyasr.tensors.Tensors from { b } fails { tinyasr.tensors.Wrong } {
+    let index = bank(b, banks[i])
+    tinyasr.tensors.Tensors.parse(index[..index.len() - 4], bank(b, banks[i + 2]), bank(b, banks[i + 1]))?
+}
+
+pub fn open_engine(b: [u8]) -> Engine fails { tinyasr.tensors.Wrong } {
+    let .Some(banks) = hagel.flat_banks(b, "tinyasr", 38 * 3) else { fail tinyasr.tensors.Wrong { why: "expected a complete TinyASR GGUF with 38 recognizers" } }
+    let routes: Vec<Route> = []
+    let models: Vec<tinyasr.model.Model> = []
+    for j in 0..38u64 {
+        let i = j * 3
+        let index = bank(b, banks[i])
+        if banks[i].kind != 24 || banks[i + 1].kind != 0 || banks[i + 2].kind != 24 || index.len() < 4 || std.hash.crc32(index[..index.len() - 4]) != std.bytes.load_u32_le(index, index.len() - 4) {
+            fail tinyasr.tensors.Wrong { why: "bad TinyASR index ${banks[i].name}" }
+        }
+        let w = tables(b, banks, i)?
+        let m = tinyasr.model.Model.load(w)?
+        let (on, off) = (m.vad_on, m.vad_off)
+        for k in 0..m.langs.len() {
+            let code = language(m.langs[k].code)
+            let seen = false
+            for r in routes { if r.code == code { seen = true } }
+            if !seen { routes.push(Route { code, bank: banks[i + 1].at, model: j, lang: k, on, off }) }
+        }
+        models.push(m)
+    }
+    Engine { fb: tinyasr.fbank.Fbank.new(), models, routes, size: b.len() }
+}
+
+/// The server accepts both the route and the original spelling in the recognizer.
+pub fn languages(e: Engine, variants: bool = false) -> Vec<str> {
+    let v: Vec<str> = []
+    for r in e.routes {
+        if variants || r.code.len() <= 3 { v.push(r.code.clone()) }
+        if variants {
+            let original = e.models[r.model].langs[r.lang].code
+            if original != r.code { v.push(original.clone()) }
+        }
+    }
+    v
+}
+
+pub fn voice_limits(e: Engine, lang: str) -> (f32, f32) {
+    for r in e.routes { if lang == r.code { return (r.on, r.off) } }
+    (0.5, 0.35)
+}
+
+/// Upper bound for 0..30 s. The front convolution can hold 50 rows/s of
+/// 19 × 9 × 64 floats plus its input and result. Attention uses up to
+/// 8 heads of 50 × 50 scores per second squared. These peaks do not overlap.
+/// Allow another 16 MiB for decoder hypotheses, feature tables and padding.
+pub fn work_bytes(seconds: u64) -> u64 { (16 + std.num.min(seconds, 30) * 8) << 20 }
+
+pub fn hear(e: Engine, b: [u8], sound: [f32], speech: [bool], lang: str, gone: || -> bool) -> Vec<Word> needs { std.tasks.Tasks } {
+    recognize(e, b, sound, speech, lang, gone, 4)
+}
+
+fn recognize(e: Engine, b: [u8], sound: [f32], speech: [bool], lang: str, gone: || -> bool, beam: u64) -> Vec<Word> needs { std.tasks.Tasks } {
+    let out: Vec<Word> = []
+    for r in e.routes {
+        if r.code != lang { continue }
+        if gone() { return out }
+        if b.len() != e.size { return out }
+        let m = e.models[r.model]
+        let k = r.lang
+        let file = b[r.bank..]
+        let l = m.langs[k]
+        let .Some((x, n)) = m.encode(file, e.fb, gone, sound, k) else { return out }
+        if n == 0 || gone() { return out }
+        let tokens = m.written(file, gone, x, n, k, beam)
+        let ws = tinyasr.text.units(tinyasr.text.words(m.pieces, tokens, 0.0), l.units)
+        let times = tinyasr.text.spans(ws, 0.0, { i => if i >= 0 && i.to_u64() < speech.len() { .Some(speech[i.to_u64()]) } else { .None } })
+        let limit = sound.len().to_f64() / 16000.0
+        for i in 0..ws.len() {
+            out.push(Word { text: ws[i].w.clone(), start: std.f64.min(times[i].0, limit), end: std.f64.min(times[i].1, limit), join: ws[i].join })
+        }
+        break
+    }
+    out
+}
+
+fn rules(lang: str) -> tinyasr.langs.Lang {
+    let l = tinyasr.langs.Lang.new(lang)
+    if lang == "zh" || lang == "zh-Hans" || lang == "zh-Hant" {
+        l.full_stop = "。"
+        l.ends = "。？！"
+        l.trim = "，、；："
+        l.open_quote = if lang == "zh-Hant" { "「" } else { "“" }
+        l.close_quote = if lang == "zh-Hant" { "」" } else { "”" }
+    }
+    if lang == "ja" || lang == "yue" { l.full_stop = "。"; l.ends = "。？！"; l.trim = "，、；：" }
+    if lang == "am" { l.full_stop = "።"; l.ends = "።፧"; l.trim = "፣፤" }
+    if lang == "my" { l.full_stop = "။"; l.ends = "။"; l.trim = "၊" }
+    if lang == "bn" || lang == "as" || lang == "or" || lang == "pa" { l.full_stop = "।"; l.ends = "।" }
+    if lang == "km" { l.full_stop = "។"; l.open_quote = "“"; l.close_quote = "”" }
+    if lang == "pl" || lang == "cs" || lang == "sk" { l.open_quote = "„"; l.close_quote = if lang == "pl" { "”" } else { "“" } }
+    if lang == "hi-Deva" || lang == "mr-Deva" { l.full_stop = "।"; l.ends = "।" }
+    if lang == "ur" { l.full_stop = "۔"; l.ends = "۔" }
+    l
+}
+
+pub fn write_out(words: [Word], lang: str) -> str {
+    if words.len() == 0 { return "" }
+    let all = words.to_vec()
+    let l = rules(lang)
+    all[0].text = tinyasr.text.cap(all[0].text)
+    let n = all.len() - 1
+    if !tinyasr.text.is_end(all[n].text, l) { all[n].text = "${tinyasr.text.trim_trail(all[n].text, l)}${l.full_stop}" }
+    let out = ""
+    for w in tinyasr.text.balance_quotes(all) {
+        if w.text == "" { continue }
+        if out.len() > 0 && !w.join { out.push(" ") }
+        out.push(tinyasr.text.show_quotes(w.text, l))
+    }
+    out
+}
+
+fn language(code: str) -> str {
+    if code == "no-Bokmål" { return "no" }
+    if code == "no-Nynorsk" { return "nn" }
+    if code == "zh-Hans" { return "zh" }
+    if code == "ku-Kurmanji" { return "ku" }
+    if code == "ku-Sorani" { return "ckb" }
+    if code == "uz-Latn" { return "uz" }
+    code.clone()
+}

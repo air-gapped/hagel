@@ -1,0 +1,99 @@
+namespace tinyasr
+
+test "a language must be named and in the model" {
+    for s in ["SV", "sv-SE", "sv"] { assert requested_language(s, ["sv", "en"])? == "sv" }
+    for s in ["", "xx"] {
+        let .Err(w) = try requested_language(s, ["sv", "en"]) else { assert false; return }
+        assert w.param == "language" && w.say.contains("sv") && w.say.contains("en")
+    }
+}
+
+test "transcription options name the field that would change the answer" {
+    for (key, value) in [("prompt","hint"), ("temperature","0.1"), ("stream","true"), ("response_format","xml")] {
+        let .Err(w) = try options([("model","tinyasr"),("language","en"),(key.clone(),value.clone())], ["en"]) else { assert false; return }
+        assert w.param == key
+    }
+    let o = options([("language","en"),("model","tinyasr"),("temperature","0.0"),("stream","false"),("prompt",""),
+        ("response_format","verbose_json"),("timestamp_granularities[]","word"),("timestamp_granularities[]","segment")], ["en"])?
+    assert o.words
+}
+
+test "cue times carry to the next minute" {
+    assert stamp(59.9998, ",") == "00:01:00,000"
+    assert stamp(123.456, ".") == "00:02:03.456"
+}
+
+test "long gaps are split on the second pass as well" {
+    let speech = Vec.filled<bool>(1600, true)
+    let gaps = skipped([], speech, 0, speech.len())
+    assert gaps.len() == 3
+    for (_, a, b) in gaps { assert b - a <= 625 }
+}
+
+test "subtitles, words and silence" {
+    let ws = [Word { text: "hi", start: 0.1, end: 0.5, join: false }, Word { text: "there", start: 0.6, end: 1.0, join: false }]
+    for format in ["json", "text", "srt", "vtt", "verbose_json"] {
+        let o = Options { format: format.clone(), lang: "en", words: true }
+        let .Text(s) = render(ws, o, 1.5).body else { assert false; return }
+        assert s.contains("there")
+        if format == "srt" { assert s.starts_with("1\n00:00:00,100 --> 00:00:01,000\n") }
+        if format == "vtt" { assert s.starts_with("WEBVTT\n\n00:00:00.100 --> 00:00:01.000\n") }
+        if format == "verbose_json" {
+            let c = std.json.Cursor.new(s)
+            for key in ["words", "segments"] {
+                let list = c.field(key)?
+                assert list.next_elem()? is .Some(_)
+            }
+        }
+    }
+    let .Text(s) = render([], Options { lang: "en" }, 1.0).body else { assert false; return }
+    assert s == "{\"text\":\"\"}"
+}
+
+test "the transcription worker takes a silent FLAC and returns empty text" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let fd = std.sys.Fs.open("models/$MODEL_FILE", std.sys.OpenHow.Read)?
+        defer std.sys.close_quiet(move fd)
+        let map = std.sys.Fs.mmap_ro_fd(fd)?
+        defer std.ReadMap.close(move map) ?? ()
+        let b = map.view_of()
+        let engine = open_engine(b)?
+        let codes = languages(engine, true)
+        assert requested_language("ZH-hAnT", codes)? == "zh-Hant"
+        assert requested_language("NO-nynorsk", codes)? == "nn"
+        assert requested_language("ku-SORANI", codes)? == "ckb"
+        assert requested_language("ar-eg", codes)? == "ar-EG"
+        assert requested_language("zh-TW", codes)? == "zh"
+        let vad = tinyasr.vad.Vad.from_onnx(std.sys.Fs.read("models/silero_vad.onnx")?)?
+        let width = parallelism(std.tasks.Tasks.width())
+        assert width > 0 && width * work_bytes(30) + work_bytes(SHORT_SECONDS) <= ENGINE_ROOM
+        let info = about("", width, codes)
+        let held = std.sync.Mutex.new(hagel.Held { limits: info.limits.clone() })
+        defer { let _ = std.sync.Mutex.into_inner(move held) }
+        let call = hagel.Call.new(held, http.ConnId { slot: 1, gen: 1 }, 1)
+        let file = std.sys.Fs.read("embeddinggemma-2/tests/sound/silence.flac")?
+        let body: Vec<u8> = []
+        body.push_bytes(b"--a\r\nContent-Disposition: form-data; name=file\r\n\r\n")
+        body.push_bytes(file)
+        body.push_bytes(b"\r\n--a\r\nContent-Disposition: form-data; name=language\r\n\r\nen\r\n--a--")
+        let done = answer(engine, b, vad, codes, width, call, "multipart/form-data; boundary=a", body)
+        assert done.reply.status == 200 && done.counts[0] == 1
+        let .Text(text) = done.reply.body else { assert false; return }
+        assert text == "{\"text\":\"\"}"
+    }
+}
+
+test "the queue, two decoders and the engine fit in one GB" {
+    let limits = about("", 1, ["en"]).limits
+    // Allow for receive buffer growth, buffered answers and three copies
+    // of a reply being written on each worker.
+    let wire = 2 * (limits.all + limits.short + limits.answers) + 6 * ANSWER
+    let sockets = limits.conns * (hagel.MARGIN + 2 * (hagel.READ_BUFFER + hagel.SEND_BUFFER).to_u64())
+    // At least one PCM byte per frame plus the mono float. PCM is gone
+    // by the time the mono floats are resampled. The short worker can
+    // have eight channels of 32 bits and the mono float at 192 kHz.
+    let table = hagel.resample_table_bytes()
+    let long = EXPAND / 5 * 4 + MAX_SECONDS * 16000 * 4 + table
+    let short = SHORT_SECONDS * hagel.MAX_SOUND_RATE.to_u64() * 36 + table
+    assert wire + sockets + long + short + ENGINE_ROOM < 900_000_000
+}

@@ -84,7 +84,11 @@ fn wrong_flac(error: flac.Error, most_seconds: u64) -> WrongSound {
     }
 }
 
-fn read_flac_sound(file: [u8], most_seconds: u64, reserve_seconds: u64) -> (Vec<f32>, u32) fails { WrongSound } {
+fn expanded_sound(expand: u64) -> WrongSound {
+    WrongSound { say: "FLAC expands beyond $expand bytes (PCM plus mono floats). Use 16 kHz mono or split the sound." }
+}
+
+fn read_flac_sound(file: [u8], most_seconds: u64, reserve_seconds: u64, expand: u64) -> (Vec<f32>, u32) fails { WrongSound } {
     let info = flac.probe(file) catch { error => fail wrong_flac(error, most_seconds) }
     let rate = info.format.sample_rate
     check_sound_rate(rate)?
@@ -93,15 +97,21 @@ fn read_flac_sound(file: [u8], most_seconds: u64, reserve_seconds: u64) -> (Vec<
     let width = (bits + 7) / 8
     let stride = width * channels
     let bytes_per_second = stride * rate.to_u64()
-    let limit = std.num.min(most_seconds, std.u64.MAX / bytes_per_second) * bytes_per_second
+    let timed = std.num.min(most_seconds, std.u64.MAX / bytes_per_second) * bytes_per_second
+    // PCM and mono floats coexist. A very small FLAC can expand to gigabytes.
+    let limit = std.num.min(timed, expand / (stride + 4) * stride)
     // The limit checks STREAMINFO before decoding, and each frame when the count is unknown.
     let declared = info.samples_per_channel
-    if declared > limit / stride { fail sound_too_long(most_seconds) }
+    if declared > timed / stride { fail sound_too_long(most_seconds) }
+    if declared > limit / stride { fail expanded_sound(expand) }
     // Keep a small file from growing its PCM buffer by doubling.
     let pcm: Vec<u8> = Vec.with_capacity(if declared == 0 {
         std.num.min(limit, reserve_seconds * bytes_per_second)
     } else { declared * stride })
-    let _ = flac.decode_into(file, limit, mut pcm) catch { error => fail wrong_flac(error, most_seconds) }
+    let _ = flac.decode_into(file, limit, mut pcm) catch { error => {
+        if error is .OutputTooLarge && limit < timed { fail expanded_sound(expand) }
+        fail wrong_flac(error, most_seconds)
+    } }
     let count = pcm.len() / stride
     let samples: Vec<f32> = Vec.with_capacity(count)
     let scale = (1u64 << (bits - 1)).to_f64() * channels.to_f64()
@@ -155,9 +165,13 @@ pub fn sound_length(file: [u8], most_seconds: u64) -> Option<u64> fails { WrongS
 
 /// Read WAV or native FLAC, average channels and convert to 16,000 Hz.
 pub fn read_sound(file: [u8], most_seconds: u64, reserve_seconds: u64) -> Vec<f32> fails { WrongSound } {
+    read_sound_for(file, most_seconds, reserve_seconds, std.u64.MAX, { => false })?
+}
+
+pub fn read_sound_for(file: [u8], most_seconds: u64, reserve_seconds: u64, expand: u64, gone: || -> bool) -> Vec<f32> fails { WrongSound } {
     if file.len() == 0 { fail WrongSound { say: "The sound file is empty. Send WAV or FLAC." } }
     let (samples, rate) = if sound_magic(file, b"fLaC") {
-        read_flac_sound(file, most_seconds, reserve_seconds)?
+        read_flac_sound(file, most_seconds, reserve_seconds, expand)?
     } else if is_wav(file) {
         let (_, _, pad) = wav_length(file, most_seconds)?
         let fixed: Vec<u8> = if pad is .Some(end) {
@@ -191,9 +205,24 @@ pub fn read_sound(file: [u8], most_seconds: u64, reserve_seconds: u64) -> Vec<f3
     }
     if rate != SOUND_RATE {
         let length = mono_length(samples.len(), rate)
-        let out = resample_sound(samples, rate, length)
+        let out = resample_sound(samples, rate, length, gone)
         samples = move out
     }
     for i in 0..samples.len() { samples[i] = std.num.clamp(samples[i], -1.0f32, 1.0f32) }
     samples
+}
+
+test "bound FLAC expansion before allocating" {
+    provide { std.sys.Host } {
+        let file = std.sys.Fs.read("embeddinggemma-2/tests/sound/silence.flac")?
+        let .Err(w) = try read_sound_for(file, 1800, 1800, 1024, { => false }) else { assert false; return }
+        assert w.say.contains("1024")
+    }
+}
+
+test "resampling stops when the caller leaves" {
+    let samples = Vec.filled<f32>(80000, 0.0)
+    let checks = 0u64
+    let out = resample_sound(samples, 8000, 160000, { => checks += 1; checks > 1 })
+    assert out.len() == 0 && checks == 2
 }

@@ -1,0 +1,9 @@
+Package {
+    name: "tinyasr-converter"
+    version: "0.1.0"
+    entry: "tinyasr_converter.main"
+    deps: [
+        Dep { name: "tinyasr", allow_ffi: true, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "hagel", allow_ffi: true, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

@@ -96,3 +96,31 @@ pub fn Model.find(m: Model, name: str) -> u64 {
     while m.tensors[i].name != name { i = i + 1 }
     i
 }
+
+/// Flat GGUF banks, with one architecture key and consecutive I8 or F32 tensors.
+/// Keep byte banks separate from the matrix reader, which cannot multiply I8.
+pub fn flat_banks(b: [u8], architecture: str, count: u64) -> Option<Vec<Tensor>> {
+    let r = std.bytes.Reader.new(b)
+    if (r.take(4) ?? b"") != b"GGUF" || (r.u32_le() ?? 0) != 3 || (r.u64_le() ?? 0) != count || (r.u64_le() ?? 0) != 1 { return .None }
+    if (r.u64_le() ?? 0) != 20 || (r.take(20) ?? b"") != b"general.architecture" || (r.u32_le() ?? 0) != 8 { return .None }
+    if (r.u64_le() ?? 0) != architecture.len() || (r.take(architecture.len()) ?? b"") != std.bytes.of_str(architecture) { return .None }
+    let out: Vec<Tensor> = []
+    let at = 0u64
+    for _ in 0..count {
+        let n = r.u64_le() ?? 0
+        if n == 0 || n > 64 { return .None }
+        let name = std.text.from_utf8_slice(r.take(n) ?? b"") ?? ""
+        if name == "" || (r.u32_le() ?? 0) != 1 { return .None }
+        let k = r.u64_le() ?? 0
+        let kind = r.u32_le() ?? 1
+        if (kind != 0 && kind != 24) || k == 0 || k > b.len() || (r.u64_le() ?? b.len()) != at { return .None }
+        out.push(Tensor { name, at, kind, k, m: 1 })
+        let size = if kind == 0 { k * 4 } else { k }
+        at += (size + 31) / 32 * 32
+        if at > b.len() { return .None }
+    }
+    let base = (r.pos() + 31) / 32 * 32
+    if base + at != b.len() { return .None }
+    for i in 0..count { out[i].at += base }
+    .Some(out)
+}

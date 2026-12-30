@@ -18,8 +18,8 @@
    Check `Call.gone` at useful breaks and use `Call.reserve` to set aside answer bytes before making the reply.
    Use `Call.request_id` when the reply needs the ID that appears in the request log.
    Return `Done` with the reply, counts in the order set in `About`, and any extra log fields or error.
-   For example, a transcription program can take 25 MB of multipart data at `/v1/audio/transcriptions`
-   and give long calls a smaller queue. A reranker can read JSON at `/v1/rerank`.
+   See [TinyASR](../tinyasr/serve.blood) for how to use `hagel.read_form`, cap workers with `About.max_workers`
+   and put short calls first with `About.short_first`. Each worker can still use the full thread pool.
    The worker finishes before the server opens the answer stream. Streaming words as they are made needs a separate service.
 
 5. Put a `build.sh` in the program folder. The root scripts read it with `program` set to the folder name.
