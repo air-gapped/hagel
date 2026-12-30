@@ -31,17 +31,17 @@ hagel would rather refuse than run out of memory:
 | 8 MB in one call | 413, before the body is sent |
 | 80 MB in all calls coming in, waiting and being worked on, and 16 MB more for calls under 64 KB | 503 with `Retry-After` |
 | 84 MB in all answers, from before the work begins until the last byte is read, and 16 MB more for answers under 64 KB | 503 with `Retry-After`, before any work |
-| 64 calls waiting, being worked on or not read yet, 16 of them only for calls of at most 1 KB | 503 with `Retry-After` |
+| 64 calls waiting or being worked on, and 16 more of at most 1 KB | 503 with `Retry-After` |
 | 30 seconds in the queue, and 120 for a call of more than 1 KB | 503 with `Retry-After` |
 | 5 seconds without a byte; 30 seconds for the whole call to come | 408 |
 | 300,000 tokens in one call | 400, before any work |
-| 60 seconds to read the whole answer; 10 seconds without reading any of it | the connection is closed |
-| 128 connections, twice what the 64 calls need | the connection without a call that has been still the longest is closed |
+| 60 seconds to read the whole answer; 10 seconds without reading any of it. Its last 128 KB may take longer | the connection is closed |
+| 256 connections, more than three times what the 80 calls need | one gives way for each new one: first one with no call and no answer to read, then one with an answer, last one whose call still arrives or that has just come; of each the one that has been still the longest |
 
 Calls with more than 1 KB in the body leave one worker free, so that short ones need not wait for them. With one CPU there is only one worker, and this cannot help.
 When the caller hangs up, or only closes its sending side, hagel stops within the text, before the next layer of the model.
 `/health` and `/metrics` are never refused for memory.
-Behind a proxy that keeps connections open: hagel holds at most 128, with 64 calls at a time. It closes an idle one after 30 seconds, or sooner when places run out, but never one with a call or an answer to read. Let the proxy close its own idle ones before that, and try again on a closed one.
+Behind a proxy that keeps connections open: hagel holds at most 256, with 80 calls at a time. It closes an idle one after 30 seconds, or sooner when more than 224 are open, but never one whose call waits or is worked on. Let the proxy close its own idle ones before that, and try again on a closed one.
 
 | Setting | Default |
 |---|---|
