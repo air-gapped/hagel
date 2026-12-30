@@ -5,6 +5,8 @@ namespace hagel
 struct Limits {
     /// Bytes in one call's body.
     body: u64 = 8_000_000
+    /// Pictures in one call; 0 in the program without the media model.
+    pictures: u64 = 0
     /// Bytes of all calls together: coming in, waiting and being worked on.
     all: u64 = 80_000_000
     /// Bytes on top of that, and of the answers, which only short calls may use, so that long ones cannot lock them out.
@@ -31,8 +33,8 @@ struct Limits {
     leaving: u64 = 64
 }
 
-/// A picture needs a larger body.
-fn limits_for(media: bool) -> Limits { if media { Limits { body: 20_000_000 } } else { Limits {} } }
+/// With pictures a body may be larger, and eight of the largest fit.
+fn limits_for(media: bool) -> Limits { if media { Limits { body: 20_000_000, pictures: MAX_PICTURES, all: 160_000_000 } } else { Limits {} } }
 
 // Each connection also has bytes in the kernel, which count in a container's memory. Left alone they grow to some MB.
 // With half as much to send, a caller on the same machine waited 6 seconds for an answer of 20 MB instead of none.
@@ -70,10 +72,13 @@ fn unread(fd: i32) -> u64 needs { std.os.Libc } {
     std.os.SockValue.load_u32_le(left, 0).to_u64()
 }
 
+/// http would refuse a long body in its own words, so hagel does it: Logged by the length in the head, CountedNet by what has come.
 fn server_config(limits: Limits, addr: u32, port: u16) -> http.ServerConfig {
-    http.ServerConfig { addr, port, config: http.Config { max_body: limits.body, idle_ms: limits.call_ms, read_progress_ms: limits.stop_ms, write_ms: limits.answer_ns / 1_000_000 }, max_conns: limits.conns, drain_ms: 20_000, tick_ms: .Some(50) }
+    http.ServerConfig { addr, port, config: http.Config { max_body: std.u32.MAX.to_u64(), idle_ms: limits.call_ms, read_progress_ms: limits.stop_ms, write_ms: limits.answer_ns / 1_000_000 }, max_conns: limits.conns, drain_ms: 20_000, tick_ms: .Some(50) }
 }
 
+/// So much more than the largest body may have come on a connection before hagel says no: the head, and what the kernel had of a next call.
+const MARGIN: u64 = 524_288
 /// Up to so many bytes a connection counts as short.
 const SHORT: u64 = 65_536
 /// A buffer takes at least one page.
@@ -90,6 +95,8 @@ struct Held {
     last: i32 = -1
     /// Waiting for a worker, the oldest first.
     waiting: Vec<Waiting> = []
+    /// Calls that came when all places were taken. Their bodies are let go, and they get their answer on the next turn.
+    turned_away: Vec<http.ConnId> = []
     /// Long calls being worked on.
     long: u64 = 0
     /// Who is behind each call that waits or is worked on.
@@ -151,8 +158,8 @@ fn Held.queue(mut h: Held, move one: Waiting) {
 /// The next call to work on: long ones only while another worker is left for short ones.
 fn Held.next(mut h: Held, workers: u64) -> Option<Waiting> {
     let room = h.long == 0 || h.long + 1 < workers
-    let i = h.waiting.find_index({ w => room || !is_long(w.req) })?
-    if is_long(h.waiting[i].req) { h.long += 1 }
+    let i = h.waiting.find_index({ w => room || !is_long(h.limits, w.req.body_bytes()) })?
+    if is_long(h.limits, h.waiting[i].req.body_bytes()) { h.long += 1 }
     h.waiting.try_remove(i)
 }
 
@@ -164,11 +171,17 @@ fn Limits.too_long(l: Limits, waited_ns: u64, long: bool) -> bool { waited_ns > 
 
 /// A waiting call whose caller is gone, or that has waited too long.
 fn Held.give_up(mut h: Held, now: u64) -> Option<Waiting> {
-    let i = h.waiting.find_index({ w => h.is_gone(w.meta.conn_id) || h.limits.too_long(std.u64.saturating_sub(now, w.meta.start_ns), is_long(w.req)) })?
+    let i = h.waiting.find_index({ w => h.is_gone(w.meta.conn_id) || h.limits.too_long(std.u64.saturating_sub(now, w.meta.start_ns), is_long(h.limits, w.req.body_bytes())) })?
     h.waiting.try_remove(i)
 }
 
-fn is_long(req: http.Request) -> bool { req.body_bytes().len() > LONG_CALL }
+/// A picture lies in an object within the body's own, so a call with a second { may hold one.
+fn is_long(l: Limits, body: [u8]) -> bool {
+    if body.len() > LONG_CALL { return true }
+    let objects = 0u64
+    for c in body { if c == '{' { objects += 1 } }
+    l.pictures > 0 && objects > 1
+}
 
 fn Held.is_gone(h: Held, conn: http.ConnId) -> bool { h.callers.any({ c => c.conn == conn && c.gone }) }
 
@@ -310,14 +323,20 @@ layer CountedNet(held: std.sync.Mutex<Held>, meters: Meters): std.sys.Net needs 
         }
         let now = std.sys.Clock.now()
         held.with({ mut h => h.moved(raw, now) })
-        if held.with({ mut h => h.take(raw, into.len()) }) { return n }
+        let too_long = into.len() > held.with({ mut h => h.limits.body }) + MARGIN
+        if held.with({ mut h =>
+            if too_long { h.set(raw, 0) }
+            !too_long && h.take(raw, into.len())
+        }) { return n }
+        let status = if too_long { 413u16 } else { 503u16 }
         if held.with({ mut h => h.leave(raw, now + 3_000_000_000) }) {
-            std.sys.Net.send(fd, http.OVERLOADED_503_WIRE) ?? ()
+            let no = if too_long { too_large(held.with({ mut h => h.limits.body })) } else { overloaded() }
+            std.sys.Net.send(fd, std.bytes.of_str(on_the_wire(no))) ?? ()
             std.sys.Net.shutdown_write(fd) ?? ()
         }
         let path = if std.bytes.starts_with(into.view_of(), b"POST /v1/embeddings ") { "/v1/embeddings" } else { "other" }
-        meters.count(path, 503)
-        log_request(http.RequestMeta { start_ns: now }, if path == "other" { "" } else { "POST" }, path, 503, .None, 0)
+        meters.count(path, status)
+        log_request(http.RequestMeta { start_ns: now }, if path == "other" { "" } else { "POST" }, path, status, .None, 0)
         fail std.sys.IoError { kind: .BrokenPipe, path: "" }
     }
 
@@ -386,9 +405,16 @@ layer SeenOut(held: std.sync.Mutex<Held>): http.Ticker needs { std.sys.Net, std.
 layer Queue(held: std.sync.Mutex<Held>, workers: u64): http.WorkerLane needs { http.WorkerLane, std.sys.Clock, std.os.Libc } {
     fn try_submit(reactor_id: u64, conn: http.ConnId, meta: http.RequestMeta, move req: http.Request, move body: http.CompletedBody) -> Result<(), (http.Overloaded, http.Request)> {
         let working = http.WorkerLane.in_flight()
-        let long = is_long(req)
+        let long = held.with({ mut h => is_long(h.limits, req.body_bytes()) })
         ask_kernel(held, std.sys.Clock.now())
-        if held.with({ mut h => h.is_full(working, long) }) { return .Err((http.Overloaded { in_flight: working, max_in_flight: working, retry_after_secs: .Some(1) }, move req)) }
+        if held.with({ mut h => h.is_full(working, long) }) {
+            // Said here, http would answer in its own words.
+            held.with({ mut h =>
+                h.set(h.last, 0)
+                h.turned_away.push(conn)
+            })
+            return .Ok(())
+        }
         let from_now = meta
         // The wait begins when the whole call has come.
         from_now.start_ns = std.sys.Clock.now()
@@ -411,8 +437,11 @@ layer Queue(held: std.sync.Mutex<Held>, workers: u64): http.WorkerLane needs { h
                 h.done(conn, bytes)
                 gone
             })
-            let refusal = http.Overloaded { in_flight: 0, max_in_flight: 0, retry_after_secs: .Some(1) }.to_response()
-            out.push(http.OffloadResult { conn, value: if gone { http.Outcome.Abort } else { http.Outcome.Reply(refusal) } })
+            out.push(http.OffloadResult { conn, value: if gone { http.Outcome.Abort } else { http.Outcome.Reply(overloaded()) } })
+            n += 1
+        }
+        for conn in held.with({ mut h => std.mem.replace(mut h.turned_away, []) }) {
+            out.push(http.OffloadResult { conn, value: http.Outcome.Reply(overloaded()) })
             n += 1
         }
         start_waiting(held, workers, reactor_id)

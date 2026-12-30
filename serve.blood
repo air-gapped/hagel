@@ -13,6 +13,7 @@ const MAX_CALL_TOKENS: u64 = 300_000
 const MAX_BYTES: u64 = 131_072
 const MEDIA_FILE: str = "ggml-org/embeddinggemma-2-GGUF/mmproj-embeddinggemma-2-Q8_0.gguf"
 const MEDIA_SHA256: str = "0531309472a6bc6f4b146c3736eee7795ec9db1903c25490d3c937490cef6dd8"
+const MAX_PICTURES: u64 = 8
 const HUNG_UP: str = "the caller hung up"
 const ONLY_TEXT: str = "input must be text or token numbers; this server does not take images, audio, video or PDF"
 const TEXT_AND_PICTURES: str = "input must be text, token numbers, or a list of one message: {\"role\":\"user\",\"content\":[parts]}, each part {\"type\":\"text\",\"text\":…} or {\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,…\"}}; this server does not take audio, video or PDF"
@@ -32,7 +33,18 @@ struct Problem { message: str, type: str, param: str, code: Option<str> }
 struct Problems { error: Problem }
 
 fn refuse(status: u16, w: Wrong) -> http.Response {
-    http.Response.json(status, Problems { error: Problem { message: w.say.clone(), type: "invalid_request_error", param: w.param.clone(), code: .None } })
+    http.Response.json(status, Problems { error: Problem { message: w.say.clone(), type: if status < 500 { "invalid_request_error" } else { "server_error" }, param: w.param.clone(), code: .None } })
+}
+
+fn overloaded() -> http.Response { refuse(503, wrong("hagel has as much to do as it can hold: try again in a second", "input")).with_header("Retry-After", "1") }
+
+fn too_large(most: u64) -> http.Response { refuse(413, wrong("a call may hold $most bytes: send less in one call", "input")) }
+
+/// The same answer, for a caller http has not heard to the end.
+fn on_the_wire(r: http.Response) -> str {
+    let text = if r.body is .Text(text) { text.clone() } else { "" }
+    let again = if r.status == 503 { "Retry-After: 1\r\n" } else { "" }
+    "${http.status_line(r.status)}Content-Type: application/json\r\nContent-Length: ${text.len()}\r\nConnection: close\r\n$again\r\n$text"
 }
 
 /// Pictures belong to the first input, which is then the only one.
@@ -66,7 +78,11 @@ fn read_order(b: [u8], m: Model, t: Tokens, body: [u8], gone: || -> bool) -> Ord
     if !(size == 768 || size == 512 || size == 256 || size == 128) { fail wrong("dimensions must be 768, 512, 256 or 128", "dimensions") }
     let format = c.str_or("encoding_format", "float")?
     if format != "float" && format != "base64" { fail wrong("encoding_format must be float or base64", "encoding_format") }
-    let .Some(input) = c.opt_field("input")? else { fail wrong("input is missing", "input") }
+    let .Some(input) = c.opt_field("input")? else {
+        // As vLLM takes them.
+        if c.opt_field("messages")? is .Some(_) { fail wrong("this server does not read messages: put the message in input", "messages") }
+        fail wrong("input is missing", "input")
+    }
     let o = Order { ids: Vec.new(), pictures: Vec.new(), size, base64: format == "base64" }
     let message = false
     match input.kind()? {
@@ -134,11 +150,11 @@ fn read_message(b: [u8], m: Model, t: Tokens, c: std.json.Cursor, mut pictures: 
         } else if kind == "image_url" {
             let .Some(link) = part.opt_field("image_url")? else { fail wrong(TEXT_AND_PICTURES, "input") }
             if !(link.kind()? is .Object) { fail wrong(TEXT_AND_PICTURES, "input") }
+            if pictures.len() == MAX_PICTURES { fail wrong("a call may hold at most $MAX_PICTURES pictures: send the others in calls of their own", "input") }
             // Words that touch are read as one text, as Google's code does; a picture parts them.
             add_text(b, t, m, std.bytes.of_str(words), mut ids)
             words = ""
             let picture = read_picture(link.str_or("url", "")?, ids.len() + 1)?
-            if ids.len() + picture.tokens + 3 > MAX_TOKENS { fail wrong("an input is longer than $MAX_TOKENS tokens", "input") }
             ids.push(PICTURE_START)
             for _ in 0..picture.tokens { ids.push(PICTURE_TOKEN) }
             ids.push(PICTURE_END)
@@ -198,14 +214,14 @@ fn answer(b: [u8], m: Model, t: Tokens, body: [u8], mut facts: Facts, room: |u64
         if list.len() > facts.longest { facts.longest = list.len() }
     }
     let bytes = answer_size(order.ids.len(), order.size, order.base64)
-    if !room(bytes) { return http.Overloaded { in_flight: 0, max_in_flight: 0, retry_after_secs: .Some(1) }.to_response() }
+    if !room(bytes) { return overloaded() }
     // The right size from the start: a text that grows by doubling would take more than was set aside.
     let out = std.text.Builder.with_capacity(bytes)
     out.push_str("{\"object\":\"list\",\"data\":[")
     let used = 0u64
     for i in 0..order.ids.len() {
         let made = if order.pictures.len() == 0 { embed_for(b, m, order.ids[i], gone) } else {
-            embed_mixed(b, m, order.ids[i], order.pictures, gone) catch {
+            embed_mixed(b, m, order.ids[i], std.mem.replace(mut order.pictures, []), gone) catch {
                 Wrong { say, param } => {
                     facts = Facts { wrong: say.clone() }
                     return refuse(400, wrong(say, param))
@@ -256,14 +272,14 @@ layer OnWorker(free: std.sync.Mutex<Vec<std.ReadMap>>, m: Model, t: Tokens, mete
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         let start = std.sys.Clock.now()
         let bytes = req.rx.len()
-        let long = is_long(req)
+        let long = held.with({ mut h => is_long(h.limits, req.body_bytes()) })
         defer held.with({ mut h =>
             if long { h.long -= 1 }
             h.done(meta.conn_id, bytes)
         })
         meters.working.inc()
         let facts = Facts {}
-        let reply = lend(free, { map => answer(model_bytes(map), m, t, req.body_bytes(), mut facts, { bytes => held.with({ mut h => h.reserve(meta.conn_id, bytes) }) }, { => held.with({ mut h => h.is_gone(meta.conn_id) }) }) }) ?? refuse(503, wrong("no worker is free", "input"))
+        let reply = lend(free, { map => answer(model_bytes(map), m, t, req.body_bytes(), mut facts, { bytes => held.with({ mut h => h.reserve(meta.conn_id, bytes) }) }, { => held.with({ mut h => h.is_gone(meta.conn_id) }) }) }) ?? overloaded()
         meters.working.dec()
         let end = std.sys.Clock.now()
         held.with({ mut h => h.made(meta.conn_id, answer_length(reply), end) })
@@ -277,13 +293,18 @@ layer OnWorker(free: std.sync.Mutex<Vec<std.ReadMap>>, m: Model, t: Tokens, mete
 }
 
 /// Logs what the worker never saw: other calls, wrong paths, and requests turned away because the queue is full. /health and /metrics are left out.
-layer Logged(meters: Meters): http.Exchange needs { http.App, http.WorkerLane, std.sys.Clock, std.sys.Stdio } {
+layer Logged(meters: Meters, most: u64): http.Exchange needs { http.App, http.WorkerLane, std.sys.Clock, std.sys.Stdio } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { http.App.routes(mut b)? }
 
+    /// Before the body comes. http would say no in its own words.
+    fn check_head(_meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
+        if req.head.content_length > most { .Reply(too_large(most)) } else { .Proceed }
+    }
+
     fn on_send(meta: http.RequestMeta, mut head: http.ResponseHead) {
-        if meta.route_id == EMBEDDINGS && head.status == 503 {
-            meters.count("/v1/embeddings", 503)
-            log_request(meta, "POST", "/v1/embeddings", 503, .None, 0)
+        if meta.route_id == EMBEDDINGS && (head.status == 503 || head.status == 413) {
+            meters.count("/v1/embeddings", head.status)
+            log_request(meta, "POST", "/v1/embeddings", head.status, .None, 0)
         }
     }
 
@@ -309,7 +330,7 @@ fn answer_calls(move server: http.BoundServer, signals: std.sys.SignalWatcher, p
         defer std.tasks.Task.join_ok<()>(move running)
         defer pool.close()
         provide { Doors, http.WorkerLane.FromPool(pool), SeenOut(held) } {
-            provide { CountedNet(held, meters), Queue(held, workers) } { provide { Logged(meters) } { server.run_on_signals(signals)? } }
+            provide { CountedNet(held, meters), Queue(held, workers) } { provide { Logged(meters, held.with({ mut h => h.limits.body })) } { server.run_on_signals(signals)? } }
         }
     }
 }

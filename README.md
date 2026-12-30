@@ -28,8 +28,8 @@ hagel would rather refuse than run out of memory:
 
 | Limit | The caller gets |
 |---|---|
-| 8 MB in one call | 413, before the body is sent |
-| 80 MB in all calls coming in, waiting and being worked on, and 16 MB more for calls under 64 KB | 503 with `Retry-After` |
+| 8 MB in one call, or 20 MB when built for pictures | 413, before the body is sent |
+| 80 MB (160 MB when built for pictures) in all calls coming in, waiting and being worked on, and 16 MB more for calls under 64 KB | 503 with `Retry-After` |
 | 84 MB in all answers, from before the work begins until the last byte is read, and 16 MB more for answers under 64 KB | 503 with `Retry-After`, before any work |
 | 64 calls waiting, being worked on or not read yet, 16 of them only for calls of at most 1 KB | 503 with `Retry-After` |
 | 30 seconds in the queue, and 120 for a call of more than 1 KB | 503 with `Retry-After` |
@@ -39,7 +39,7 @@ hagel would rather refuse than run out of memory:
 | 128 connections, twice what the 64 calls need | the connection without a call that has been still the longest is closed |
 
 Calls with more than 1 KB in the body leave one worker free, so that short ones need not wait for them. With one CPU there is only one worker, and this cannot help.
-When the caller hangs up, or only closes its sending side, hagel stops within the text, before the next layer of the model.
+When the caller hangs up, or only closes its sending side, hagel stops within the text or the picture, before the next layer of the model.
 `/health` and `/metrics` are never refused for memory.
 Behind a proxy that keeps connections open: hagel holds at most 128, with 64 calls at a time. It closes an idle one after 30 seconds, or sooner when places run out, but never one with a call or an answer to read. Let the proxy close its own idle ones before that, and try again on a closed one.
 
@@ -54,8 +54,10 @@ With `dist/hagel-media`, a picture, or words and pictures in any order, give one
     END
 
 - PNG, JPEG, WebP or GIF (its first picture), in the call itself: hagel fetches nothing from the web. A picture is turned upright by its EXIF mark.
-- One such message a call, and no other input beside it.
-- A call may hold 20,000,000 bytes, and a picture 25,000,000 pixels with no side over 65,535. A picture costs up to 282 of the 8,192 tokens; `usage` counts them.
+- One such message a call, with at most 8 pictures, and no other input beside it.
+- A picture may hold 25,000,000 pixels, or 12,500,000 with 16 bits a colour, and no side over 65,535. It costs up to 282 of the 8,192 tokens; `usage` counts them.
+- Large or small, a picture takes about 6 seconds with four CPUs of an Intel Core Ultra 9 285H, and longer beside other calls. It needs up to 200 MB while it is worked on, and its call.
+- A call with a picture always counts as a long one, however small.
 - hagel adds no task words.
 
 | Setting | Default |

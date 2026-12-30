@@ -76,7 +76,16 @@ fn is_fine(answer: str) -> bool { answer.starts_with("HTTP/1.1 200 ") }
 
 fn refused(times: u64) -> str { "hagel_requests_total{path=\"/v1/embeddings\",status=\"503\"} $times\n" }
 
-fn is_full(answer: str) -> bool { answer.starts_with("HTTP/1.1 503 ") && answer.contains("\r\nRetry-After: 1\r\n") }
+/// A refusal in OpenAI's form.
+fn is_json(answer: str, kind: str) -> bool {
+    let at = answer.find("\r\n\r\n") ?? 0
+    let .Some(said) = (try std.json.decode<Problems>(answer[at + 4..])).ok() else { return false }
+    answer.contains("\r\nContent-Type: application/json\r\n") && said.error.type == kind && said.error.message.len() > 0
+}
+
+fn is_full(answer: str) -> bool { answer.starts_with("HTTP/1.1 503 ") && answer.contains("\r\nRetry-After: 1\r\n") && is_json(answer, "server_error") }
+
+fn is_too_long(answer: str) -> bool { answer.starts_with("HTTP/1.1 413 ") && is_json(answer, "invalid_request_error") }
 
 fn fill_up(port: u16) -> str needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
     let body = long_body(700_000)
@@ -159,7 +168,10 @@ test "many small beginnings count too, and /health is never refused for memory" 
 }
 
 fn send_badly(port: u16) -> str needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
-    if !ask(port, head_of(8_000_001))?.starts_with("HTTP/1.1 413 ") { return "a body too long was not refused at its head" }
+    if !is_too_long(ask(port, head_of(8_000_001))?) { return "a body too long was not refused at its head" }
+    // 9,000,000 bytes in one chunk, of which the head says nothing.
+    if !is_too_long(ask(port, "POST /v1/embeddings HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n895440\r\n${long_body(9_000_000)}")?) { return "a body too long in chunks was not refused" }
+    if !ask(port, get("/metrics"))?.contains("hagel_requests_total{path=\"/v1/embeddings\",status=\"413\"} 2\n") { return "the metrics do not show the two" }
     let start = std.sys.Clock.now()
     if !ask(port, "${head_of(1000)}{")?.starts_with("HTTP/1.1 408 ") { return "a body that stopped was not given up" }
     if std.sys.Clock.now() - start > 1_500_000_000 { return "a body that stopped was given up too late" }
@@ -633,6 +645,27 @@ test "by default 80 MB of bodies fit, and 16 MB more for short calls" {
     assert !h.take(2000, 4097)
 }
 
+test "with pictures eight bodies of 20 MB fit, and nothing else is different" {
+    let l = limits_for(true)
+    assert l.body == 20_000_000 && l.pictures == 8
+    let h = Held { limits: l.clone() }
+    for fd in 0..8i32 { assert h.take(fd, 20_000_000) }
+    assert !h.take(8, 65_537)
+    let text = Limits {}
+    assert text.pictures == 0
+    assert std.json.encode(Limits { body: text.body, all: text.all, pictures: 0, ..l }) == std.json.encode(text)
+}
+
+test "a call that may hold a picture is a long one, however small" {
+    let (text, media) = (Limits {}, limits_for(true))
+    let small = std.bytes.of_str("{\"input\":[{\"content\":[]}]}")
+    assert is_long(media, small) && !is_long(text, small)
+    for l in [text, media] {
+        assert !is_long(l, std.bytes.of_str("{\"input\":\"a\"}")) && !is_long(l, []) && !is_long(l, std.bytes.of_str("7"))
+        assert !is_long(l, std.bytes.of_str(long_body(1024))) && is_long(l, std.bytes.of_str(long_body(1025)))
+    }
+}
+
 test "by default four of the longest answers fit, each until its last byte is read" {
     let h = Held { limits: Limits {} }
     let most = answer_size(MAX_TEXTS, 768, false)
@@ -735,7 +768,7 @@ test "the room of an answer is given back when its caller hangs up during the wo
 }
 
 /// The first line hagel logs when it is started as main starts it, with nothing in the environment but a port.
-fn started_line() -> str needs { std.sys.Host, std.os.Libc, Sockets, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed } {
+fn started_line(media: bool) -> str needs { std.sys.Host, std.os.Libc, Sockets, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed } {
     let probe = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
     let port = std.sys.Net.local_port(probe) ?? 0
     std.sys.Net.close(move probe)?
@@ -743,6 +776,7 @@ fn started_line() -> str needs { std.sys.Host, std.os.Libc, Sockets, std.tasks.T
     defer std.sys.close_quiet(move fd)
     let maps = open_maps(fd, 1)?
     let m = open_model(model_bytes(maps[0]))
+    m.media = media
     let t = open_tokens(model_bytes(maps[0]), m)
     let free = std.sync.Mutex.new(move maps)
     defer close_maps(std.sync.Mutex.into_inner(move free))
@@ -762,13 +796,14 @@ fn started_line() -> str needs { std.sys.Host, std.os.Libc, Sockets, std.tasks.T
 
 test "main starts the server with these limits" {
     provide { std.sys.Host, std.os.Libc, Sockets, std.tasks.PoolTasks } {
-        assert started_line()?.contains("\"limits\":${std.json.encode(Limits {})},")
+        assert started_line(false)?.contains("\"limits\":${std.json.encode(Limits {})},")
+        assert started_line(true)?.contains("\"limits\":${std.json.encode(limits_for(true))},")
     }
 }
 
 test "the server gets these limits" {
     let c = server_config(Limits {}, http.LOOPBACK, 0)
-    assert c.max_conns == 128 && c.config.max_body == 8_000_000
+    assert c.max_conns == 128
     assert c.config.idle_ms == 30_000 && c.config.read_progress_ms == 5_000 && c.config.write_ms == 60_000
 }
 
@@ -788,11 +823,12 @@ test "a connection's bytes in the kernel are few" {
     }
 }
 
-test "all ceilings together, each in full, leave 100 MB of what a container gets" {
-    let l = Limits {}
+/// The most memory that can be needed when each ceiling is reached at once.
+fn all_full(l: Limits) -> u64 {
     // Measured: hagel at rest, and its work on one text of so many tokens, which grows with them.
     let rest = 20_000_000u64
-    let longest = 267_000_000u64
+    let longest = 269_000_000u64
+    // The largest picture takes less, 223 MB: 25 million pixels of a progressive JPEG in a file of 15 MB, beside the numbers of 8,192 tokens.
     // On 4 CPUs three long calls work, and one short one of 1 KB with a token for each byte.
     let work = 3 * longest + longest * LONG_CALL / MAX_TOKENS
     // Four bytes each, twice that while the list grows, and the last text can be all bytes.
@@ -800,14 +836,20 @@ test "all ceilings together, each in full, leave 100 MB of what a container gets
     let bodies = l.all + l.short + l.conns * PAGE
     let answers = l.answers + l.short
     // http copies an answer twice when it takes it over, and a body once when its room grows.
-    let copies = 2 * answer_size(MAX_TEXTS, 768, false) + l.body
+    let copies = 2 * answer_size(MAX_TEXTS, 768, false) + l.body + MARGIN
     // The kernel doubles what it is asked for, and goes over by up to a packet of 64 KB.
     let sockets = (l.conns + l.leaving) * (2 * (SEND_BUFFER + READ_BUFFER).to_u64() + 65_536)
     // http keeps so much of small answers nobody reads, one answer more, and a block of 16 KB that came in.
     let unread = l.conns * (http.PIPE_CAP + 2 * 16_384)
     // Connections the kernel has taken and hagel not yet.
     let door = 128u64 * 131_072
-    let all = rest + work + numbers + bodies + answers + copies + sockets + unread + door
+    rest + work + numbers + bodies + answers + copies + sockets + unread + door
+}
+
+test "all ceilings together, each in full, leave 100 MB of what a container gets" {
     provide { std.sys.Host } { assert std.sys.Fs.read_text("deploy/1-hagel.yaml")?.contains("memory: 1500Mi }") }
-    assert (all <= 1_400_000_000, all) == (true, all)
+    for media in [false, true] {
+        let all = all_full(limits_for(media))
+        assert (all <= 1_400_000_000, all) == (true, all)
+    }
 }

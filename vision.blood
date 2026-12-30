@@ -66,8 +66,8 @@ fn upright(move picture: image.Image, way: u64) -> Vec<u8> {
     plain
 }
 
-/// The tokens of a picture, 512 numbers each.
-fn look_at(b: [u8], m: Model, move picture: image.Image, way: u64) -> Vec<f32> needs { std.tasks.Tasks } {
+/// The tokens of a picture, 512 numbers each. Asks gone before each layer.
+fn look_at(b: [u8], m: Model, move picture: image.Image, way: u64, gone: || -> bool) -> Option<Vec<f32>> needs { std.tasks.Tasks } {
     let (w, h) = if way >= 5 { (picture.h.to_u64(), picture.w.to_u64()) } else { (picture.w.to_u64(), picture.h.to_u64()) }
     let (across, down) = fit(w, h)
     let (nx, ny) = (across * 3, down * 3)
@@ -97,6 +97,7 @@ fn look_at(b: [u8], m: Model, move picture: image.Image, way: u64) -> Vec<f32> n
     let gate: Vec<f32> = Vec.filled(n * 3072, 0.0f32)
     let place = angles(if nx > ny { nx } else { ny }, 32, 100.0)
     for l in 0..BLOCKS {
+        if gone() { return .None }
         copy(mut part, x)
         norm(mut part, SIDE, m.block_numbers(b, l, "ln1"))
         times(b, m.block(l, "attn_q"), part, n, mut room, mut q)
@@ -130,7 +131,7 @@ fn look_at(b: [u8], m: Model, move picture: image.Image, way: u64) -> Vec<f32> n
     norm(mut few, SIDE, [])
     let out: Vec<f32> = Vec.filled(count * 512, 0.0f32)
     times(b, m.tensors[m.find("mm.input_projection.weight")], few, count, mut room, mut out)
-    out
+    .Some(out)
 }
 
 /// The first half of each head turns by the place across, the other half by the place down.

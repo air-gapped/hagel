@@ -2,7 +2,8 @@ namespace hagel
 
 // A picture in a request: what is let in, how large it is and which way up. All read before memory is taken for its pixels.
 
-/// Lets in a phone's photo of 24 million pixels. Opening one takes about as much memory as the longest text does.
+/// Lets in a phone's photo of 24 million pixels. Working on one takes less memory than the longest text does.
+/// Only half as many when each colour has 16 bits: the image package holds those twice.
 const MAX_PIXELS: u64 = 25_000_000
 /// JPEG allows no longer side either. Without it, a picture one pixel wide would need gigabytes while it is resized.
 const MAX_SIDE: u32 = 65_535
@@ -36,6 +37,8 @@ fn read_picture(url: [u8], at: u64) -> Picture fails { Wrong } {
         _ => fail wrong(NO_PICTURE, "input")
     }
     if head.w > MAX_SIDE || head.h > MAX_SIDE { fail wrong("a picture has a side longer than $MAX_SIDE pixels: make it smaller first", "input") }
+    // Where a PNG says how many bits a colour has.
+    if file[0] == 0x89u8 && number(file, 24, 1, true) == 16 && head.w.to_u64() * head.h.to_u64() > MAX_PIXELS / 2 { fail wrong("a picture has more than ${MAX_PIXELS / 2} pixels of 16 bits a colour: make it smaller, or save it with 8 bits", "input") }
     let way = way_up(file)
     Picture { tokens: tokens_of(head.w, head.h, way), file: move file, at, way }
 }
@@ -46,13 +49,16 @@ fn tokens_of(w: u32, h: u32, way: u64) -> u64 {
 }
 
 /// The embedding of words and pictures in the order they came: each picture's numbers take the place of its tokens.
-fn embed_mixed(b: [u8], m: Model, ids: [u32], pictures: [Picture], gone: || -> bool) -> Option<Vec<f32>> needs { std.tasks.Tasks } fails { Wrong } {
+/// Each file is let go when it has been looked at.
+fn embed_mixed(b: [u8], m: Model, ids: [u32], move pictures: Vec<Picture>, gone: || -> bool) -> Option<Vec<f32>> needs { std.tasks.Tasks } fails { Wrong } {
     let x: Vec<f32> = Vec.with_capacity(ids.len() * 512)
     look_up(b, m, ids, mut x)
-    for p in pictures {
+    for p in move pictures {
+        if gone() { return .None }
         let picture = image.decode(p.file, picture_caps()) catch { _ => fail wrong(NO_PICTURE, "input") }
         if tokens_of(picture.w, picture.h, p.way) != p.tokens { fail wrong(NO_PICTURE, "input") }
-        copy(mut x[p.at * 512..(p.at + p.tokens) * 512], look_at(b, m, move picture, p.way))
+        let .Some(seen) = look_at(b, m, move picture, p.way, gone) else { return .None }
+        copy(mut x[p.at * 512..(p.at + p.tokens) * 512], seen)
     }
     embed_rows(b, m, move x, gone)
 }
