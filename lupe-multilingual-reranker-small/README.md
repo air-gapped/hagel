@@ -1,6 +1,6 @@
 # Lupe Multilingual Reranker Small
 
-Give Lupe a question and the passages a search found. It scores each passage against the question and returns the best ones first. A good starting point is the ten passages returned by [EmbeddingGemma 2](../embeddinggemma-2/README.md).
+Use your search engine to find ten passages with [EmbeddingGemma 2](../embeddinggemma-2/README.md) vectors. Give Lupe the question and the passages. It scores each passage against the question and returns the best ones first.
 
 ## Build and run
 
@@ -13,7 +13,13 @@ curl http://127.0.0.1:8080/v1/rerank -H 'Content-Type: application/json' \
   -d '{"query":"What is the capital of Sweden?","documents":["Oslo is the capital of Norway.","Stockholm is the capital of Sweden."],"top_n":1,"return_documents":true}'
 ```
 
-The same POST works at `/rerank` and `/v2/rerank`. Use the local server as the client's base address and `lupe-multilingual-reranker-small` as the model. The JSON accepts `model` (optional), `query`, `documents` (strings or objects with a `text` field), `top_n`, `return_documents`, and `max_tokens_per_doc`. Omit `top_n` or send zero for all results. Document echoes are off by default. When requested they contain the original text. The scores are sigmoid values from 0 to 1, equal scores keep the caller's order, and each result carries its original zero-based index. `usage` counts all scored pairs, even when only some results are returned.
+The same POST works at `/rerank` and `/v2/rerank`. Use the local server as the client's base address. The optional `model` is `lupe-multilingual-reranker-small`.
+
+Send a nonempty string as `query` and a nonempty list as `documents`. Each document is a string or an object with a `text` string. Lupe refuses the call if any text begins with `data:image/` (in any case) or a document has a non-null `image`, `image_url` or `images` field.
+
+Set `top_n` to the number of results you want. Omit it or send zero for all. Set `return_documents` to `true` to get the original texts back (default `false`). To cap each passage, set `max_tokens_per_doc` to a positive integer.
+
+Scores are sigmoid values from 0 to 1. Ties keep the caller's order. Each result carries its original zero-based index. `usage` counts all scored pairs, even when only some results are returned.
 
 ## Limits
 
@@ -29,10 +35,21 @@ Shorten a query over 256 tokens. Split a call that exceeds the document or total
 
 A call is short if its body is at most 4,096 bytes, it has at most eight documents, and their estimated total paired work is at most 512. The estimate uses JSON string bytes, caps each passage at the requested limit or 512, and adds the query bytes and three special tokens to each pair. With two or more workers, long calls leave a worker free for short ones. `/health` and `/metrics` answer while the model works. Metrics include total documents and tokens scored.
 
+## How many passages and how long?
+
+Ten is a good start. We tried 10, 20 and 30 passages.
+In the Swedish FAQ (513 questions), the right passage came first 63.7, 64.3 and 65.1 times per 100.
+For Swedish passages (150 questions), the rates were 94.7, 95.3 and 94.7 per 100.
+On a small wiki with long pages, 20 put the right page in the top five for 44 of 64 questions, up from 39 with ten and 36 without Lupe.
+
+We timed loopback HTTP on four performance cores of an Intel Core Ultra 9 285H. Time tracks the token count.
+For 56 real lists of ten search hits, the median was 0.5 s, nine in ten took under 0.8 s and the slowest took 1.2 s.
+Twenty passages cut to 128 tokens each took 1.0 s, or 0.55 s at 64. A full-size call of 128,000 tokens took 51 s.
+
 ## Where it helps
 
 The largest gains are on short passages and questions and answers. On Wikipedia search they are small.
-We took the first ten passages EmbeddingGemma 2 found and let the eight-bit model put them in order. The table says for how many questions of 100 the right passage came first.
+We used EmbeddingGemma 2 vectors to search and let the eight-bit model put the first ten hits in order. The table says for how many questions of 100 the right passage came first.
 
 | Questions | Asked | Before | With Lupe |
 |---|---:|---:|---:|
@@ -49,4 +66,4 @@ We took the first ten passages EmbeddingGemma 2 found and let the eight-bit mode
 | Hindi Wikipedia | 100 | 56 | 57 |
 | Chinese Wikipedia | 100 | 60 | 62 |
 
-Differences of two or three can be chance. Lupe can only reorder the passages it receives. Retrieval recall and the location of relevant text within each passage still matter.
+Differences of two or three can be chance. Lupe can only reorder the passages it receives. It matters whether the search found the right passage and where the answer lies in it.

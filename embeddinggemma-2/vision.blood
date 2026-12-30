@@ -100,7 +100,7 @@ fn look_at(b: [u8], m: hagel.Model, move picture: image.Image, way: u64, gone: |
     let v: Vec<f32> = Vec.filled(n * SIDE, 0.0f32)
     let wide: Vec<f32> = Vec.filled(n * 3072, 0.0f32)
     let gate: Vec<f32> = Vec.filled(n * 3072, 0.0f32)
-    let place = angles(if nx > ny { nx } else { ny }, 32, 100.0)
+    let place = hagel.angles(if nx > ny { nx } else { ny }, 32, 100.0)
     for l in 0..BLOCKS {
         if gone() { return .None }
         hagel.copy(mut part, x)
@@ -113,7 +113,7 @@ fn look_at(b: [u8], m: hagel.Model, move picture: image.Image, way: u64, gone: |
         hagel.norm(mut v, 64, [])
         turn_both(mut q, place, nx)
         turn_both(mut k, place, nx)
-        attend(q, k, v, n, 12, 12, 64, n, mut part)
+        hagel.attend(q, k, v, n, 12, 12, 64, n, mut part)
         hagel.times(b, block(m, l, "attn_out"), part, n, mut room, mut q)
         hagel.norm(mut q, SIDE, block_numbers(m, b, l, "attn_post_norm"))
         hagel.add(mut x, q)
@@ -144,7 +144,7 @@ fn turn_both(mut x: [f32], angles: [f32], nx: u64) {
     for g in 0..x.len() / 32 {
         let t = g / 24
         let at = if g % 2 == 0 { t % nx } else { t / nx }
-        turn_one(mut x[g * 32..g * 32 + 32], angles[at * 32..at * 32 + 32])
+        hagel.turn_one(mut x[g * 32..g * 32 + 32], angles[at * 32..at * 32 + 32])
     }
 }
 

@@ -1,6 +1,6 @@
 namespace lupe
 
-pub struct Tokens { words: Vec<u32>, pairs: Vec<u32>, bytes: Vec<u32>, added: Vec<Added> }
+pub struct Tokens { words: Vec<u32>, pairs: Vec<u32>, bytes: Vec<u32>, added: Vec<Added>, longest: u64 }
 
 struct Added { id: u32 = hagel.FREE, next: [u16; 256] = [0u16; 256] }
 
@@ -12,7 +12,9 @@ pub fn open_tokens(b: [u8], m: hagel.Model) -> Tokens {
     }
     for id in 255968..256000u64 { add_word(mut added, hagel.piece(b, m.pieces[id]), id.to_u32()) }
     let (words, pairs, bytes) = hagel.open_bpe(b, m)
-    Tokens { words, pairs, bytes, added }
+    let longest = 0u64
+    for at in m.pieces { longest = std.num.max(longest, hagel.piece(b, at).len()) }
+    Tokens { words, pairs, bytes, added, longest }
 }
 
 fn add_word(mut added: Vec<Added>, key: [u8], id: u32) {
@@ -39,31 +41,30 @@ fn added_word(added: [Added], raw: [u8]) -> (u32, u64) {
     (id, n)
 }
 
-fn add_text(b: [u8], t: Tokens, m: hagel.Model, raw: [u8], mut out: Vec<u32>) {
-    if raw.len() == 0 { return }
-    let text = hagel.space_marks(raw, true)
-    let start = 0u64
-    for i in 1..text.len() {
-        if i + 3 <= text.len() && hagel.is_space(text, i) {
-            hagel.join_word(b, m, t.words, t.pairs, t.bytes, text[start..i], mut out)
-            start = i
-        }
-    }
-    if start < text.len() { hagel.join_word(b, m, t.words, t.pairs, t.bytes, text[start..], mut out) }
-}
-
-pub fn numbers(b: [u8], t: Tokens, m: hagel.Model, text: [u8]) -> Vec<u32> {
+/// A word starts at a space or a literal space mark. Added words take precedence on the raw bytes.
+/// Keep one extra token to tell an exact fit from a cut, and a further piece for merges at the edge.
+pub fn numbers(b: [u8], t: Tokens, m: hagel.Model, text: [u8], limit: u64 = MAX_PAIR) -> Vec<u32> {
     let out: Vec<u32> = Vec.new()
-    let (start, i) = (0u64, 0u64)
-    while i < text.len() {
-        let (id, n) = added_word(t.added, text[i..])
-        if n == 0 { i += 1; continue }
-        add_text(b, t, m, text[start..i], mut out)
-        out.push(id)
-        i += n
+    let start = 0u64
+    while start < text.len() && out.len() <= limit {
+        let (id, n) = added_word(t.added, text[start..])
+        if n > 0 {
+            out.push(id)
+            start += n
+            continue
+        }
+        let end = std.num.min(text.len(), start + (limit - out.len() + 2) * t.longest)
+        // Do not split a UTF-8 character at the byte bound.
+        while end < text.len() && text[end] & 0xc0 == 0x80 { end -= 1 }
+        let i = start + 1
+        while i < end {
+            if text[i] == 32 || (i + 3 <= text.len() && hagel.is_space(text, i)) || added_word(t.added, text[i..]).1 > 0 { break }
+            i += 1
+        }
+        let word = hagel.space_marks(text[start..i], true)
+        hagel.join_word(b, m, t.words, t.pairs, t.bytes, word, mut out, limit + 1)
         start = i
     }
-    add_text(b, t, m, text[start..], mut out)
     out
 }
 
@@ -111,4 +112,20 @@ test "lupe splits on space marks and finds ordinary added words before normaliza
 test "lupe pairs keep the question and trim the end of the passage" {
     assert pair([9u32, 10], [11u32, 12], 6) == [2u32, 9, 10, 1, 11, 1]
     assert pair([], [], 3) == [2u32, 1, 1]
+}
+
+test "lupe stops one token past the limit without changing the prefix" {
+    provide { std.sys.Host } {
+        let b = std.sys.Fs.read("models/lupe-multilingual-reranker-small-Q8_0.gguf")?
+        let m = hagel.open_model(b)?
+        let t = open_tokens(b, m)
+        for word in ["a", "abCdef", "🧊", "中文", " z", "<unused7>", " 雪▁a\n"] {
+            let text = word.repeat(60_000 / word.len())
+            let raw = std.bytes.of_str(text)
+            let all = numbers(b, t, m, raw, raw.len())
+            for limit in [1u64, 256, 512] {
+                assert numbers(b, t, m, raw, limit) == all[..limit + 1]
+            }
+        }
+    }
 }

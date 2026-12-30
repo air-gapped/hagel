@@ -44,7 +44,7 @@ pub fn rank(b: [u8], pairs: [u32], m: Model, x: [u8], y: [u8]) -> u32 {
 
 /// Joins the pair with the lowest rank, the leftmost first, until none is left. The queue holds every pair's rank and
 /// place. When a pair changes, what the queue said about it no longer matches its part and is passed over.
-pub fn join_word(b: [u8], m: Model, words: [u32], pairs: [u32], bytes: [u32], text: [u8], mut out: Vec<u32>) {
+pub fn join_word(b: [u8], m: Model, words: [u32], pairs: [u32], bytes: [u32], text: [u8], mut out: Vec<u32>, most: u64 = std.u64.MAX) {
     let parts: Vec<Part> = Vec.new()
     let i = 0u64
     while i < text.len() {
@@ -69,10 +69,12 @@ pub fn join_word(b: [u8], m: Model, words: [u32], pairs: [u32], bytes: [u32], te
         rate(b, pairs, m, text, mut parts, mut queue, parts[j].last)
     }
     let j = 0u64
-    while j < parts.len() {
+    while j < parts.len() && out.len() < most {
         let p = parts[j]
         let id = words[place(b, words, m.pieces, text[p.from..p.from + p.len])]
-        if id != FREE { out.push(id) } else { for k in p.from..p.from + p.len { out.push(bytes[text[k].to_u64()]) } }
+        if id != FREE { out.push(id) } else {
+            for k in p.from..p.from + std.num.min(p.len, most - out.len()) { out.push(bytes[text[k].to_u64()]) }
+        }
         j = p.next
     }
 }

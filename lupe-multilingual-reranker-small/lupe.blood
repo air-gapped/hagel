@@ -75,7 +75,7 @@ pub fn score(b: [u8], m: hagel.Model, pairs: Vec<Vec<u32>>, gone: || -> bool) ->
         let n = 0u64
         while n < count * TURN && at + n < pairs.len() && pairs[at + n].len() <= SHORT { n += 1 }
         if n < workers || count == 1 {
-            let logit = score_pair(b, m, place, pairs[at], mut rooms[0], gone, { _, _ => () }, workers == 1)
+            let logit = score_pair(b, m, place, pairs[at], mut rooms[0], gone, workers == 1)
             if logit is .Some(value) { logits[at] = value } else { return [] }
             at += 1
         } else {
@@ -85,7 +85,7 @@ pub fn score(b: [u8], m: hagel.Model, pairs: Vec<Vec<u32>>, gone: || -> bool) ->
             std.tasks.par_for_chunks_mut(mut rooms[0..run], 1) { lane, mut part =>
                 for i in 0..(n - lane + run - 1) / run {
                     let j = first + i * run + lane
-                    let logit = score_pair(b, m, place, pairs[j], mut part[0], { => false }, { _, _ => () }, true) ?? 0.0f32
+                    let logit = score_pair(b, m, place, pairs[j], mut part[0], { => false }, true) ?? 0.0f32
                     part[0].logits[i] = logit
                 }
             }
@@ -113,7 +113,7 @@ priv fn layer_norm(mut x: [f32], weight: [f32]) {
 @inline
 priv fn gelu(x: f32) -> f32 { 0.5f32 * x * (1.0f32 + (x * 0.7071067812f32).erf()) }
 
-priv fn score_pair(b: [u8], m: hagel.Model, angles: Angles, ids: [u32], mut s: Scratch, gone: || -> bool, observe: |u64, [f32]| -> (), alone: bool = false) -> Option<f32> needs { std.tasks.Tasks } {
+priv fn score_pair(b: [u8], m: hagel.Model, angles: Angles, ids: [u32], mut s: Scratch, gone: || -> bool, alone: bool = false) -> Option<f32> needs { std.tasks.Tasks } {
     if gone() { return .None }
     let n = ids.len()
     s.x.clear()
@@ -127,7 +127,6 @@ priv fn score_pair(b: [u8], m: hagel.Model, angles: Angles, ids: [u32], mut s: S
     let wide = s.wide.items.slice_mut(0, n * 2 * WIDE)
     let mean = s.mean.items.slice_mut(0, WIDTH)
     layer_norm(mut x, hagel.numbers(b, tensor(m, "model.embeddings.norm.weight")))
-    observe(0, x)
     for l in 0..LAYERS {
         if gone() { return .None }
         if l > 0 {
@@ -163,12 +162,10 @@ priv fn score_pair(b: [u8], m: hagel.Model, angles: Angles, ids: [u32], mut s: S
         }
         hagel.times(b, layer(m, l, "mlp.Wo"), qkv[0..n * WIDE], n, mut s.room, mut h, alone)
         hagel.add(mut x, h)
-        observe(l + 1, x)
     }
 
     if gone() { return .None }
     layer_norm(mut x, hagel.numbers(b, tensor(m, "model.final_norm.weight")))
-    observe(LAYERS + 1, x)
     for i in 0..WIDTH { mean[i] = 0.0f32 }
     for t in 0..n { hagel.add(mut mean, x[t * WIDTH..(t + 1) * WIDTH]) }
     for i in 0..WIDTH { mean[i] = mean[i] / n.to_f32() }

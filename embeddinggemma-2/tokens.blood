@@ -12,13 +12,8 @@ fn open_tokens(b: [u8], m: hagel.Model) -> Tokens {
 }
 
 // The plain BPE in the tests uses these same lookups.
-@derive(Copy)
-priv struct Part { from: u64, len: u64, last: u64, next: u64 }
-
 @inline
 fn place(b: [u8], table: [u32], at: [u64], key: [u8]) -> u64 { hagel.place(b, table, at, key) }
-@inline
-priv fn rank(b: [u8], t: Tokens, m: hagel.Model, text: [u8], x: Part, y: Part) -> u32 { hagel.rank(b, t.pairs, m, text[x.from..x.from + x.len], text[y.from..y.from + y.len]) }
 @inline
 fn join_word(b: [u8], t: Tokens, m: hagel.Model, text: [u8], mut out: Vec<u32>) { hagel.join_word(b, m, t.words, t.pairs, t.bytes, text, mut out) }
 

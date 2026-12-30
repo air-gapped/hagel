@@ -2,7 +2,7 @@
 #
 #   kubectl apply -n NAMESPACE -f lupe-multilingual-reranker-small/deploy.yaml
 #
-# The CPU must have AVX2, as nearly every server since 2015 has. Without it the pod stops at once and its log says so.
+# Requires x86-64-v3 (including AVX2, FMA, F16C, BMI1, BMI2 and LZCNT) and OS support for AVX.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -32,8 +32,9 @@ spec:
           ports:
             - { name: http, containerPort: 8080 }
           resources:
-            # A pod works on as many requests at a time as it has CPUs, so one with 8 answers twice as many as one with 4.
-            # Few large pods or many small ones: choose what suits the nodes. A lower CPU request borrows idle CPU.
+            # By default at most one call runs per CPU, up to Blood's worker limit.
+            # With two or more workers, one stays free for short calls.
+            # Thus 2, 4 and 8 CPUs run at most 1, 3 and 7 long calls at once.
             # Room for the model, admitted calls and work on four CPUs.
             requests: { cpu: "4", memory: 320Mi }
             limits: { cpu: "4", memory: 1024Mi }

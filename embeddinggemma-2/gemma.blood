@@ -2,17 +2,6 @@ namespace embeddinggemma_2
 
 const LAYERS: u64 = 24
 
-@inline(always)
-fn angles(n: u64, d: u64, base: f64) -> Vec<f32> { hagel.angles(n, d, base) }
-
-@inline(always)
-fn turn_one(mut x: [f32], place: [f32]) { hagel.turn_one(mut x, place) }
-
-@inline(always)
-fn attend(q: [f32], k: [f32], v: [f32], n: u64, heads: u64, kv: u64, d: u64, window: u64, mut out: [f32]) needs { std.tasks.Tasks } {
-    hagel.attend(q, k, v, n, heads, kv, d, window, mut out)
-}
-
 fn embed(b: [u8], m: hagel.Model, ids: [u32]) -> Vec<f32> needs { std.tasks.Tasks } { embed_for(b, m, ids, { => false }) ?? [] }
 
 /// Asks before each layer whether the caller is gone, and then stops with nothing.

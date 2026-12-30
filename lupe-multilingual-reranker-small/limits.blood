@@ -39,7 +39,8 @@ fn about() -> hagel.About {
         start_fields: ",\"model_revision\":\"$REVISION\"",
         limit_fields: ",\"documents\":$MAX_DOCUMENTS,\"tokens\":$MAX_CALL_TOKENS,\"query_tokens\":$MAX_QUERY,\"pair_tokens\":$MAX_PAIR,\"short_work\":$SHORT_WORK,\"short_documents\":$SHORT_DOCS,\"short_scan_bytes\":$SHORT_SCAN,\"work_bytes_per_worker\":${work_bytes(MAX_PAIR)}",
         limits: hagel.Limits {
-            body: MAX_BODY, all: 80_000_000, short: 8_000_000, answers: 64_000_000,
+            // The queue counts the HTTP head too. Leave room for four full bodies.
+            body: MAX_BODY, all: 4 * (MAX_BODY + hagel.MARGIN), short: 8_000_000, answers: 64_000_000,
             stop_ms: 5_000, call_ms: 30_000, answer_ns: 60_000_000_000, read_ns: 10_000_000_000,
             wait_ns: 30_000_000_000, long_wait_ns: 120_000_000_000, media_wait_ns: 120_000_000_000,
             queue: 32, short_queue: 16, conns: 256, leave_ns: 3_000_000_000

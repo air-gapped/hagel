@@ -98,7 +98,7 @@ pub struct Held {
     /// Waiting for a worker, the oldest first.
     pub waiting: Vec<Waiting> = []
     /// Calls refused for lack of room or by the pool. Their bodies are let go while they wait for their answer.
-    pub turned_away: Vec<http.ConnId> = []
+    pub turned_away: Vec<(http.ConnId, http.Response)> = []
     /// Pool refusals already counted and logged, by connection and fd.
     pub pool_refused: Vec<(http.ConnId, i32)> = []
     /// Long calls being worked on.
@@ -391,16 +391,17 @@ pub layer SeenOut(held: std.sync.Mutex<Held>): http.Ticker needs { std.sys.Net, 
 /// refused while all workers are busy, and its memory let go.
 pub layer Queue(held: std.sync.Mutex<Held>, workers: u64): http.WorkerLane needs { http.WorkerLane, std.sys.Clock, Classify } {
     fn try_submit(reactor_id: u64, conn: http.ConnId, meta: http.RequestMeta, move req: http.Request, move body: http.CompletedBody) -> Result<(), (http.Overloaded, http.Request)> {
+        // A chunked body has no length in the head. Check the decoded bytes before admission.
+        let bytes = req.body_bytes().len()
         let working = http.WorkerLane.in_flight()
         let early = Classify.kind(req, false)
-        if held.with({ mut h => h.is_full(working, !(early is .Short)) }) {
-            // Said here, http would answer in its own words.
-            held.with({ mut h =>
-                h.set(h.last, 0)
-                h.turned_away.push(conn)
-            })
-            return .Ok(())
-        }
+        if held.with({ mut h =>
+            if bytes <= h.limits.body && !h.is_full(working, !(early is .Short)) { return false }
+            h.set(h.last, 0)
+            let reply = if bytes > h.limits.body { h.too_large(bytes) } else { overloaded(h.refusal_param) }
+            h.turned_away.push((conn, move reply))
+            true
+        }) { return .Ok(()) }
         let from_now = meta
         // The wait begins when the whole call has come.
         from_now.start_ns = std.sys.Clock.now()
@@ -429,8 +430,9 @@ pub layer Queue(held: std.sync.Mutex<Held>, workers: u64): http.WorkerLane needs
         }
         // Start work after removing calls whose wait has expired.
         start_waiting(held, workers, reactor_id, now)
-        for conn in held.with({ mut h => std.mem.replace(mut h.turned_away, []) }) {
-            out.push(http.OffloadResult { conn, value: http.Outcome.Reply(overloaded(held.with({ mut h => h.refusal_param.clone() }))) })
+        let refused = held.with({ mut h => std.mem.replace(mut h.turned_away, []) })
+        for (conn, reply) in move refused {
+            out.push(http.OffloadResult { conn, value: http.Outcome.Reply(move reply) })
             n += 1
         }
         n
@@ -453,7 +455,7 @@ fn start_waiting(held: std.sync.Mutex<Held>, workers: u64, reactor_id: u64, now:
         if http.WorkerLane.try_submit(reactor_id, conn, meta, move req, move body) is .Err(_) {
             held.with({ mut h =>
                 if !(kind is .Short) { h.long -= 1 }
-                if !h.is_gone(conn) { h.turned_away.push(conn) }
+                if !h.is_gone(conn) { h.turned_away.push((conn, overloaded(h.refusal_param))) }
                 h.done(conn, bytes)
             })
         }

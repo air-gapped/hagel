@@ -61,15 +61,17 @@ fn check_options(c: std.json.Cursor) fails { hagel.Wrong, std.json.Bad } {
     if !scan.at_end() { fail hagel.wrong("the body must be one JSON object", "body") }
 }
 
+fn long_query() -> hagel.Wrong { hagel.wrong("query is longer than $MAX_QUERY tokens. Shorten the query and try again.", "query") }
+
 fn read_order(b: [u8], m: hagel.Model, t: Tokens, body: [u8], gone: || -> bool) -> Order fails { hagel.Wrong, std.json.Bad } {
     let c = std.json.Cursor.new(body)
     if !(c.kind()? is .Object) { fail hagel.wrong("the body must be a JSON object", "body") }
     hagel.check_model(NAME, c.str_or("model", NAME)?)?
     check_options(c)?
-    let top = c.u64_or("top_n", 0)?
-    let echo = c.bool_or("return_documents", false)?
-    let cap = c.u64_or("max_tokens_per_doc", MAX_PAIR)?
-    if cap == 0 { fail hagel.wrong("max_tokens_per_doc must be positive", "max_tokens_per_doc") }
+    let top = c.u64_or("top_n", 0) ?? fail hagel.wrong("top_n must be a nonnegative integer", "top_n")
+    let echo = c.bool_or("return_documents", false) ?? fail hagel.wrong("return_documents must be true or false", "return_documents")
+    let cap = c.u64_or("max_tokens_per_doc", MAX_PAIR) ?? 0
+    if cap == 0 { fail hagel.wrong("max_tokens_per_doc must be a positive integer", "max_tokens_per_doc") }
     let .Some(q) = c.opt_field("query")? else { fail hagel.wrong("query is missing", "query") }
     if q.kind()? is .Object { let _ = text_field(q, "query")? }
     if !(q.kind()? is .Str) { fail hagel.wrong("query must be text", "query") }
@@ -77,10 +79,9 @@ fn read_order(b: [u8], m: hagel.Model, t: Tokens, body: [u8], gone: || -> bool) 
     if question.len() == 0 { fail hagel.wrong("query is empty", "query") }
     check_picture(question, "query")?
     if gone() { fail hagel.wrong(hagel.HUNG_UP, "") }
-    let query = numbers(b, t, m, std.bytes.of_str(question))
-    if query.len() > MAX_QUERY {
-        fail hagel.wrong("query is longer than $MAX_QUERY tokens. Shorten the query and try again.", "query")
-    }
+    if question.len() > MAX_QUERY * t.longest { fail long_query() }
+    let query = numbers(b, t, m, std.bytes.of_str(question), MAX_QUERY)
+    if query.len() > MAX_QUERY { fail long_query() }
     let .Some(docs) = c.opt_field("documents")? else { fail hagel.wrong("documents is missing", "documents") }
     if !(docs.kind()? is .Array) { fail hagel.wrong("documents must be a list of texts", "documents") }
     let limit = std.num.min(MAX_PAIR - query.len() - MARKS, cap)
@@ -94,7 +95,7 @@ fn read_order(b: [u8], m: hagel.Model, t: Tokens, body: [u8], gone: || -> bool) 
         let field = text_field(doc, path)?
         let text = field.as_str()?
         check_picture(text, path)?
-        let passage = numbers(b, t, m, std.bytes.of_str(text))
+        let passage = numbers(b, t, m, std.bytes.of_str(text), limit)
         let ids = pair(query, passage, query.len() + MARKS + limit)
         o.tokens += ids.len()
         if o.tokens > MAX_CALL_TOKENS {
@@ -106,11 +107,15 @@ fn read_order(b: [u8], m: hagel.Model, t: Tokens, body: [u8], gone: || -> bool) 
         if echo {
             let raw = field.raw()?
             o.texts.push(std.text.from_utf8_slice(raw) ?? fail hagel.wrong("document text must be UTF-8", path))
-            o.bytes += raw.len()
         }
     }
     if o.pairs.len() == 0 { fail hagel.wrong("documents is empty", "documents") }
     o.top = if top == 0 { o.pairs.len() } else { std.num.min(top, o.pairs.len()) }
+    if echo {
+        let sizes = [text.len() for text: str in o.texts]
+        sizes.sort()
+        for n in sizes[sizes.len() - o.top..] { o.bytes += n }
+    }
     o
 }
 

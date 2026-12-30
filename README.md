@@ -31,7 +31,7 @@ Each program sets its limits. See its page for the numbers. Hagel limits the byt
 
 | When a limit is reached | What the caller gets |
 |---|---|
-| The body is too big | 413 before the body is sent |
+| The body is too big | 413 at the headers if the length is known, otherwise before the call joins the queue |
 | Room for bodies, answers or calls runs out | 503 with `Retry-After`. No work starts if the answer will not fit |
 | A call waits too long | 503 with the time waited and `Retry-After` |
 | A call takes too long to come in | 408 |
@@ -74,7 +74,9 @@ All pods pass the Pod Security level `restricted`. They run without root, extra 
 
 ## Build
 
-Use Blood 0.0.27, clang and a folder with musl's headers and libraries. Get the model files listed on the program's page. Run from the workspace root and use its folder name as PROGRAM.
+Use Blood 0.0.27, clang and a folder with musl's headers and libraries. To make that folder on Linux x86-64, unpack [musl](https://musl.libc.org/) and run `./configure --prefix=/path/to/musl --disable-shared && make && make install` in its source tree. Set `BLOOD_MUSL_SYSROOT` to that prefix, which now holds `include/` and `lib/`.
+
+Get the model files listed on the program's page. Run from the workspace root and use its folder name as PROGRAM.
 
     BLOOD_MUSL_SYSROOT=/path/to/musl ./build.sh PROGRAM [media]
     BLOOD_MUSL_SYSROOT=/path/to/musl ./image.sh PROGRAM [media] [REGISTRY]

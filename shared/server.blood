@@ -295,7 +295,7 @@ fn queue_test_read(fd: std.os.Fd) -> str needs { std.sys.Net, std.sys.Clock } fa
     got.to_str() ?? ""
 }
 
-fn queue_test_client(handle: http.ServerHandle, held: std.sync.Mutex<Held>, gate: std.sync.Channel<u8>) -> (str, str) needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+fn queue_test_client(handle: http.ServerHandle, held: std.sync.Mutex<Held>, gate: std.sync.Channel<u8>) -> (str, str, str) needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
     defer handle.shutdown()
     defer gate.close()
     let addr = std.sys.SocketAddr.localhost(handle.port())
@@ -311,22 +311,26 @@ fn queue_test_client(handle: http.ServerHandle, held: std.sync.Mutex<Held>, gate
     defer std.sys.Net.close_quiet(move two)
     std.sys.Net.send(two, std.bytes.of_str("${head}y"))?
     let second = queue_test_read(two)?
+    let big = std.sys.Net.connect(addr, .None)?
+    defer std.sys.Net.close_quiet(move big)
+    std.sys.Net.send(big, b"POST /call HTTP/1.1\r\nHost: local\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n1\r\na\r\n1\r\nb\r\n0\r\n\r\n")?
+    let reply = queue_test_read(big)?
     gate.close()
-    (queue_test_read(one)?, second)
+    (queue_test_read(one)?, second, reply)
 }
 
 fn check_short_queue(refuse: bool) needs { std.sys.Host, std.os.Libc, Sockets, std.tasks.Tasks, std.test.Asserts } fails { http.WorkerLimitExceeded, metrics.Error, std.sys.IoError, std.Malformed } {
     provide { std.sys.Stdio.Capture, std.sys.Signals.Test, http.SseHub.None, http.PipeLane.None, QueueTestKinds } {
         let second = 1_000_000_000u64
         let limits = Limits {
-            body: 32_000, all: 64_000, short: 0, answers: 4096,
+            body: 1, all: 64_000, short: 0, answers: 4096,
             stop_ms: 500, call_ms: 2000, answer_ns: 2 * second, read_ns: second,
             wait_ns: 3 * second, long_wait_ns: second, media_wait_ns: second,
             queue: 1, short_queue: 1, conns: 16, leave_ns: second
         }
         let about = About {
             name: "test", owner: "", origin: "", file: "", format: "", sha256: "", license: "",
-            version: "", takes: "", paths: ["/call"], limits: limits.clone(), drain_ms: 250, response_bytes: 4096
+            version: "", takes: "", paths: ["/call"], refusal_param: "documents", limits: limits.clone(), drain_ms: 250, response_bytes: 4096
         }
         let pool = if refuse {
             // Make the pool refuse a call that the queue has taken.
@@ -352,13 +356,13 @@ fn check_short_queue(refuse: bool) needs { std.sys.Host, std.os.Libc, Sockets, s
                     _ => { std.sys.Stdio.eprintln("the queue test server failed"); false }
                 }
             }
-            let (one, two) = std.tasks.Task.join_ok(move caller)?
+            let (one, two, big) = std.tasks.Task.join_ok(move caller)?
             assert served
             assert one.starts_with("HTTP/1.1 200 ")
             assert held.with({ mut h => h.total == 0 && h.callers.len() == 0 && h.waiting.len() == 0 })
             if refuse {
                 assert two.starts_with("HTTP/1.1 503 ") && two.contains("\r\nRetry-After: 1\r\n")
-                let http.Body.Text(body) = overloaded().body else { assert false; return }
+                let http.Body.Text(body) = overloaded("documents").body else { assert false; return }
                 assert two.ends_with("\r\n\r\n$body")
                 assert meters.show(0).contains("hagel_requests_total{path=\"/call\",status=\"503\"} 1\n")
                 let log = std.sys.Stdio.Capture.stdout_text()?
@@ -366,6 +370,7 @@ fn check_short_queue(refuse: bool) needs { std.sys.Host, std.os.Libc, Sockets, s
             } else {
                 assert two.starts_with("HTTP/1.1 200 ")
             }
+            assert big.starts_with("HTTP/1.1 413 ") && big.contains("\"param\":\"documents\"")
         }
     }
 }
@@ -374,20 +379,6 @@ test "both short calls fit in a queue with one extra place" {
     provide { std.sys.Host, std.os.Libc, Sockets, std.tasks.PoolTasks } { check_short_queue(false)? }
 }
 
-test "a call refused by the pool is answered and let go" {
+test "a program can name its request field when the pool refuses a call" {
     provide { std.sys.Host, std.os.Libc, Sockets, std.tasks.PoolTasks } { check_short_queue(true)? }
-}
-
-test "a program can name its request field in body and queue refusals" {
-    let limits = Limits {
-        body: 20_000_000, all: 20_000_000, short: 0, answers: 4096,
-        stop_ms: 1000, call_ms: 1000, answer_ns: 1, read_ns: 1,
-        wait_ns: 1, long_wait_ns: 1, media_wait_ns: 1, queue: 1, short_queue: 1, conns: 1, leave_ns: 1
-    }
-    let held = Held { limits, refusal_param: "documents" }
-    for reply in [held.too_large(20_000_001), overloaded(held.refusal_param), wait_expired(1, held.refusal_param)] {
-        let text = match reply.body { .Text(s) => s.clone(), _ => "" }
-        let error = std.json.Cursor.new(std.bytes.of_str(text)).field("error")?
-        assert error.str_or("param", "")? == "documents"
-    }
 }

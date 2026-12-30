@@ -76,6 +76,10 @@ test "rerank names rejected fields and enforces token and document ceilings befo
             (r#"{"query":"q","documents":["d",{"text":1}]}"#, "documents[1]", 400),
             (r#"{"query":"q","documents":[{"image":"a","text":"d"}]}"#, "documents[0].image", 400),
             (r#"{"query":"q","documents":["d"],"instruction":"answer"}"#, "instruction", 400),
+            (r#"{"top_n":-1}"#, "top_n", 400),
+            (r#"{"top_n":"all"}"#, "top_n", 400),
+            (r#"{"return_documents":"yes"}"#, "return_documents", 400),
+            (r#"{"max_tokens_per_doc":1.5}"#, "max_tokens_per_doc", 400),
             (r#"{"query":"q","documents":["d"],"rank_fields":["title"]}"#, "rank_fields", 400),
             (r#"{"query":"q","documents":["d"],"rank_fields":"text"}"#, "rank_fields", 400),
             ("{\"query\":\"${repeated_word(300)}\",\"documents\":[\"d\"]}", "query", 400),
@@ -105,10 +109,35 @@ test "the default passage allowance leaves room for the query and all three mark
         let b = std.sys.Fs.read("models/lupe-multilingual-reranker-small-Q8_0.gguf")?
         let m = hagel.open_model(b)?
         let t = open_tokens(b, m)
-        let body = "{\"query\":\"a\",\"documents\":[\"${repeated_word(520)}\"],\"max_tokens_per_doc\":1000}"
+        let text = repeated_word(520)
+        for extra in ["", r#","max_tokens_per_doc":1000"#] {
+            let body = "{\"query\":\"a\",\"documents\":[\"$text\"]$extra}"
+            let order = read_order(b, m, t, std.bytes.of_str(body), { => false })?
+            assert order.passage_limit == 508
+            assert order.tokens == 512 && order.pairs[0].len() == 512
+            assert order.cut == 1
+        }
+    }
+}
+
+test "rerank puts Stockholm first for the capital of Sweden" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let reply = call(std.bytes.of_str(r#"{"query":"What is the capital of Sweden?","documents":["Oslo is the capital of Norway.","Stockholm is the capital of Sweden."]}"#))?
+        let http.Body.Text(text) = reply.reply.body else { assert false; return }
+        let first = std.json.Cursor.new(std.bytes.of_str(text)).field("results")?.index(0)?
+        assert first.u64_or("index", 0)? == 1
+        let score = first.field("relevance_score")?.as_f64()?
+        assert score > 0.999 && score < 1.0
+    }
+}
+
+test "rerank reserves the largest top_n quoted texts in any order" {
+    provide { std.sys.Host } {
+        let b = std.sys.Fs.read("models/lupe-multilingual-reranker-small-Q8_0.gguf")?
+        let m = hagel.open_model(b)?
+        let t = open_tokens(b, m)
+        let body = r#"{"query":"a","documents":["a","abc","\u0062",""],"return_documents":true,"top_n":2}"#
         let order = read_order(b, m, t, std.bytes.of_str(body), { => false })?
-        assert order.passage_limit == 508
-        assert order.tokens == 512 && order.pairs[0].len() == 512
-        assert order.cut == 1
+        assert order.bytes == 5 + 8
     }
 }
