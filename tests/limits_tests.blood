@@ -252,8 +252,6 @@ fn wait_in_vain(port: u16) -> str needs { std.sys.Net, std.sys.Clock } fails { s
     if std.sys.Clock.now() - start > 1_000_000_000 { return "the call was refused only when a worker was free" }
     if !ask(port, get("/metrics"))?.contains(refused(1)) { return "the metrics do not show it once" }
     if !is_fine(answer_on(one)) || !is_fine(answer_on(two)) { return "a call being worked on was harmed" }
-    // Until the kernel knows that both answers have been read.
-    pause(200)
     if is_fine(ask(port, short_call())?) { "" } else { "a call with a free worker was refused" }
 }
 
@@ -274,44 +272,12 @@ test "a call that has waited too long is refused while the workers are busy" {
 
 test "a call is refused at once when the queue is full" {
     provide { std.sys.Host, std.os.Libc, Sockets, std.tasks.PoolTasks } {
-        let limits = Limits { queue: 2 }
+        let limits = Limits { queue: 2, short_queue: 0 }
         let started = std.sync.Channel.new<http.ServerHandle>(1)
         defer started.close_drain({ move handle => handle.release() })
         scope {
             let caller = fork {
                 talk(started, { port => wait_in_vain(port) ?? "the server cannot be reached" })
-            }
-            host(limits, started) ?? ()
-            assert std.tasks.Task.join_ok(move caller) == ""
-        }
-    }
-}
-
-/// Two callers read their answers and keep their connections.
-fn read_and_stay(port: u16) -> str needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
-    let one = dial(port)?
-    defer std.sys.Net.close_quiet(move one)
-    let two = dial(port)?
-    defer std.sys.Net.close_quiet(move two)
-    for fd in [one.borrow().raw_fd(), two.borrow().raw_fd()] {
-        let caller = std.os.from_raw(fd)
-        say(caller, "POST /v1/embeddings HTTP/1.1\r\nHost: x\r\nContent-Length: 13\r\n\r\n{\"input\":\"a\"}")
-        let got = std.bytes.Bytes.new()
-        while (std.sys.Net.recv_upto(caller, mut got, 65_536) ?? 0) > 0 && !(got.to_str() ?? "").ends_with("}}") {}
-        let _ = std.os.into_raw(move caller)
-    }
-    pause(200)
-    if is_fine(ask(port, short_call())?) { "" } else { "an answer that has been read still has its place" }
-}
-
-test "an answer that has been read gives its place in the queue back" {
-    provide { std.sys.Host, std.os.Libc, Sockets, std.tasks.PoolTasks } {
-        let limits = Limits { queue: 2 }
-        let started = std.sync.Channel.new<http.ServerHandle>(1)
-        defer started.close_drain({ move handle => handle.release() })
-        scope {
-            let caller = fork {
-                talk(started, { port => read_and_stay(port) ?? "the server cannot be reached" })
             }
             host(limits, started) ?? ()
             assert std.tasks.Task.join_ok(move caller) == ""
@@ -378,7 +344,7 @@ fn send_many_long(port: u16) -> str needs { std.sys.Net, std.sys.Clock } fails {
 
 test "long calls never hold all workers" {
     provide { std.sys.Host, std.os.Libc, Sockets, std.tasks.PoolTasks } {
-        let limits = Limits { wait_ns: 200_000_000, queue: 4 }
+        let limits = Limits { wait_ns: 200_000_000, queue: 3, short_queue: 1 }
         let started = std.sync.Channel.new<http.ServerHandle>(1)
         defer started.close_drain({ move handle => handle.release() })
         scope {
@@ -392,7 +358,7 @@ test "long calls never hold all workers" {
 }
 
 /// Two calls at work and one that waits, and then all three callers are gone.
-fn hang_up(port: u16) -> str needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+fn hang_up(port: u16) -> str needs { std.sys.Net, std.sys.Clock, Sockets } fails { std.sys.IoError } {
     let open: Vec<i32> = Vec.new()
     for _ in 0..3 { open.push(std.os.into_raw(send_call(port, slow_text())?)) }
     pause(100)
@@ -402,6 +368,8 @@ fn hang_up(port: u16) -> str needs { std.sys.Net, std.sys.Clock } fails { std.sy
     std.sys.Net.close_quiet(std.os.from_raw(last))
     pause(100)
     let between = ask(port, get("/metrics")) ?? ""
+    // One closes, the other resets.
+    Sockets.setsockopt(open[0], std.os.SOL_SOCKET, SO_LINGER, Linger { on: 1, seconds: 0 }, 8) catch { std.os.Errno { .. } => 0 }
     for raw in open { std.sys.Net.close_quiet(std.os.from_raw(raw)) }
     // On a busy machine one layer can take a while. A call worked to its end would count as 200.
     let after = ""
@@ -604,6 +572,7 @@ fn read_late(port: u16) -> str needs { std.sys.Net, std.sys.Clock, std.os.Libc }
             let more = dial(port)?
             say(more, "GET /health HTTP/1.1\r\nA: ")
             open.push(std.os.into_raw(move more))
+            pause(10)
         }
         pause(1000)
         for _ in 0..8 { let _ = std.sys.Net.recv_upto(fd, mut got, 4096) ?? 0 }
@@ -628,6 +597,103 @@ test "an answer read late comes whole, also in a full house" {
     }
 }
 
+/// Three answers, of some 50, 200 and 200 KB, that nobody reads: the first is in the kernel, the others not all.
+fn sit(port: u16) -> str needs { std.sys.Net, std.sys.Clock, std.os.Libc } fails { std.sys.IoError } {
+    let open: Vec<i32> = Vec.new()
+    for (call, texts) in [(letters(5), 5u64), (letters(20), 25), (letters(20), 45)] {
+        let fd = dial(port)?
+        std.os.set_option(fd, std.os.SOL_SOCKET, std.os.SO_RCVBUF, 2048) ?? ()
+        say(fd, "POST /v1/embeddings HTTP/1.1\r\nHost: x\r\nContent-Length: ${call.len()}\r\n\r\n$call")
+        open.push(std.os.into_raw(move fd))
+        for _ in 0..100 {
+            if (ask(port, get("/metrics")) ?? "").contains("hagel_texts_total $texts\n") { break }
+            pause(50)
+        }
+    }
+    let other = ask(port, short_call()) ?? ""
+    for one in open { std.sys.Net.close_quiet(std.os.from_raw(one)) }
+    if is_fine(other) { "" } else { "answers that are read slowly hold the places in the queue" }
+}
+
+test "an answer that is made has no place in the queue" {
+    provide { std.sys.Host, std.os.Libc, Sockets, std.tasks.PoolTasks } {
+        let limits = Limits { queue: 2, short_queue: 0 }
+        let started = std.sync.Channel.new<http.ServerHandle>(1)
+        defer started.close_drain({ move handle => handle.release() })
+        scope {
+            let caller = fork {
+                talk(started, { port => sit(port) ?? "the server cannot be reached" })
+            }
+            host(limits, started) ?? ()
+            assert std.tasks.Task.join_ok(move caller) == ""
+        }
+    }
+}
+
+/// A call that comes in ten pieces, while others open some 200 connections a second and say little.
+fn come_slowly(port: u16) -> str needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let slow = dial(port)?
+    defer std.sys.Net.close_quiet(move slow)
+    say(slow, head_of(13))
+    pause(50)
+    for i in 0..13 {
+        for _ in 0..20 {
+            let more = dial(port)?
+            say(more, "GET /health HTTP/1.1\r\nA: ")
+            // Nobody closes them: they are left to the server.
+            let _ = std.os.into_raw(move more)
+            pause(5)
+        }
+        say(slow, "{\"input\":\"a\"}"[i..i + 1])
+    }
+    if is_fine(answer_on(slow)) { "" } else { "a call that was still coming gave way to connections without one" }
+}
+
+test "a call that still arrives does not give way to connections without one" {
+    provide { std.sys.Host, std.os.Libc, Sockets, std.tasks.PoolTasks } {
+        let limits = Limits { conns: 16 }
+        let started = std.sync.Channel.new<http.ServerHandle>(1)
+        defer started.close_drain({ move handle => handle.release() })
+        scope {
+            let caller = fork {
+                talk(started, { port => come_slowly(port) ?? "the server cannot be reached" })
+            }
+            host(limits, started) ?? ()
+            assert std.tasks.Task.join_ok(move caller) == ""
+        }
+    }
+}
+
+/// More calls than places, each stuck in its body. Somebody else asks /health.
+fn hold_bodies(port: u16) -> str needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let open: Vec<i32> = Vec.new()
+    for _ in 0..40 {
+        let fd = dial(port)?
+        say(fd, "${head_of(1000)}{")
+        open.push(std.os.into_raw(move fd))
+    }
+    pause(300)
+    let fine = 0u64
+    for _ in 0..5 { if is_fine(ask(port, get("/health")) ?? "") { fine += 1 } }
+    for fd in open { std.sys.Net.close_quiet(std.os.from_raw(fd)) }
+    if fine == 5 { "" } else { "/health was answered $fine times of 5" }
+}
+
+test "a full house of calls that never end locks out nobody" {
+    provide { std.sys.Host, std.os.Libc, Sockets, std.tasks.PoolTasks } {
+        let limits = Limits { conns: 16 }
+        let started = std.sync.Channel.new<http.ServerHandle>(1)
+        defer started.close_drain({ move handle => handle.release() })
+        scope {
+            let caller = fork {
+                talk(started, { port => hold_bodies(port) ?? "the server cannot be reached" })
+            }
+            host(limits, started) ?? ()
+            assert std.tasks.Task.join_ok(move caller) == ""
+        }
+    }
+}
+
 // From here on: the limits hagel really has, each at its edge, without the bytes.
 
 const SECOND: u64 = 1_000_000_000
@@ -645,15 +711,15 @@ test "by default 80 MB of bodies fit, and 16 MB more for short calls" {
     assert !h.take(2000, 4097)
 }
 
-test "with pictures eight bodies of 20 MB fit, and nothing else is different" {
+test "with pictures a body may hold 20 MB, four of them fit, and nothing else is different" {
     let l = limits_for(true)
     assert l.body == 20_000_000 && l.pictures == 8
     let h = Held { limits: l.clone() }
-    for fd in 0..8i32 { assert h.take(fd, 20_000_000) }
-    assert !h.take(8, 65_537)
+    for fd in 0..4i32 { assert h.take(fd, 20_000_000) }
+    assert !h.take(4, 65_537)
     let text = Limits {}
     assert text.pictures == 0
-    assert std.json.encode(Limits { body: text.body, all: text.all, pictures: 0, ..l }) == std.json.encode(text)
+    assert std.json.encode(Limits { body: text.body, pictures: 0, ..l }) == std.json.encode(text)
 }
 
 test "a call that may hold a picture is a long one, however small" {
@@ -699,72 +765,50 @@ test "by default an answer ends after 60 seconds, however it is read, and after 
     assert h.slow(60 * SECOND).len() == 0
     assert h.slow(60 * SECOND + 1) == [0i32]
     assert h.slow(61 * SECOND).len() == 0
-    // The same when the rest of it is in the kernel.
-    h.callers.push(Caller { fd: 2, conn: conn(2) })
-    h.made(conn(2), 1_000_000, 0)
-    h.sent(2, 0, 0)
-    h.unread(2, 1000, SECOND)
-    h.unread(2, 999, 9 * SECOND)
-    h.unread(2, 999, 18 * SECOND)
-    assert h.slow(19 * SECOND).len() == 0 && h.slow(19 * SECOND + 1) == [2i32]
 }
 
-test "by default a call waits 30 seconds, a long one 120, and 64 have a place, 16 of them only for short ones" {
+test "by default a call waits 30 seconds, a long one 120, and 64 have a place, and 16 more short ones" {
     let l = Limits {}
     assert !l.too_long(30 * SECOND, false) && l.too_long(30 * SECOND + 1, false)
     assert !l.too_long(120 * SECOND, true) && l.too_long(120 * SECOND + 1, true)
     let h = Held { limits: l }
-    assert !h.is_full(47, true) && h.is_full(48, true)
-    assert !h.is_full(63, false) && h.is_full(64, false)
-    // An answer not read yet has a place too, also a refusal, for which no room was set aside.
-    for i in 0..10u64 { h.callers.push(Caller { fd: i.to_i32(), conn: conn(i) }); h.made(conn(i), 100, 0) }
-    assert !h.is_full(53, false) && h.is_full(54, false)
+    assert !h.is_full(63, true) && h.is_full(64, true)
+    assert !h.is_full(79, false) && h.is_full(80, false)
 }
 
-test "by default 64 refused callers may read why" {
-    let h = Held { limits: Limits {} }
-    // One that has its answer takes no such place.
-    h.leaving.push(Leaving { fd: 99, until_ns: 0, refused: false })
-    for fd in 0..64i32 { assert h.leave(fd, 0) }
-    assert !h.leave(64, 0)
-}
-
-test "a full house closes the connection that has been still the longest, never one with a call or an answer to read" {
-    let h = Held { limits: Limits {} }
-    for fd in 0..112i32 { h.open.push(Open { fd, moved_ns: fd.to_u64() }) }
-    for i in 0..5u64 { h.callers.push(Caller { fd: i.to_i32(), conn: conn(i) }) }
-    // 0 waits, 1 is worked on, 2 has a refusal, 3 an answer that is being sent, and 4 one that is in the kernel.
-    assert h.reserve(conn(1), 100_000)
-    h.made(conn(2), 100, 0)
-    for i in 3..5u64 { assert h.reserve(conn(i), 100_000); h.made(conn(i), 100_000, 0) }
+test "one without a call gives way first, then one with an answer, then one with a call that arrives, and never one with a call" {
+    let h = Held { limits: Limits { conns: 0 } }
+    for fd in 0..9i32 { h.open.push(Open { fd, moved_ns: 100 + fd.to_u64() }) }
+    // 0 waits, 1 is worked on. 2 has an answer that is being sent, 3 a refusal, 4 an answer in the kernel. A call arrives on 5 and 6.
+    for i in 0..4u64 { h.callers.push(Caller { fd: i.to_i32(), conn: conn(i) }) }
+    for i in 1..3u64 { assert h.reserve(conn(i), 100_000) }
+    for i in 2..4u64 { h.made(conn(i), 100, 0) }
     h.callers.retain({ c => c.fd < 2 })
-    h.sent(3, 1, 0)
-    h.sent(4, 0, 0)
-    h.unread(4, 1, 0)
-    assert h.stale().len() == 0
-    h.open.push(Open { fd: 200, moved_ns: 200 })
-    assert h.stale() == [5i32]
-    assert !h.over(5)
-    h.unread(4, 0, 0)
-    h.open.push(Open { fd: 201, moved_ns: 201 })
-    assert h.stale() == [4i32]
-    for fd in 202..400i32 { h.open.push(Open { fd, moved_ns: fd.to_u64() }) }
-    h.moved(10, 1000)
-    let out = h.stale()
-    assert !out.contains(10)
-    assert out.len() == 199 && !out.any({ fd => fd < 4 }) && h.open.len() == 312
+    h.sent(2, 1, 0)
+    h.moved(5, 10, true)
+    h.moved(6, 9, true)
+    let order: Vec<i32> = Vec.new()
+    while h.gives_way(SECOND, { fd => fd == 4 }) is .Some(one) {
+        order.push(one)
+        assert !h.over(one)
+    }
+    assert order == [7i32, 8, 2, 3, 4, 6, 5]
+    // One that has just come is not the first, but goes before a call that has moved later.
+    h.open.push(Open { fd: 20, moved_ns: SECOND })
+    h.open.push(Open { fd: 21, moved_ns: SECOND + 1, arriving: true })
+    h.open.push(Open { fd: 22, moved_ns: 2 * SECOND - JUST_NS })
+    assert h.gives_way(SECOND + JUST_NS - 1, { _ => false }) == .Some(20)
+    h.open.push(Open { fd: 23, moved_ns: 5, arriving: true })
+    assert h.gives_way(SECOND + JUST_NS - 1, { _ => false }) == .Some(23)
+    assert h.gives_way(SECOND + JUST_NS, { _ => false }) == .Some(20)
 }
 
-test "the room of an answer is given back when its caller hangs up during the work" {
+test "by default the last eighth of 256 places is kept free" {
     let h = Held { limits: Limits {} }
-    let most = answer_size(MAX_TEXTS, 768, false)
-    for i in 0..4u64 {
-        h.callers.push(Caller { fd: i.to_i32(), conn: conn(i) })
-        assert h.reserve(conn(i), most)
-    }
-    h.hang_up(2)
-    h.made(conn(2), most, 0)
-    assert h.reserve(conn(4), most)
+    for fd in 0..224i32 { h.open.push(Open { fd, moved_ns: 0 }) }
+    assert h.gives_way(SECOND, { _ => false }) is .None
+    h.open.push(Open { fd: 224, moved_ns: 0 })
+    assert h.gives_way(SECOND, { _ => false }) is .Some(_)
 }
 
 /// The first line hagel logs when it is started as main starts it, with nothing in the environment but a port.
@@ -803,8 +847,101 @@ test "main starts the server with these limits" {
 
 test "the server gets these limits" {
     let c = server_config(Limits {}, http.LOOPBACK, 0)
-    assert c.max_conns == 128
+    assert c.max_conns == 256
     assert c.config.idle_ms == 30_000 && c.config.read_progress_ms == 5_000 && c.config.write_ms == 60_000
+}
+
+/// A new connection: the caller's end, and the server's, taken in as the server does it.
+fn join(listener: std.os.Fd) -> (i32, i32) needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let caller = std.os.into_raw(dial(std.sys.Net.local_port(listener)?)?)
+    pause(50)
+    (caller, std.os.into_raw(std.sys.Net.accept_nonblocking(listener)?))
+}
+
+/// The server is done with the only connection. It must stay for a while, and then be closed.
+fn stays_a_while(held: std.sync.Mutex<Held>, raw: i32) -> str needs { std.sys.Net, std.sys.Clock, http.Ticker } {
+    std.sys.Net.close_quiet(std.os.from_raw(raw))
+    let _ = http.Ticker.on_tick(0)
+    if held.with({ mut h => h.open.len() }) != 1 { return "it was closed at once" }
+    pause(400)
+    let _ = http.Ticker.on_tick(0)
+    if held.with({ mut h => h.open.len() }) == 0 { "" } else { "it was never closed" }
+}
+
+/// An answer that nobody reads, and then a call that is refused in the middle of its body.
+fn step_by_step(held: std.sync.Mutex<Held>, listener: std.os.Fd) -> str needs { std.sys.Net, std.sys.Clock, std.os.Libc, http.Ticker } fails { std.sys.IoError } {
+    let (one, raw) = join(listener)?
+    let come = std.bytes.Bytes.new()
+    for (words, arriving) in [("POST /v1/embeddings HTTP/1.1\r\n", false), ("Content-Length: 9\r\n\r\n{", true)] {
+        held.with({ mut h => h.open[0].moved_ns = 0 })
+        let caller = std.os.from_raw(one)
+        say(caller, words)
+        let _ = std.os.into_raw(move caller)
+        pause(50)
+        let server = std.os.from_raw(raw)
+        // The kernel doubles what it is asked for.
+        let few = (std.os.get_option(server, std.os.SOL_SOCKET, std.os.SO_SNDBUF) ?? 0) == 2 * SEND_BUFFER
+        let _ = std.sys.Net.recv_upto(server, mut come, 4096) ?? 0
+        let _ = std.os.into_raw(move server)
+        let o = held.with({ mut h => h.open[0] })
+        if !few { return "its bytes in the kernel are not few" }
+        if o.moved_ns == 0 { return "what comes is no sign of life" }
+        if o.arriving != arriving { return "a call arrives from its whole head on" }
+    }
+    held.with({ mut h => h.open[0].moved_ns = 0 })
+    let much = std.bytes.Bytes.from_vec(Vec.filled(8_000_000, 97u8))
+    // More than the caller's kernel takes.
+    for _ in 0..200 {
+        let server = std.os.from_raw(raw)
+        let _ = std.sys.Net.send_from(server, much, 0) ?? 0
+        let _ = std.os.into_raw(move server)
+    }
+    let o = held.with({ mut h => h.open[0] })
+    if o.moved_ns == 0 { return "what goes is no sign of life" }
+    if o.arriving { return "with an answer the call has not ended" }
+    let finished = stays_a_while(held, raw)
+    std.sys.Net.close_quiet(std.os.from_raw(one))
+    if finished != "" { return "an answer not read: $finished" }
+
+    let (two, second) = join(listener)?
+    let caller = std.os.from_raw(two)
+    defer std.sys.Net.close_quiet(move caller)
+    say(caller, "${head_of(50_000)}${"x".repeat(20_000)}")
+    pause(50)
+    come.clear()
+    let server = std.os.from_raw(second)
+    let taken = std.sys.Net.recv_upto(server, mut come, 65_536) ?? 0
+    let _ = std.os.into_raw(move server)
+    if taken != 0 { return "too much was taken" }
+    // Until the caller's kernel has the refusal, but not the caller.
+    pause(100)
+    let refused = stays_a_while(held, second)
+    if refused != "" { return "a refused caller: $refused" }
+    if is_full(answer_on(caller)) { "" } else { "a refused caller cannot read why" }
+}
+
+fn through_the_layers(held: std.sync.Mutex<Held>, meters: Meters, listener: std.os.Fd) -> str needs { std.sys.Host, std.os.Libc, Sockets } fails { std.sys.IoError } {
+    provide { SeenOut(held) } { provide { CountedNet(held, meters) } { step_by_step(held, listener)? } }
+}
+
+test "each connection has small buffers, shows signs of life, and ends in time when the server is done with it" {
+    provide { std.sys.Host, std.os.Libc, Sockets } {
+        let held = std.sync.Mutex.new(Held { limits: Limits { all: 10_000, short: 0, answer_ns: 300_000_000, leave_ns: 300_000_000 } })
+        defer { let _ = std.sync.Mutex.into_inner(move held) }
+        let meters = Meters.new(1)?
+        defer Meters.close(move meters)
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        assert through_the_layers(held, meters, listener)? == ""
+    }
+}
+
+test "a worker may hand over the longest answer" {
+    provide { std.tasks.PoolTasks } {
+        let pool = open_pool(1, Limits {})?
+        defer pool.release()
+        provide { http.SseHub.None, http.WorkerLane.FromPool(pool) } { assert http.WorkerLane.max_response_bytes() >= answer_size(MAX_TEXTS, 768, false) }
+    }
 }
 
 test "a connection's bytes in the kernel are few" {
@@ -828,9 +965,12 @@ fn all_full(l: Limits) -> u64 {
     // Measured: hagel at rest, and its work on one text of so many tokens, which grows with them.
     let rest = 20_000_000u64
     let longest = 269_000_000u64
-    // The largest picture takes less, 223 MB: 25 million pixels of a progressive JPEG in a file of 15 MB, beside the numbers of 8,192 tokens.
+    // Pictures, each measured in a call of 20 MB, whose body is counted below. Alone, 25 million pixels of a progressive JPEG take
+    // 183 MB, and 12.5 million of a PNG with 16 bits a colour 167 MB. With as long a text as fits beside it, the text takes the most.
+    let picture = 268_000_000u64
+    let most = if l.pictures > 0 && picture > longest { picture } else { longest }
     // On 4 CPUs three long calls work, and one short one of 1 KB with a token for each byte.
-    let work = 3 * longest + longest * LONG_CALL / MAX_TOKENS
+    let work = 3 * most + longest * LONG_CALL / MAX_TOKENS
     // Four bytes each, twice that while the list grows, and the last text can be all bytes.
     let numbers = 4 * 8 * (MAX_CALL_TOKENS + MAX_BYTES)
     let bodies = l.all + l.short + l.conns * PAGE
@@ -838,7 +978,7 @@ fn all_full(l: Limits) -> u64 {
     // http copies an answer twice when it takes it over, and a body once when its room grows.
     let copies = 2 * answer_size(MAX_TEXTS, 768, false) + l.body + MARGIN
     // The kernel doubles what it is asked for, and goes over by up to a packet of 64 KB.
-    let sockets = (l.conns + l.leaving) * (2 * (SEND_BUFFER + READ_BUFFER).to_u64() + 65_536)
+    let sockets = l.conns * (2 * (SEND_BUFFER + READ_BUFFER).to_u64() + 65_536)
     // http keeps so much of small answers nobody reads, one answer more, and a block of 16 KB that came in.
     let unread = l.conns * (http.PIPE_CAP + 2 * 16_384)
     // Connections the kernel has taken and hagel not yet.
