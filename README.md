@@ -128,7 +128,7 @@ Each builds on the first. All pods pass the Pod Security level `restricted`: no 
 
 ## Build
 
-Needs Blood 0.0.26, clang and a folder with musl. The model file (309,855,456 bytes) comes from
+Needs Blood 0.0.27, clang and a folder with musl. The model file (309,855,456 bytes) comes from
 [ggml-org/embeddinggemma-2-GGUF](https://huggingface.co/ggml-org/embeddinggemma-2-GGUF) and goes in `models/`. `build.sh` checks its sum. For pictures, sound and video, put `mmproj-embeddinggemma-2-Q8_0.gguf` (554,821,056 bytes) from the same place there too. `blood test` needs both.
 
     BLOOD_MUSL_SYSROOT=/path/to/musl ./build.sh            # the program: dist/hagel
