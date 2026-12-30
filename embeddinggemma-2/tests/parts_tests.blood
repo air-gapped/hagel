@@ -306,13 +306,13 @@ test "sound with a bad sample is refused before a bad picture is decoded" {
 }
 
 test "sound stops before the next hearing layer when the caller hangs up" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { VideoDecoder, std.sys.Host, std.tasks.PoolTasks } {
         let (b, m) = both()?
         let t = open_tokens(b, m)
         let body = message([sound_part("embeddinggemma-2/tests/sound/first.wav")?])
         // Three checks before listen, then stop before its second layer.
         for stop in [0u64, 5] {
-            let order = read_order(b, m, t, body, { => false })?
+            let order = read_order(b, m, t, body, { => false }, "", { _ => true })?
             let asked = 0u64
             let result = embed_mixed(b, m, order.ids[0], [], std.mem.replace(mut order.sound, .None), { =>
                 asked += 1
@@ -365,16 +365,17 @@ test "HTTP logs sounds and frames when present" {
 }
 
 test "sound slots match Google's row before the model runs" {
-    provide { std.sys.Host } {
+    provide { VideoDecoder, std.tasks.PoolTasks, std.sys.Host } {
         let (b, m) = both()?
         let t = open_tokens(b, m)
         let want = sound_answers()?.first_ids
         let part = sound_part("embeddinggemma-2/tests/sound/first.wav")?
-        let order = read_order(b, m, t, std.bytes.of_str(message([part.clone()])), { => false })?
+        let order = read_order(b, m, t, std.bytes.of_str(message([part.clone()])), { => false }, "", { _ => true })?
         assert order.ids.len() == 1 && order.ids[0] == want
         assert order.texts() == 0 && order.tokens == want.len()
         let label = std.bytes.of_str(message([text_part("boat ".repeat(8192)), part]))
-        let refusal = try { let _ = read_order(b, m, t, label, { => false })?; "" } catch {
+        let refusal = try { let _ = read_order(b, m, t, label, { => false }, "", { _ => true })?; "" } catch {
+            NoRoom {} => "no room"
             hagel.Wrong { say, .. } => say
             std.json.Bad { .. } => "bad JSON"
         }

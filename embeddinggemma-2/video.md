@@ -61,13 +61,10 @@
   with total frame count, source FPS and duration. With timestamps off, the model gets frame order via text positions
   and gets no elapsed time. The frame counts just split the batch back into videos. (V:321–376, P:265–295, M:528–540,887–933)
 
-## Sending a whole MP4
+## Sending a film
 
-MP4 is off unless the media server starts with `HAGEL_FFMPEG` set to an absolute path.
-Use `/ffmpeg` in the image that includes it. The ordinary image has none.
-Only a static program will do. Build one with the decoder stage of `Containerfile.ffmpeg`.
-The program must support seekable `fd:` input, the MOV demuxer, seeking, rotation and RGB24 rawvideo output.
-Hagel checks that it starts before listening, and names the step that failed if it does not.
+Set `HAGEL_FFMPEG` to the absolute path of a static ffmpeg at startup (`/ffmpeg` in the video image).
+The ordinary image has none. With it unset, send JPEG frames instead.
 
     video=embeddinggemma-2/tests/video/short.mp4
     curl -fsS http://127.0.0.1:8080/v1/embeddings --json @- <<END
@@ -76,34 +73,23 @@ Hagel checks that it starts before listening, and names the step that failed if 
     ]}]}
     END
 
-- Send MP4 or MOV, as `data:video/mp4` or `data:video/quicktime`. The bytes decide, not the label.
-  The video must be H.264 or H.265 in one continuous edit. An initial empty edit is fine.
-- Fragments are not supported. `ffmpeg -i in.mp4 -c copy out.mp4` joins them. Nor are several edits
-  or a changed speed. `ffmpeg -i in.mp4 out.mp4` encodes such a film anew.
-  Audio in the file is ignored. Other parts, including sound, can go before or after it.
-- At most 9,437,184 pixels (the area of 4096×2304), 108,000 frames and 1,800 seconds per MP4.
-  The usual 20,000,000-byte body and 8,192-token input limits apply.
-- Hagel reads the index before starting ffmpeg. The rate is the frame count divided by the span
-  from the first presentation time to the end of the last frame. The rule above takes one frame
-  per whole second (at least one), then at most 32 of those. A ten-second 24 fps file ends its
-  sample at frame 216, even though frame 239 is the last in the file.
-- To read one sample, ffmpeg decodes from the previous key frame up to and including that sample.
-  Hagel adds up those frame counts times picture area across every video in the call.
-  Above 20 billion pixels it refuses the call before starting any decoder. Shorter gaps between
-  key frames cost less. For instance, 32 seeks of up to 60 frames each at 3840×2160 fit.
-- Hagel writes each video once to a sealed memory file. For each distinct sample, one restricted
-  ffmpeg starts with a fresh read-only handle and seeks to the presentation time. Hagel checks
-  the RGB byte count and exit status, resizes the frame and keeps the small grid for vision.
-  Only one ffmpeg runs at a time across the server. Waiting and decoding share 90 seconds per call.
-  Each child has 15 CPU seconds and 30 seconds elapsed. These ceilings can stop a demanding video.
-- Give a four-CPU media pod 2700 MiB with MP4 enabled (2300 MiB by default). Hagel reserves 400 MB
-  for decoding, once per call, and returns 503 with `Retry-After` if there is too little space
-  or other calls keep ffmpeg busy for the whole 90 seconds.
-- Each child has a 400 MB address space limit. It can open no file, signal no process and make only
-  the system calls it needs. If memory runs out, the kernel stops it before hagel.
-- The start line says how it is shut in. `ffmpeg_landlock` is false where the kernel has no Landlock.
-  `ffmpeg_memory` says if a cgroup v2 limit was found. Without one hagel cannot tell how much is free,
-  so only the child's own 400 MB limit holds.
+- Use any `data:video/…;base64,` type except `jpeg`, which means separate frames. The bytes determine
+  the format. Hagel uses the first video stream and ignores sound. Other parts can go before or after.
+- Hagel reads the sample table directly for ordinary H.264 and H.265 MP4 and MOV. A top-level
+  `moof` indicates fragments. For several edits or a speed change, re-encode the film first.
+- Other codecs, fragments and containers such as AVI, MTS, MKV and WMV need the larger static
+  ffmpeg with framecrc and PPM. It lists packets by stream copy. Hagel sorts by presentation
+  time, drops discard packets and rejects missing or duplicate times or a missing final duration.
+  Rate is packet count over the span from first display to last end. Some cameras store one
+  packet per field. Each selected timestamp must yield a whole picture, even after a missed seek.
+- Allow 1,800 seconds, 108,000 packets and 9,437,184 pixels per frame (4096×2304 in either orientation).
+  The list has a 16 MiB ceiling. The 20,000,000-byte body and 8,192-token input limits still apply.
+  Before decoding, hagel sums the pixels from each preceding key frame through its pick across all films
+  and refuses more than 20 billion. A missed seek costs another full pass.
+- One child runs at a time with 400 MB, 15 CPU seconds and 30 seconds elapsed. Waiting, listing and
+  decoding share 90 seconds per call. Give a four-CPU pod 2700 MiB. Insufficient room or a busy
+  decoder at the end of the wait gives 503 with `Retry-After`. The start line reports Landlock and
+  cgroup v2 memory accounting. Without a readable cgroup limit only the child's own ceiling applies.
 
 ## Sending frames to hagel
 

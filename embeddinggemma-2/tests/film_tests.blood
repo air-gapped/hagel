@@ -1,0 +1,84 @@
+namespace embeddinggemma_2
+
+fn installed(file: str) -> str needs { std.sys.Fs } {
+    if std.sys.Fs.exists(file) ?? false { std.sys.Fs.resolve(file) ?? "" } else { "" }
+}
+
+fn test_ffmpeg() -> str needs { std.sys.Env, std.sys.Fs } {
+    std.sys.Env.var("HAGEL_FFMPEG") ?? installed("known/ffmpeg")
+}
+
+@timeout(ms: 180000)
+test "camera films match the frame numbers and displayed RGB from sequential decoding" {
+    provide { VideoDecoder, std.sys.Host } {
+        let path = installed("known/kinds/ffmpeg-all")
+        if path.len() == 0 || !std.sys.Fs.exists("known/kinds/22-mjpeg-pcm.json")? {
+            std.sys.Stdio.eprintln("SKIP ffmpeg camera films: missing ffmpeg or references")
+            return
+        }
+        for entry in std.sys.Fs.list("known/kinds")? {
+            if !entry.name.ends_with(".json") || entry.name < "22" { continue }
+            let stem = entry.name[0..entry.name.len() - 5]
+            // On three films sparse TorchCodec returned different pictures from those requested.
+            let dir = if std.sys.Fs.exists("known/kinds/linear/$stem.rgb")? { "known/kinds/linear" } else { "known/kinds" }
+            let want = std.json.decode<VideoIndex>(std.sys.Fs.read_text("$dir/${entry.name}")?)?
+            let c = Child {}
+            assert open_when_free(mut c, path) == 0
+            defer Decoder.stop(mut c)
+            let file = std.sys.Fs.read("known/kinds/${want.file}")?
+            assert Decoder.file(mut c, file) == 0
+            std.sys.Stdio.eprintln("$stem")
+            let v = film_index(mut c, file, "url", { => false })?
+            assert v.frames == want.num_frames && v.picks == want.indices
+            if stem == "36-wmv3" {
+                assert v.seconds == 1.0 && v.rate == 25.0 && want.duration_seconds == 0.96
+            } else {
+                assert v.rate == want.average_fps && v.seconds == want.duration_seconds
+            }
+            let work = v.check_work("url")?
+            // Deliberately overshoot the first pick. Retrying must return frame zero.
+            if stem == "22-mjpeg-pcm" { v.seek_us[0] = 1000000 }
+            let (size, got) = collect_frames(mut c, v, "url", { => false }, mut work, { move rgb, _, _ => move rgb })?
+            if stem == "22-mjpeg-pcm" { assert work == v.check_work("url")? + v.frames * want.width.to_u64() * want.height.to_u64() }
+            assert size == (want.width, want.height)
+            let rgb = std.sys.Fs.read("$dir/$stem.rgb")?
+            let stride = want.width.to_u64() * want.height.to_u64() * 3
+            assert rgb.len() == got.len() * stride
+            for i in 0..got.len() { assert got[i][..] == rgb[i * stride..(i + 1) * stride] }
+        }
+    }
+}
+
+// tiny-frame-0.jpg copied into AVI as a single MJPEG packet.
+test "the film bytes decide even when the caller uses the wrong label" {
+    provide { VideoDecoder, std.sys.Host, std.tasks.PoolTasks } {
+        let path = installed("known/kinds/ffmpeg-all")
+        if path.len() == 0 { std.sys.Stdio.eprintln("SKIP AVI by bytes: missing ffmpeg"); return }
+        let (b, m) = both()?
+        let t = open_tokens(b, m)
+        let avi = std.sys.Fs.read("embeddinggemma-2/tests/video/tiny.avi")?
+        let film = test_video("data:video/mp4;base64,${std.enc.base64_str(avi, .Standard)}")
+        let mp4_bytes = std.sys.Fs.read("embeddinggemma-2/tests/video/short.mp4")?
+        let other = test_video("data:video/x-msvideo;base64,${std.enc.base64_str(mp4_bytes, .Standard)}")
+        let order = read_order(b, m, t, message([film, other]), { => false }, path, { _ => true })?
+        assert order.pictures[0].size == (8u32, 8u32) && order.pictures[0].grids.len() == 1
+        assert order.pictures[1].size == (64u32, 48u32) && order.pictures[1].grids.len() == 2
+    }
+}
+
+test "the small ffmpeg refuses AVI and names the unsupported MP4 codec" {
+    provide { VideoDecoder, std.sys.Host } {
+        let path = installed("known/ffmpeg")
+        if path.len() == 0 { std.sys.Stdio.eprintln("SKIP small ffmpeg refusals: missing known/ffmpeg"); return }
+        let c = Child {}
+        assert open_when_free(mut c, path) == 0
+        defer Decoder.stop(mut c)
+        for (name, word) in [("embeddinggemma-2/tests/video/tiny.avi", "JPEG"), ("known/kinds/26-mpeg4.mp4", "mp4v")] {
+            if !std.sys.Fs.exists(name)? { std.sys.Stdio.eprintln("SKIP small ffmpeg refusal: missing $name"); continue }
+            let file = std.sys.Fs.read(name)?
+            assert Decoder.file(mut c, file) == 0
+            let r = try film_index(mut c, file, "url", { => false })
+            assert Result.err(move r) is .Some(err) && err.say.contains(word)
+        }
+    }
+}

@@ -1,0 +1,109 @@
+namespace embeddinggemma_2
+
+@derive(Copy) struct Packet { pts: i64, key: bool, discard: bool }
+struct FrameList {
+    num: u64 = 0, den: u64 = 0, width: u64 = 0, height: u64 = 0, codec: str = "",
+    packets: Vec<Packet> = [], shown: u64 = 0, last: i64 = std.i64.MIN, duration: i64 = 0
+}
+
+priv fn frame_pair(b: [u8], sep: u8) -> (u64, u64) fails { std.Malformed, std.Overflow } {
+    let at = 0u64
+    let a = std.bytes.parse_u64(b, 10, mut at)?
+    if at == b.len() || b[at] != sep { fail std.Malformed { at } }
+    at += 1
+    let d = std.bytes.parse_u64(b, 10, mut at)?
+    if at != b.len() || a == 0 || d == 0 || a > 2147483647 || d > 2147483647 { fail std.Malformed { at } }
+    (a, d)
+}
+
+priv fn field(b: [u8], mut at: u64) -> i64 fails { std.Malformed, std.Overflow } {
+    let end = std.bytes.find_byte(b, at, b.len(), ',')
+    if end == b.len() { fail std.Malformed { at } }
+    let n = std.num.parse_i64_bytes(std.bytes.trim_ascii(b[at..end]))?
+    at = end + 1
+    if n < -1000000000000000 || n > 1000000000000000 { fail std.Malformed { at } }
+    n
+}
+
+// framecrc omits F for a plain key packet. Other side data follows the flags.
+priv fn FrameList.line(mut f: FrameList, b: [u8]) fails { std.Malformed, std.Overflow } {
+    if b.starts_with(b"#") && !f.packets.is_empty() { fail std.Malformed { at: 0 } }
+    if b.starts_with(b"#tb 0: ") { let (a, d) = frame_pair(b[7..], '/')?; f.num = a; f.den = d; return }
+    if b.starts_with(b"#dimensions 0: ") { let (w, h) = frame_pair(b[15..], 'x')?; f.width = w; f.height = h; return }
+    if b.starts_with(b"#codec_id 0: ") {
+        let name = b[13..]
+        if name.len() > 64 || !name.all({ c => std.text.is_ascii_alnum(c) || c == '_' || c == '-' }) { fail std.Malformed { at: 13 } }
+        f.codec = std.text.from_utf8_slice(name)?
+        return
+    }
+    if b.starts_with(b"#") { return }
+    let at = 0u64
+    if field(b, mut at)? != 0 { fail std.Malformed { at } }
+    let _ = field(b, mut at)? // decode timestamp
+    let pts = field(b, mut at)?
+    let duration = field(b, mut at)?
+    if duration < 0 || field(b, mut at)? < 0 { fail std.Malformed { at } }
+    if !b[at..].starts_with(b" 0x") { fail std.Malformed { at } }
+    at += 3
+    if std.bytes.parse_u64(b, 16, mut at)? > 0xffffffff { fail std.Malformed { at } }
+    let flags = 1u64
+    if b[at..].starts_with(b", F=0x") {
+        at += 6
+        flags = std.bytes.parse_u64(b, 16, mut at)?
+    }
+    if flags > 0xffffffff || (at < b.len() && !b[at..].starts_with(b", S=")) { fail std.Malformed { at } }
+    let discard = flags & 4 != 0
+    f.packets.push(Packet { pts, key: flags & 1 != 0, discard })
+    if !discard {
+        f.shown += 1
+        if pts > f.last { f.last = pts; f.duration = duration }
+    }
+}
+
+fn FrameList.lines(mut f: FrameList, bytes: [u8], param: str) fails { hagel.Wrong } {
+    let at = 0u64
+    while at < bytes.len() {
+        let end = std.bytes.find_byte(bytes, at, bytes.len(), '\n')
+        if end == bytes.len() || end - at > 1024 { fail hagel.wrong("incomplete or overlong ffmpeg frame list line", param) }
+        f.line(bytes[at..end]) catch { _ => fail hagel.wrong("invalid ffmpeg frame list or missing timestamp", param) }
+        if f.packets.len() > MAX_FRAMES { fail hagel.wrong("a video may hold at most $MAX_FRAMES frames", param) }
+        at = end + 1
+    }
+}
+
+fn FrameList.movie(mut f: FrameList, param: str) -> Movie fails { hagel.Wrong } {
+    let (w, h) = (f.width, f.height)
+    if f.codec.len() == 0 || w == 0 || h == 0 || f.num == 0 || f.den == 0 || f.shown == 0 || f.duration <= 0 {
+        fail hagel.wrong("ffmpeg could not determine the size or duration of the ${f.codec} video", param)
+    }
+    if w * h > MAX_VIDEO_PIXELS || w > MAX_SIDE.to_u64() || h > MAX_SIDE.to_u64() {
+        fail hagel.wrong("a video picture exceeds 4096 × 2304 pixels in area or $MAX_SIDE on a side", param)
+    }
+    f.packets.sort_by_key({ p => p.pts })
+    let start = 0u64
+    while f.packets[start].discard { start += 1 }
+    let first = f.packets[start].pts
+    let seconds = (f.last - first + f.duration).to_f64() * f.num.to_f64() / f.den.to_f64()
+    if seconds > MAX_SECONDS.to_f64() { fail hagel.wrong("a video may last at most $MAX_SECONDS seconds", param) }
+    let rate = f.shown.to_f64() / seconds
+    let picks = sample_frames(f.shown, rate, seconds)
+    let seek_us: Vec<u64> = []
+    let pts: Vec<i64> = []
+    let (work, key, shown) = (0u64, 0u64, 0u64)
+    let previous = std.i64.MIN
+    for i in 0..f.packets.len() {
+        let p = f.packets[i]
+        // Start strictly before the pick, even when it is itself a key frame.
+        if p.discard { if p.key { key = i }; continue }
+        if p.pts == previous { fail hagel.wrong("two video frames have the same presentation time", param) }
+        previous = p.pts
+        if seek_us.len() < picks.len() && picks[seek_us.len()] == shown {
+            work += i - key + 1
+            let us = (std.num.max(0i64, f.packets[key].pts - first).to_f64() * f.num.to_f64() * 1000000.0 / f.den.to_f64()).to_u64()
+            while seek_us.len() < picks.len() && picks[seek_us.len()] == shown { seek_us.push(us); pts.push(p.pts) }
+        }
+        if p.key { key = i }
+        shown += 1
+    }
+    Movie { size: (w.to_u32(), h.to_u32()), turn: 0, codec: f.codec.clone(), pts, packets: f.packets.len(), frames: shown, seconds, rate, picks, seek_us, work }
+}

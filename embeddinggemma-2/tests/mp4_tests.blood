@@ -1,12 +1,16 @@
 namespace embeddinggemma_2
 
+fn mp4(file: [u8], param: str) -> Movie fails { hagel.Wrong } {
+    native_index(file, param) catch { NeedList { reason } => fail hagel.wrong(reason, param), _ => ? }
+}
+
 test "MP4 is off by default and tells how to turn it on" {
     let part = test_video("data:video/mp4;base64,AAAA")
     // A phone's MOV is the same container.
     let mov = test_video("data:video/quicktime;base64,AAAA")
     for film in [part.clone(), mov] {
         let enabled = embeddinggemma_2.parts.read_parts(std.json.Cursor.new("[$film]"), true)?
-        assert enabled[0] is .Mp4(file) && file.len() == 3
+        assert enabled[0] is .Film(file) && file.len() == 3
         refused_part("[$film]", "input[0].content[0].video_url.url", "switched off")
     }
     for word in ["switched off", "HAGEL_FFMPEG", "JPEG frames"] {
@@ -36,7 +40,10 @@ fn read_frames(path: str, file: [u8], v: Movie, param: str, gone: || -> bool, ke
     let c = Child {}
     if Decoder.open(mut c, path, std.tasks.Tasks.width()) != 0 { fail hagel.wrong("cannot open decoder", param) }
     defer Decoder.stop(mut c)
-    collect_frames(mut c, file, v, param, gone, keep)?
+    if Decoder.file(mut c, file) != 0 { fail hagel.wrong("cannot open the film", param) }
+    let work = v.check_work(param)?
+    let (_, frames) = collect_frames(mut c, v, param, gone, mut work, { move rgb, _, _ => keep(move rgb) })?
+    frames
 }
 
 fn decode_mp4(path: str, file: [u8], v: Movie, param: str, gone: || -> bool) -> Vec<Vec<u8>> needs { Decoder, std.tasks.Tasks } fails { hagel.Wrong } {
@@ -45,8 +52,8 @@ fn decode_mp4(path: str, file: [u8], v: Movie, param: str, gone: || -> bool) -> 
 
 test "MP4 ffmpeg reads a seekable file and returns exactly the selected frames" {
     provide { std.sys.Host, VideoDecoder, std.tasks.PoolTasks } {
-        let path = std.sys.Env.var("HAGEL_FFMPEG") ?? "known/ffmpeg"
-        if !std.sys.Fs.exists(path)? {
+        let path = test_ffmpeg()
+        if path.len() == 0 || !std.sys.Fs.exists(path)? {
             std.sys.Stdio.eprintln("SKIP MP4 ffmpeg reads a seekable file: no ffmpeg")
             return
         }
@@ -73,8 +80,8 @@ test "MP4 ffmpeg reads a seekable file and returns exactly the selected frames" 
 @timeout(ms: 180000)
 test "MP4 ffmpeg gives the same RGB frames as TorchCodec" {
     provide { VideoDecoder, std.sys.Host, std.tasks.PoolTasks } {
-        let path = std.sys.Env.var("HAGEL_FFMPEG") ?? "known/ffmpeg"
-        if !std.sys.Fs.exists(path)? || !std.sys.Fs.exists("known/01-h264-24-10s.rgb")? {
+        let path = test_ffmpeg()
+        if path.len() == 0 || !std.sys.Fs.exists(path)? || !std.sys.Fs.exists("known/01-h264-24-10s.rgb")? {
             std.sys.Stdio.eprintln("SKIP MP4 ffmpeg TorchCodec comparison: missing ffmpeg or known/")
             return
         }
@@ -142,7 +149,11 @@ test "MP4 takes video slots between words alongside stills and JPEG frames" {
         // A refusal at admission must not start a child.
         facts = Facts {}
         assert answer(b, m, t, body, mut facts, { _ => false }, { => false }, "/absent").status == 503
-        assert facts.frames == 3 && facts.pictures == 1 && facts.texts == 1
+        let path = test_ffmpeg()
+        if path.len() > 0 {
+            let order = read_order(b, m, t, body, { => false }, path, { _ => true })?
+            assert order.pictures.len() == 3 && order.pictures[0].grids.len() == 2 && order.texts() == 1
+        }
     }
 }
 
@@ -178,8 +189,8 @@ struct VideoAnswer { tokens: u64, embedding: Vec<f32> }
 @timeout(ms: 2400000)
 test "MP4 ffmpeg gives embeddings close to Google's for every known video" {
     provide { VideoDecoder, std.sys.Host, std.tasks.PoolTasks } {
-        let path = std.sys.Env.var("HAGEL_FFMPEG") ?? "known/ffmpeg"
-        if !std.sys.Fs.exists(path)? || !std.sys.Fs.exists("known/01-h264-24-10s.json")? {
+        let path = test_ffmpeg()
+        if path.len() == 0 || !std.sys.Fs.exists(path)? || !std.sys.Fs.exists("known/01-h264-24-10s.json")? {
             std.sys.Stdio.eprintln("SKIP MP4 ffmpeg embeddings: missing ffmpeg or known/")
             return
         }
@@ -237,6 +248,7 @@ test "MP4 memory leaves out cached files but counts memory files" {
 }
 
 layer FailedDecoder(starts: std.sync.Mutex<u64>, code: i32): Decoder {
+    fn close(_fd: i32) {}
     fn open(mut _c: Child, _path: [u8], _threads: u64) -> i32 { code }
     fn file(mut _c: Child, _bytes: [u8]) -> i32 { 0 }
     fn start(mut c: Child, _timestamp: i64) -> i32 {
@@ -371,6 +383,7 @@ test "MP4 takes only a static ffmpeg" {
 
 /// A child that ends with this code.
 layer EndedDecoder(code: i64): Decoder {
+    fn close(_fd: i32) {}
     fn open(mut _c: Child, _path: [u8], _threads: u64) -> i32 { if code == -4 { -4 } else { 0 } }
     fn file(mut _c: Child, _bytes: [u8]) -> i32 { 0 }
     fn start(mut _c: Child, _timestamp: i64) -> i32 { 0 }
@@ -403,9 +416,8 @@ test "MP4 names fragments and several edits, and says what helps" {
         let pieces = b.clone()
         let at = box_at(b, "udta") + 4
         for i in 0..4u64 { pieces[at + i] = b"mvex"[i] }
-        // As from an old iPhone: marked for fragments, but whole.
-        assert Result.err(try mp4(pieces, "url")) is .None
-        for x in b"\x00\x00\x00\x10moof\x00\x00\x00\x08mfhd" { pieces.push(x) }
+        assert mp4(pieces, "url")?.frames == 10
+        for byte in b"\x00\x00\x00\x08moof" { pieces.push(byte) }
         // A second index after the film, with its one edit twice. The first one is hidden.
         let start = box_at(b, "moov")
         let index = b[start..start + number(b, start, 4, true)]
@@ -431,8 +443,8 @@ test "MP4 names fragments and several edits, and says what helps" {
 @timeout(ms: 180000)
 test "MP4 ffmpeg reads a phone's MOV like the same film in MP4" {
     provide { VideoDecoder, std.sys.Host, std.tasks.PoolTasks } {
-        let path = std.sys.Env.var("HAGEL_FFMPEG") ?? "known/ffmpeg"
-        if !std.sys.Fs.exists(path)? || !std.sys.Fs.exists("known/mov/plain.mov")? {
+        let path = test_ffmpeg()
+        if path.len() == 0 || !std.sys.Fs.exists(path)? || !std.sys.Fs.exists("known/mov/plain.mov")? {
             std.sys.Stdio.eprintln("SKIP MP4 ffmpeg reads a phone's MOV: missing ffmpeg or known/mov/")
             return
         }

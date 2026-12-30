@@ -233,11 +233,11 @@ test "a picture between words gives nearly Google's embedding" {
 }
 
 test "words that touch are read as one text, and a picture parts them" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { VideoDecoder, std.sys.Host, std.tasks.PoolTasks } {
         let (b, m) = both()?
         let t = open_tokens(b, m)
         let file = std.sys.Fs.read("embeddinggemma-2/tests/pictures/small.png")?
-        let order = read_order(b, m, t, std.bytes.of_str(message([text_part("a red "), text_part("boat"), picture_part(file), picture_part(file), text_part("at sea")])), { => false })?
+        let order = read_order(b, m, t, std.bytes.of_str(message([text_part("a red "), text_part("boat"), picture_part(file), picture_part(file), text_part("at sea")])), { => false }, "", { _ => true })?
         // Google's code gives 2, 236746, 2604, 9909 for the first words and 502, 5442, 1 for the last.
         let want: Vec<u32> = [2, 236_746, 2604, 9909]
         for _ in 0..2u64 {

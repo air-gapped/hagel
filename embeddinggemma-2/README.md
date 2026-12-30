@@ -84,27 +84,24 @@ Set `sound` to a local WAV file. The supplied reference clip works from the chec
 
 ## Video
 
-Whole MP4 or MOV files are off by default. The ordinary image has no ffmpeg. For the media build, start with `HAGEL_FFMPEG=/full/path/to/ffmpeg dist/hagel-media` (use `/ffmpeg` in the image with ffmpeg). It must be a static program. Look for `"mp4":true` in the start line.
+Whole films are off by default. The ordinary image has no ffmpeg. Start the media build with
+`HAGEL_FFMPEG=/full/path/to/ffmpeg dist/hagel-media`. Use a static build (`/ffmpeg` in the video image).
 
-    {"type":"video_url","video_url":{"url":"data:video/mp4;base64,…"}}
+    {"type":"video_url","video_url":{"url":"data:video/x-msvideo;base64,…"}}
 
-Send MP4 or MOV (`data:video/quicktime` works too) with H.264 or H.265, up to 30 minutes, 108,000 frames and the area of 4096×2304 per frame. The 20,000,000-byte body limit still applies. Hagel samples one frame per second and keeps up to 32 evenly spaced samples. It ignores the sound track. Fragments and several edits are [not supported](video.md#sending-a-whole-mp4). All videos together may need up to [20 billion pixels of decoding](video.md#sending-a-whole-mp4). With MP4 on, give a four-CPU pod 2700 MiB. For a different selection, send JPEG frames.
+The small build takes H.264 and H.265 in MOV and MP4. The full build also takes AVI, MTS, MKV, WMV
+and other camera formats. Hagel samples once per second,
+keeps up to 32 evenly spaced samples and ignores audio. A film may last 30 minutes and hold 108,000
+frames of up to 4096×2304 pixels in area. The body limit is 20,000,000 bytes. Give a four-CPU pod
+2700 MiB. See [video limits and selection](video.md#sending-a-film).
 
-From the checkout, send two JPEG frames in playback order.
+To choose the frames yourself, send JPEGs in playback order, all the same size after turning upright.
+This always works without ffmpeg. Longer lists are sampled uniformly down to 32, keeping both ends.
 
-    frame1=embeddinggemma-2/tests/video/three-frame-0.jpg
-    frame2=embeddinggemma-2/tests/video/three-frame-1.jpg
-    curl -fsS http://127.0.0.1:8080/v1/embeddings --json @- <<END
-    {"input":[{"role":"user","content":[
-      {"type":"video_url","video_url":{"url":"data:video/jpeg;base64,$(base64 -w0 "$frame1"),$(base64 -w0 "$frame2")"}}
-    ]}]}
-    END
+    {"type":"video_url","video_url":{"url":"data:video/jpeg;base64,FRAME1,FRAME2"}}
 
-- Extract JPEG frames at the desired rate before sending. Hagel keeps up to 32 frames per video and samples longer lists uniformly, keeping both ends. Two videos of 32 frames each can share a call within the body and token limits. The retained frames in each video part must have the same size after EXIF orientation. The picture size limits apply to each frame.
-- Each retained frame uses up to 140 tokens plus two marks. The 8,192-token limit and `usage` include them. Video frames have their own count alongside the eight still pictures.
-- A call with video counts as long.
-
-See [media over HTTP](media-over-http.md) for client support and what fits in a call, and [video](video.md) for how video frames are processed.
+Each retained frame uses up to 140 tokens plus two marks within the 8,192-token limit.
+Frames count separately from still pictures. See [media over HTTP](media-over-http.md) for client support.
 
 ## Log and metrics
 

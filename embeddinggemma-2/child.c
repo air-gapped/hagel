@@ -23,7 +23,7 @@
 
 struct child {
     int pid, pipe, input, exe, landlock, limited;
-    int64_t deadline, end;
+    int64_t deadline, end, pts;
 };
 // A child that cannot be shut in ends with one of these. child.blood names them.
 enum { ALONE = 120, OOM, FILES, LIMITS, LANDLOCK, SECCOMP, EXEC };
@@ -195,9 +195,11 @@ int hagel_video_open(struct child *c, const char *path, size_t len, uint64_t wor
     return code;
 }
 
+void hagel_video_close(int fd) { close(fd); }
+
 int hagel_video_file(struct child *c, const void *file, size_t n) {
     if (c->input >= 0) close(c->input);
-    c->input = memfd_create("mp4", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+    c->input = memfd_create("video", MFD_CLOEXEC | MFD_ALLOW_SEALING);
     // Without the x bit a child cannot run the video as a program.
     if (c->input < 0 || (n && write(c->input, file, n) != (ssize_t)n) || fchmod(c->input, 0400) ||
         fcntl(c->input, F_ADD_SEALS, F_SEAL_WRITE | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL)) return -1;
@@ -208,12 +210,26 @@ int hagel_video_start(struct child *c, int64_t timestamp) {
     char at[32];
     snprintf(at, sizeof at, "%ldus", (long)timestamp);
     char *probe[] = { "ffmpeg", "-version", NULL };
-    char *args[] = { "ffmpeg", "-nostdin", "-v", "quiet", "-xerror", "-threads", "2",
-        "-filter_threads", "1", "-max_pixels", "9437184", "-codec_whitelist", "h264,hevc",
-        "-protocol_whitelist", "fd", "-ss", at, "-f", "mov", "-i", "fd:",
-        "-map", "0:V:0", "-frames:v", "1", "-vf", "scale=in_chroma_loc=center",
-        "-fps_mode", "passthrough", "-threads", "1", "-c:v", "rawvideo",
-        "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1", NULL };
+    char *list[] = { "ffmpeg", "-nostdin", "-v", "quiet", "-threads", "2", "-filter_threads", "1",
+        "-max_pixels", "9437184", "-copyts", "-fflags", "+genpts", "-protocol_whitelist", "fd", "-i", "fd:",
+        "-map", "0:v:0", "-c", "copy", "-copyinkf", "-copytb", "1", "-f", "framecrc", "pipe:1", NULL };
+    char *mp4[] = { "ffmpeg", "-nostdin", "-v", "quiet", "-xerror", "-threads", "2",
+        "-filter_threads", "1", "-max_pixels", "9437184", "-protocol_whitelist", "fd",
+        "-ss", at, "-f", "mov", "-i", "fd:", "-map", "0:V:0", "-frames:v", "1",
+        "-vf", "scale=in_chroma_loc=center", "-fps_mode", "passthrough", "-threads", "1",
+        "-c:v", "rawvideo", "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1", NULL };
+    // A demuxer can land late. Accept only the exact presentation timestamp.
+    char filter[96];
+    snprintf(filter, sizeof filter, "select=eq(pts\\,%ld),scale=in_chroma_loc=center", (long)c->pts);
+    char *pick[] = { "ffmpeg", "-ss", at, "-noaccurate_seek", "-nostdin", "-v", "quiet",
+        "-threads", "2", "-filter_threads", "1", "-max_pixels", "9437184", "-copyts",
+        "-protocol_whitelist", "fd", "-i", "fd:", "-map", "0:v:0", "-vf", filter,
+        "-frames:v", "1", "-fps_mode", "passthrough", "-threads", "1", "-c:v", "ppm",
+        "-pix_fmt", "rgb24", "-f", "image2pipe", "pipe:1", NULL };
+    // Omit all three seek arguments for a read from the beginning.
+    if (!timestamp) memmove(pick + 1, pick + 4, sizeof pick - 4 * sizeof *pick);
+    char **args = timestamp == -2 ? list : timestamp < 0 ? probe :
+        c->pts == INT64_MIN ? mp4 : pick;
     int ends[2], parent = getpid();
     int64_t start = now_ms();
     if (start >= c->end) return -3;
@@ -224,7 +240,7 @@ int hagel_video_start(struct child *c, int64_t timestamp) {
     if (input < 0) return -1;
     if (pipe2(ends, O_CLOEXEC)) { close(input); return -1; }
     int pid = fork();
-    if (!pid) run(input, ends[1], c->exe, c->landlock, parent, timestamp < 0 ? probe : args);
+    if (!pid) run(input, ends[1], c->exe, c->landlock, parent, args);
     close(input);
     close(ends[1]);
     if (pid < 0) { close(ends[0]); return -1; }

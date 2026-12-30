@@ -57,7 +57,7 @@ fn Order.add(mut o: Order, move list: Vec<u32>, gone: || -> bool) fails { hagel.
 }
 
 /// "input" is a text, a list of texts, a list of token numbers, a list of such lists, or a list of one message.
-fn read_order(b: [u8], m: hagel.Model, t: Tokens, body: [u8], gone: || -> bool, mp4_enabled: bool = false) -> Order fails { hagel.Wrong, std.json.Bad } {
+fn read_order(b: [u8], m: hagel.Model, t: Tokens, body: [u8], gone: || -> bool, ffmpeg: str, room: |u64| -> bool) -> Order needs { Decoder, std.tasks.Tasks } fails { hagel.Wrong, std.json.Bad, NoRoom } {
     let c = std.json.Cursor.new(body)
     if !(c.kind()? is .Object) { fail hagel.wrong("the body must be a JSON object", "body") }
     let name = c.str_or("model", NAME)?
@@ -99,7 +99,7 @@ fn read_order(b: [u8], m: hagel.Model, t: Tokens, body: [u8], gone: || -> bool, 
                         if !m.media { fail hagel.wrong(ONLY_TEXT, "input") }
                         if o.ids.len() + numbers.len() > 0 { fail hagel.wrong(ALONE, "input") }
                         message = true
-                        let ids = read_message(b, m, t, one, mut o, gone, mp4_enabled)?
+                        let ids = read_message(b, m, t, one, mut o, gone, ffmpeg, room)?
                         o.add(move ids, gone)?
                     }
                     _ => fail hagel.wrong(takes(m), "input")
@@ -137,11 +137,23 @@ fn Order.add_picture(mut o: Order, mut ids: Vec<u32>, move picture: Picture, tok
 }
 
 /// Read words that touch as one text. Media part them and leave slots at their places.
-fn read_message(b: [u8], m: hagel.Model, t: Tokens, c: std.json.Cursor, mut order: Order, gone: || -> bool, mp4_enabled: bool) -> Vec<u32> fails { hagel.Wrong, std.json.Bad } {
+fn read_message(b: [u8], m: hagel.Model, t: Tokens, c: std.json.Cursor, mut order: Order, gone: || -> bool, ffmpeg: str, room: |u64| -> bool) -> Vec<u32> needs { Decoder, std.tasks.Tasks } fails { hagel.Wrong, std.json.Bad, NoRoom } {
     if c.str_or("role", "user")? != "user" { fail hagel.wrong("role must be user, or left out", "input") }
     let .Some(content) = c.opt_field("content")? else { fail hagel.wrong(TEXT_AND_MEDIA, "input") }
     if !(content.kind()? is .Array) { fail hagel.wrong(TEXT_AND_MEDIA, "input") }
-    let parts = embeddinggemma_2.parts.read_parts(content, mp4_enabled)?
+    let parts = embeddinggemma_2.parts.read_parts(content, ffmpeg.len() > 0)?
+    let film = parts.any({ p => p is .Film(_) })
+    let decoder = Child {}
+    if film {
+        if !room(answer_size(1, order.size, order.base64)) { fail NoRoom {} }
+        open_decoder(mut decoder, ffmpeg, gone)?
+    }
+    // Keep each handle for its seeks. The decoder owns the current one.
+    let inputs: Vec<i32> = []
+    defer {
+        for i in 0..inputs.len() { if inputs[i] >= 0 { Decoder.close(inputs[i]) } }
+        if film { Decoder.stop(mut decoder) }
+    }
     let ids: Vec<u32> = [FIRST_TOKEN]
     let words = ""
     let i = 0u64
@@ -186,12 +198,15 @@ fn read_message(b: [u8], m: hagel.Model, t: Tokens, c: std.json.Cursor, mut orde
                     order.add_picture(mut ids, move picture, VIDEO_TOKEN)?
                 }
             }
-            .Mp4(file) => {
+            .Film(file) => {
                 let param = "input[0].content[${i - 1}].video_url.url"
-                let v = mp4(file, param)?
+                if Decoder.file(mut decoder, file) != 0 { fail hagel.wrong("cannot open the video in memory", param) }
+                let v = film_index(mut decoder, file, param, gone)?
+                inputs.push(decoder.input)
+                decoder.input = -1
                 order.video_work = v.check_work(param, order.video_work)?
                 let (w, h) = v.size
-                let picture = Picture { at: ids.len() + 1, tokens: tokens_of(w, h, 1, FRAME_BUDGET), way: 1, size: v.size, budget: FRAME_BUDGET, param, file: move file, movie: .Some(move v) }
+                let picture = Picture { at: ids.len() + 1, tokens: tokens_of(w, h, 1, FRAME_BUDGET), way: 1, size: v.size, budget: FRAME_BUDGET, param, file: [], movie: .Some(move v) }
                 order.add_picture(mut ids, move picture, VIDEO_TOKEN)?
             }
             .Text(_) => ()
@@ -200,6 +215,8 @@ fn read_message(b: [u8], m: hagel.Model, t: Tokens, c: std.json.Cursor, mut orde
     add_text(b, t, m, std.bytes.of_str(words), mut ids)
     if ids.len() == 1 { fail hagel.wrong("an input is empty", "input") }
     ids.push(LAST_TOKEN)
+    if ids.len() > MAX_TOKENS { fail hagel.wrong("an input is longer than $MAX_TOKENS tokens", "input") }
+    if film { prepare_videos(mut decoder, mut order.pictures, mut inputs, mut order.video_work, gone)? }
     ids
 }
 
@@ -286,7 +303,8 @@ fn answer_size(texts: u64, size: u64, base64: bool) -> u64 { 200 + texts * (60 +
 /// room sets aside so many bytes for the answer, or says no. gone says whether the caller has hung up: asked for each text when its numbers are made, and then before each layer.
 fn answer(b: [u8], m: hagel.Model, t: Tokens, body: [u8], mut facts: Facts, room: |u64| -> bool, gone: || -> bool, ffmpeg: str = "") -> http.Response needs { std.tasks.Tasks, Decoder } {
     facts.unknown = hagel.unknown_fields(body, { f => f.key_eq("input") || f.key_eq("model") || f.key_eq("dimensions") || f.key_eq("encoding_format") || f.key_eq("user") || f.key_eq("messages") })
-    let order = try { read_order(b, m, t, body, gone, ffmpeg.len() > 0)? } catch {
+    let order = try { read_order(b, m, t, body, gone, ffmpeg, room)? } catch {
+        NoRoom {} => return hagel.overloaded()
         hagel.Wrong { say, param } => {
             facts.wrong = say.clone()
             return hagel.refuse(if param == "model" { 404 } else if param == "" { 499 } else { 400 }, hagel.wrong(say, param))
@@ -307,16 +325,7 @@ fn answer(b: [u8], m: hagel.Model, t: Tokens, body: [u8], mut facts: Facts, room
         if list.len() > facts.longest { facts.longest = list.len() }
     }
     let bytes = answer_size(order.ids.len(), order.size, order.base64)
-    if !room(bytes) { return hagel.overloaded() }
-    if order.video_work > 0 {
-        let ready = prepare_videos(ffmpeg, mut order.pictures, gone) catch {
-            hagel.Wrong { say, param } => {
-                facts = Facts { wrong: say.clone(), unknown: facts.unknown.clone() }
-                return hagel.refuse(if param == "" { 499 } else { 400 }, hagel.wrong(say, param))
-            }
-        }
-        if !ready { return hagel.overloaded() }
-    }
+    if order.video_work == 0 && !room(bytes) { return hagel.overloaded() }
     // The right size from the start: a text that grows by doubling would take more than was set aside.
     let out = std.text.Builder.with_capacity(bytes)
     out.push_str("{\"object\":\"list\",\"data\":[")
