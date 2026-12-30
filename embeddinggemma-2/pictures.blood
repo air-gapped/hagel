@@ -9,6 +9,7 @@ const MAX_PIXELS: u64 = 25_000_000
 const MAX_SIDE: u32 = 65_535
 const NO_PICTURE: str = "a picture must be a whole PNG, JPEG, WebP or GIF file"
 const NO_FRAME: str = "a video frame must be a whole JPEG file"
+const PDF_PAGES: str = "Send PDF pages as PNG or JPEG."
 
 /// A picture's file, its place and number of tokens in the input, and its EXIF mark for the way up, 1 to 8.
 struct Picture { file: Vec<u8>, at: u64, tokens: u64, way: u64, size: (u32, u32), budget: u64, param: str }
@@ -21,6 +22,7 @@ fn let_in(f: [u8]) -> bool {
 }
 
 fn picture_file(move file: Vec<u8>, at: u64, budget: u64 = PICTURE_BUDGET, param: str = "input") -> Picture fails { hagel.Wrong } {
+    if file[..].starts_with(b"%PDF-") { fail hagel.wrong(PDF_PAGES, param) }
     let advice = if budget == FRAME_BUDGET { NO_FRAME } else { NO_PICTURE }
     if !let_in(file) { fail hagel.wrong(advice, param) }
     let head = image.inspect(file, picture_caps()) catch {

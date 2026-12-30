@@ -14,7 +14,7 @@ fn about(media: bool, limits: hagel.Limits) -> hagel.About {
     hagel.About {
         name: NAME, origin: MODEL_ORIGIN, owner: "google", file: MODEL_FILE, format: MODEL_FORMAT,
         sha256: MODEL_SHA256, license: MODEL_LICENSE, version: VERSION, paths: [PATH],
-        takes: if media { "text and pictures" } else { "text" },
+        takes: if media { "text, pictures, sound and video" } else { "text" },
         start_fields: move extra.out, limit_fields: ",\"pictures\":$pictures", limits: limits.clone(),
         drain_ms: 20_000, response_bytes: 64_000_000,
         counters: [("hagel_tokens_total", "Tokens worked on"), ("hagel_texts_total", "Texts worked on"), ("hagel_pictures_total", "Pictures worked on")]
@@ -22,10 +22,10 @@ fn about(media: bool, limits: hagel.Limits) -> hagel.About {
 }
 
 /// What is worth knowing about a request for embeddings, but not what it says.
-struct Facts { texts: u64 = 0, pictures: u64 = 0, sounds: u64 = 0, frames: u64 = 0, tokens: u64 = 0, longest: u64 = 0, size: u64 = 0, base64: bool = false, wrong: str = "", room: u64 = 0 }
+struct Facts { texts: u64 = 0, pictures: u64 = 0, sounds: u64 = 0, frames: u64 = 0, tokens: u64 = 0, longest: u64 = 0, size: u64 = 0, base64: bool = false, wrong: str = "", room: u64 = 0, unknown: str = "" }
 
 fn Facts.fields(f: Facts) -> str {
-    if f.wrong.len() > 0 { return "" }
+    if f.wrong.len() > 0 { return f.unknown.clone() }
     let l = hagel.Line { out: "" }
     l.number("texts", f.texts)
     if f.pictures > 0 { l.number("pictures", f.pictures) }
@@ -35,5 +35,6 @@ fn Facts.fields(f: Facts) -> str {
     l.number("longest", f.longest)
     l.number("dimensions", f.size)
     l.text("encoding", if f.base64 { "base64" } else { "float" })
+    l.out.push(f.unknown)
     l.out
 }

@@ -24,6 +24,19 @@ struct Sound { file: Vec<u8>, samples: Vec<f32>, at: u64, tokens: u64, param: st
 
 fn takes(m: hagel.Model) -> str { if m.media { TEXT_AND_MEDIA } else { ONLY_TEXT } }
 
+/// Names for the log only. A scan that fails leaves the usual answer to read_order.
+fn unknown_fields(body: [u8]) -> str {
+    let c = std.json.Cursor.new(body)
+    let names: Vec<str> = []
+    while names.len() < 3 {
+        let .Some(f) = c.next_field() catch { std.json.Bad { .. } => break } else { break }
+        if f.key_eq("input") || f.key_eq("model") || f.key_eq("dimensions") || f.key_eq("encoding_format") || f.key_eq("user") || f.key_eq("messages") { continue }
+        let name = f.key_str() catch { std.json.Bad { .. } => break }
+        names.push(name[0..name.floor_char_boundary(64)].clone())
+    }
+    if names.is_empty() { "" } else { ",\"unknown_fields\":${std.json.encode(names)}" }
+}
+
 /// Looks at the first input's part types without reading any media data.
 fn has_media(body: [u8]) -> bool fails { std.json.Bad } {
     let input = std.json.Cursor.new(body).field("input")?
@@ -247,8 +260,12 @@ fn check_length(text: str) fails { hagel.Wrong } { if text.len() > MAX_BYTES { f
 
 fn check_text(m: hagel.Model, text: str) fails { hagel.Wrong } {
     let raw: [u8] = text
+    let pdf = "data:application/pdf"
+    if raw.len() >= pdf.len() && std.bytes.eq_ignore_ascii_case(raw, 0, pdf.len(), pdf) {
+        fail hagel.wrong(if m.media { PDF_PAGES } else { "$PDF_PAGES Use dist/hagel-media." }, "input")
+    }
     // Without this an image would be embedded as the letters of its base64.
-    for kind in ["data:image/", "data:audio/", "data:video/", "data:application/pdf"] {
+    for kind in ["data:image/", "data:audio/", "data:video/"] {
         if raw.len() >= kind.len() && std.bytes.eq_ignore_ascii_case(raw, 0, kind.len(), kind) { fail hagel.wrong(takes(m), "input") }
     }
 }
@@ -258,6 +275,7 @@ fn answer_size(texts: u64, size: u64, base64: bool) -> u64 { 200 + texts * (60 +
 
 /// room sets aside so many bytes for the answer, or says no. gone says whether the caller has hung up: asked for each text when its numbers are made, and then before each layer.
 fn answer(b: [u8], m: hagel.Model, t: Tokens, body: [u8], mut facts: Facts, room: |u64| -> bool, gone: || -> bool) -> http.Response needs { std.tasks.Tasks } {
+    facts.unknown = unknown_fields(body)
     let order = try { read_order(b, m, t, body, gone)? } catch {
         hagel.Wrong { say, param } => {
             facts.wrong = say.clone()
@@ -288,7 +306,7 @@ fn answer(b: [u8], m: hagel.Model, t: Tokens, body: [u8], mut facts: Facts, room
         let made = if order.pictures.len() == 0 && order.sound is .None { embed_for(b, m, order.ids[i], gone) } else {
             embed_mixed(b, m, order.ids[i], std.mem.replace(mut order.pictures, []), std.mem.replace(mut order.sound, .None), gone) catch {
                 hagel.Wrong { say, param } => {
-                    facts = Facts { wrong: say.clone() }
+                    facts = Facts { wrong: say.clone(), unknown: facts.unknown.clone() }
                     return hagel.refuse(400, hagel.wrong(say, param))
                 }
             }

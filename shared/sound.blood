@@ -12,7 +12,7 @@ fn check_sound_rate(rate: u32) fails { WrongSound } {
 }
 
 fn sound_too_long(most_seconds: u64) -> WrongSound {
-    WrongSound { say: "The sound is longer than $most_seconds seconds." }
+    WrongSound { say: "The sound is longer than $most_seconds seconds. Cut it to $most_seconds seconds or less." }
 }
 
 // The WAV decoder has no probe or size limit. Walk just the chunk sizes and the

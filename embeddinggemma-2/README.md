@@ -18,10 +18,12 @@ Run `dist/hagel` for text or `dist/hagel-media` for the media calls below. With 
 | `dimensions` | 768, 512, 256, 128 |
 | `encoding_format` | float, base64 |
 
-PDF gets status 400. Another name than `embeddinggemma-2` in `model` gets status 404. The model name is optional, and there is no login.
+Send PDF pages as PNG or JPEG. Another name than `embeddinggemma-2` in `model` gets status 404. The model name is optional, and there is no login.
 Token numbers must come from this model's own tokenizer. They get status 400 without its first (2) and last (1) token. LangChain's `OpenAIEmbeddings` sends OpenAI's numbers unless told otherwise. Set `model="embeddinggemma-2"` and `check_embedding_ctx_length=False`.
 Put the model's task words first. Use `task: search result | query: ` for a question and `title: none | text: ` for a document. Replace `none` with its title if it has one.
-Fields hagel does not know are ignored.
+Hagel ignores fields it does not know and lists up to three of their names in `unknown_fields` in the request log.
+
+LiteLLM refuses `dimensions` for this model on its own. Pass `extra_body={"dimensions": 128}` to `litellm.embedding`, or send `"extra_body":{"dimensions":128}` in a call to the LiteLLM proxy.
 
 ## Limits
 

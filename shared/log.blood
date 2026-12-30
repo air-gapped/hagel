@@ -88,7 +88,8 @@ fn log_request(meta: http.RequestMeta, method: str, path: str, status: u16, deta
     l.ms("ms", whole)
     if details is .Some((fields, error)) {
         l.ms("wait_ms", std.u64.saturating_sub(whole, work_ns))
-        if error.len() > 0 { l.text("error", error) } else { l.out.push(fields) }
+        if error.len() > 0 { l.text("error", error) }
+        l.out.push(fields)
     }
     l.write()
 }

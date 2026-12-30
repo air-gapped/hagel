@@ -15,6 +15,8 @@ Build a program, then start it and ask it something. For EmbeddingGemma 2:
     dist/hagel &
     curl http://127.0.0.1:8080/v1/embeddings -d '{"input": "a red boat"}'
 
+If port 8080 is busy, start with `HAGEL_LISTEN_PORT=18080 dist/hagel` and use port 18080 in the URLs. The same setting works with `dist/hagel-media`.
+
 Each program's page has its calls. Every program also answers these.
 
 | Call | Gives |

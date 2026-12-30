@@ -89,6 +89,27 @@ test "a request gets one embedding per text, in order and in the size asked for"
     }
 }
 
+test "a call logs at most three unknown field names without changing its answer" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let b = std.sys.Fs.read(MODEL)?
+        let m = hagel.open_model(b)?
+        let t = open_tokens(b, m)
+        let plain = Facts {}
+        let marked = Facts {}
+        let long = "a".repeat(63)
+        let good = r#"{"\u006dodel":"embeddinggemma-2","input":"a","user":"reader"}"#
+        let extra = r#""dimesions":256,"$long\u00e5":true,"odd\u0020field":{"secret":1},"fourth":null"#
+        let extra = extra.replace(r#"$long"#, long)
+        let call = "${good[0..good.len() - 1]},$extra}"
+        let want = answer(b, m, t, good, mut plain, { _ => true }, { => false })
+        let got = answer(b, m, t, call, mut marked, { _ => true }, { => false })
+        assert want.status == 200 && got.status == 200
+        assert want.body is .Text(a) && got.body is .Text(b) && a == b
+        assert !plain.fields().contains("unknown_fields")
+        assert marked.fields().ends_with(",\"unknown_fields\":[\"dimesions\",\"$long\",\"odd field\"]")
+    }
+}
+
 test "a bad request is refused and never stops the program" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let b = std.sys.Fs.read(MODEL)?
@@ -108,11 +129,14 @@ test "images, audio and video are refused with a clear message" {
         let b = std.sys.Fs.read(MODEL)?
         let m = hagel.open_model(b)?
         let t = open_tokens(b, m)
-        for input in [r#"[{"type":"image_url","image_url":{"url":"data:image/png;base64,AA"}}]"#, r#"{"type":"input_audio"}"#, r#""data:image/png;base64,AA""#, r#"["a","data:audio/wav;base64,AA"]"#, r#""data:video/mp4;base64,AA""#, r#""DATA:Image/PNG;base64,AA""#, r#""data:application/pdf;base64,AA""#] {
+        for input in [r#"[{"type":"image_url","image_url":{"url":"data:image/png;base64,AA"}}]"#, r#"{"type":"input_audio"}"#, r#""data:image/png;base64,AA""#, r#"["a","data:audio/wav;base64,AA"]"#, r#""data:video/mp4;base64,AA""#, r#""DATA:Image/PNG;base64,AA""#] {
             let facts = Facts {}
             assert answer(b, m, t, std.bytes.of_str("{\"input\":$input}"), mut facts, { _ => true }, { => false }).status == 400
             assert facts.wrong == ONLY_TEXT
         }
+        let facts = Facts {}
+        assert answer(b, m, t, r#"{"input":"data:application/pdf;base64,AA"}"#, mut facts, { _ => true }, { => false }).status == 400
+        assert facts.wrong.contains("Send PDF pages as PNG or JPEG.")
         for input in ["https://example.org/cat.png", "Data: 3 of 4", "data:", "ååååååååååå", "日日日日日日日日"] {
             let facts = Facts {}
             assert answer(b, m, t, std.bytes.of_str("{\"input\":\"$input\"}"), mut facts, { _ => true }, { => false }).status == 200
