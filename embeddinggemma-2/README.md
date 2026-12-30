@@ -61,7 +61,7 @@ From the checkout, this prints `768`, the length of one embedding. Set `picture`
 - Send a PNG, JPEG, WebP or GIF in the call. Hagel uses the first picture of a GIF. It fetches nothing from the web and turns a picture upright by its EXIF mark.
 - One message per call, with up to 8 pictures and words in any order.
 - A picture may hold 25,000,000 pixels, or 12,500,000 with 16 bits a colour, and no side over 65,535. It costs up to 282 of the 8,192 tokens. `usage` counts them.
-- Large or small, a picture takes about 6 seconds with four CPUs of an Intel Core Ultra 9 285H. A large picture can use up to 250 MB while it is worked on, its call included.
+- Large or small, a picture takes about 6 seconds with four CPUs of an Intel Core Ultra 9 285H, and about 22 with four CPUs of a busy server from 2017, whose processor does AVX2 in two halves. A large picture can use up to 250 MB while it is worked on, its call included.
 - On four CPUs hagel works on three picture calls at once and gets through 8 to 12 pictures a minute. Allow the queue wait plus time for the work in your client and proxy. Shutdown can cut the wait short.
 - A call with a picture always counts as long. Hagel adds no task words.
 
