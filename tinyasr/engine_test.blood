@@ -25,6 +25,12 @@ test "the model lists each language once and stops between layers" {
         let e = open_engine(b)?
         let codes = languages(e)
         assert codes.len() == 75
+        for r in e.routes {
+            if r.code == "en" { assert e.models[r.model].langs[1].code == "ru" }
+            if r.code == "en" || r.code == "es" { assert e.models[r.model].has_head() }
+            if r.code == "sv" { assert !e.models[r.model].has_head() }
+            if r.code == "bn" { assert e.models[r.model].langs[0].code == "gu" }
+        }
         for i in 0..codes.len() {
             for j in 0..i { assert codes[i] != codes[j] }
         }
@@ -52,4 +58,60 @@ test "the recording uses the language's quotes and sentence ending" {
     assert write_out([c], "zh") == "你好。"
     let d = Word { text: "終わり。", start: 0.0, end: 0.4, join: false }
     assert write_out([d], "ja") == "終わり。"
+}
+
+test "the final speech frame is complete and followed by 800 ms of silence" {
+    let a = Vec.filled<f32>(641, 1.0)
+    let input = padded(a, [0u64, 1u64])
+    assert input.len() == 1280 + 12800
+    assert input[640] == 1.0
+    assert input[641] == 0.0
+    assert padded(a[..640], [0u64]).len() == 640 + 12800
+}
+
+test "long quiet stretches keep their edges and the original frame numbers" {
+    let mask = Vec.filled<bool>(80, false)
+    mask[30] = true
+    mask[75] = true
+    let frames = kept(80, mask)
+    assert frames[0] == 5
+    assert frames[25] == 30
+    assert frames[45] == 50
+    assert frames[46] == 55
+    assert frames[frames.len() - 1] == 79
+    assert kept(80, []).len() == 80
+}
+
+test "the end head needs 240 ms quiet with another 240 ms of lookahead" {
+    let v = Vec.filled<bool>(25, false)
+    v[0] = true
+    v[12] = true
+    assert pause(v, 0) == 19
+    assert pause(v[..7], 0) == 7
+    assert pause(v[..6], 0) == 0
+}
+
+test "the limit starts at the first voice and three seconds of quiet ends a sentence" {
+    let v = Vec.filled<bool>(580, true)
+    for i in 0..50 { v[i] = false }
+    assert boundary(v, v.len()) == (550u64, false)
+    for i in 90..164 { v[i] = false }
+    assert boundary(v, v.len()) == (550u64, false)
+    v[164] = false
+    assert boundary(v, v.len()) == (165u64, true)
+    assert boundary([], 600) == (600u64, false)
+}
+
+test "the last sentence takes priority over a longer gap at the time limit" {
+    let l = tinyasr.langs.Lang.new("en")
+    let t = [
+        tinyasr.model.Token { id: 0, frame: 5 },
+        tinyasr.model.Token { id: 1, frame: 10 },
+        tinyasr.model.Token { id: 2, frame: 20 },
+        tinyasr.model.Token { id: 3, frame: 60 },
+    ]
+    let ws = tinyasr.text.words(["▁One", ".", "▁Two", "▁three"], t, 0.0)
+    assert split(ws, l) == (1u64, 15u64, 25u64)
+    ws[0].w = "One"
+    assert split(ws, l) == (2u64, 40u64, 100u64)
 }

@@ -79,16 +79,10 @@ pub struct Zap {
 /// Frequencies in the encoding of a relative position.
 const FREQS: u64 = 64
 
-fn power(x: [f32]) -> f32 {
-    let s: f32 = 0.0
-    for v in x { s += v * v }
-    s
-}
-
 fn RmsNorm.apply(n: RmsNorm, mut x: [f32], d: u64) {
     let inv: f32 = 1.0 / d.to_f32()
     for r in 0..x.len() / d {
-        let s = power(x[r * d..(r + 1) * d])
+        let s = tinyasr.num.squares(x[r * d..(r + 1) * d], [])
         tinyasr.num.scale(mut x[r * d..(r + 1) * d], n.scale / (s * inv + n.eps2).sqrt())
     }
 }
@@ -97,7 +91,7 @@ fn SeqNorm.apply(n: SeqNorm, mut x: [f32], d: u64) {
     let inv: f32 = 1.0 / d.to_f32()
     let run = n.sum
     for r in 0..x.len() / d {
-        run += power(x[r * d..(r + 1) * d]) * inv
+        run += tinyasr.num.squares(x[r * d..(r + 1) * d], []) * inv
         let len = n.frames + (r + 1).to_f32()
         tinyasr.num.scale(mut x[r * d..(r + 1) * d], n.scale * (len / run.max(0.000000000001)).sqrt() + n.offset)
     }
@@ -110,7 +104,7 @@ fn positions(t: u64) -> Vec<f32> needs { std.tasks.Tasks } {
     let lo = low.ln()
     let hi = (1.0 + low).ln()
     let c = Vec.filled<f64>(FREQS, 0.0)
-    for k in 1..FREQS { c[k] = 3.141592653589793 * ((lo + (hi - lo) * k.to_f64() / (FREQS - 1).to_f64()).exp() - low) }
+    for k in 1..FREQS { c[k] = 3.141592653589793 * (2.718281828459045f64.pow(lo + (hi - lo) * k.to_f64() / (FREQS - 1).to_f64()) - low) }
     let wl = Vec.filled<f64>(FREQS, 0.0)
     let wr = Vec.filled<f64>(FREQS, 0.0)
     for k in 0..FREQS {
@@ -240,14 +234,7 @@ fn Attention.one_head(a: Attention, hh: u64, qkp: [f32], rel: [f32], v: [f32], t
     let qdim = a.heads * qd
     let w = 2 * qdim + a.heads * pd
     let lags = 2 * t - 1
-    let q = Vec.with_capacity<f32>(t * qd)
-    let k = Vec.with_capacity<f32>(t * qd)
-    for i in 0..t {
-        tinyasr.num.append(mut q, qkp[i * w + hh * qd..i * w + (hh + 1) * qd])
-        tinyasr.num.append(mut k, qkp[i * w + qdim + hh * qd..i * w + qdim + (hh + 1) * qd])
-    }
-    tinyasr.num.scale(mut k, 1.0 / qd.to_f32().sqrt())
-    let s = tinyasr.linear.Packed.from_rows(k, t, qd).times(b"", q, t, [])
+    let s = scores(qkp, t, w, qd, qdim, hh * qd)
     let p = rel[hh * pd * lags..(hh + 1) * pd * lags]
     let at = Vec.filled<f32>(t, 0.0)
     for i in 0..t {
@@ -404,4 +391,27 @@ pub fn Zap.load(w: tinyasr.tensors.Tensors) -> Zap fails { tinyasr.tensors.Wrong
         ds_max,
         out_ds,
     }
+}
+
+test "normalization accumulates eight separate sums of squares" {
+    let v = [10000.0f32; 17]
+    for i in 1..17 { v[i] = 1.0 }
+    v[1] = 2.0
+    v[9] = 2.0
+    assert tinyasr.num.squares(v, []) == 100000008.0
+}
+
+fn scores(qkp: [f32], t: u64, w: u64, qd: u64, qdim: u64, from: u64) -> Vec<f32> {
+    let q = Vec.with_capacity<f32>(t * qd)
+    for i in 0..t {
+        let j = i * w + from
+        tinyasr.num.append(mut q, qkp[j..j + qd])
+    }
+    tinyasr.num.scale(mut q, 1.0 / qd.to_f32().sqrt())
+    tinyasr.linear.Packed.from_rows_at(qkp, w, qdim + from, t, qd).times(b"", q, t, [])
+}
+
+test "attention scales the query before the product" {
+    let v = [0.3f32, 0.0f32, 0.0f32, 1.3f32, 0.0f32, 0.0f32]
+    assert scores(v, 1, 6, 3, 3, 0)[0].to_bits() == 0x3e669212u32
 }

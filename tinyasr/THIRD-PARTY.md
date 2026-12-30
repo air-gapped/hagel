@@ -7,6 +7,11 @@ weight reader and packing, feature extraction, Zipformer and Zapformer,
 numerical kernels, language and text handling, ONNX reader, voice detection
 and recording splitter. See Blood's THIRD-PARTY-NOTICES.md for its runtime.
 
+The pause and context rules in the engine follow TinyASR's file.rs. The log
+and trigonometric approximations use polynomial coefficients from Arm
+Optimized Routines (logf and sincosf, MIT OR Apache-2.0 WITH
+LLVM-exception), Copyright Arm Limited.
+
 [MODEL](MODEL) identifies both embedded files and their licences. The
 recognisers' authors report training mainly on
 [YODAS v3](https://huggingface.co/datasets/espnet/yodas3) (CC BY 3.0).

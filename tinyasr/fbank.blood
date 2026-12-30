@@ -75,7 +75,7 @@ fn Fbank.frame(fb: Fbank, x: [f32], off: u64, i: u64, mut out: [f32]) {
         while s < 0 || s >= n { s = if s < 0 { -s - 1 } else { 2 * n - 1 - s } }
         w[j] = x[s.to_u64() - off]
     }
-    let mean = tinyasr.num.total(w) / 400.0
+    let mean = tinyasr.num.ordered(w) / 400.0
     for j in 0..LEN { w[j] -= mean }
     let j = LEN - 1
     while j > 0 {
@@ -83,11 +83,13 @@ fn Fbank.frame(fb: Fbank, x: [f32], off: u64, i: u64, mut out: [f32]) {
         j -= 1
     }
     w[0] -= 0.97 * w[0]
-    let re: [f32; 512] = [0.0f32; 512]
-    let im: [f32; 512] = [0.0f32; 512]
-    for j in 0..LEN { re[j] = w[j] * fb.window[j] }
-    fft(fb.turn, mut re, mut im)
-    for k in 0..FFT / 2 { re[k] = re[k] * re[k] + im[k] * im[k] }
+    let re = [0.0f32; 256]
+    let im = [0.0f32; 256]
+    for j in 0..LEN / 2 {
+        re[j] = w[2 * j] * fb.window[2 * j]
+        im[j] = w[2 * j + 1] * fb.window[2 * j + 1]
+    }
+    spectrum(fb.turn, mut re, mut im)
     for b in 0..BINS {
         let first = fb.mel[b].first
         let n = fb.mel[b].w.len()
@@ -108,11 +110,12 @@ pub fn Fbank.frames(fb: Fbank, x: [f32], off: u64, lo: u64, hi: u64) -> Vec<f32>
     out
 }
 
-/// In place, on 512 points.
-pub fn fft(turn: [f32], mut re: [f32; 512], mut im: [f32; 512]) {
+/// Even and odd samples share a complex FFT of half the length.
+fn spectrum(turn: [f32], mut re: [f32; 256], mut im: [f32; 256]) {
+    let half = FFT / 2
     let j: u64 = 0
-    for i in 1..FFT {
-        let bit = FFT >> 1
+    for i in 1..half {
+        let bit = half >> 1
         while j & bit != 0 {
             j = j ^ bit
             bit = bit >> 1
@@ -127,10 +130,10 @@ pub fn fft(turn: [f32], mut re: [f32; 512], mut im: [f32; 512]) {
         }
     }
     let len: u64 = 2
-    while len <= FFT {
+    while len <= half {
         let step = FFT / len
         let s: u64 = 0
-        while s < FFT {
+        while s < half {
             for k in 0..len / 2 {
                 let c = turn[2 * k * step]
                 let d = turn[2 * k * step + 1]
@@ -147,8 +150,40 @@ pub fn fft(turn: [f32], mut re: [f32; 512], mut im: [f32; 512]) {
         }
         len = len * 2
     }
+    // Recover both halves of the real spectrum in pairs.
+    re[0] = (re[0] + im[0]) * (re[0] + im[0])
+    for k in 1..half / 2 {
+        let j = half - k
+        let er = 0.5 * (re[k] + re[j])
+        let ei = 0.5 * (im[k] - im[j])
+        let odd_r = 0.5 * (im[k] + im[j])
+        let odd_i = 0.5 * (re[j] - re[k])
+        let (c, s) = (turn[2 * k], turn[2 * k + 1])
+        let tr = odd_r * c - odd_i * s
+        let ti = odd_r * s + odd_i * c
+        re[k] = (er + tr) * (er + tr) + (ei + ti) * (ei + ti)
+        re[j] = (er - tr) * (er - tr) + (ti - ei) * (ti - ei)
+    }
+    let q = half / 2
+    re[q] = re[q] * re[q] + im[q] * im[q]
 }
 
 test "half a second gives 50 frames" {
     assert num_frames(8000) == 50
+}
+
+test "real spectrum keeps the x86 order before quantization" {
+    let re = [0.0f32; 256]
+    let im = [0.0f32; 256]
+    for i in 0..200u64 {
+        re[i] = (i % 13).to_f32() - 6.0
+        im[i] = (i % 7).to_f32() - 3.0
+    }
+    spectrum(turns(), mut re, mut im)
+    assert re[1].to_bits() == 0x43e2d076u32
+    assert re[2].to_bits() == 0x430153b8u32
+}
+
+test "the mel logarithm rounds like logf before quantization" {
+    assert tinyasr.num.log(1579.0).to_bits() == 0x40ebaa5eu32
 }

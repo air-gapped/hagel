@@ -1,4 +1,5 @@
-// Changed from blood-stt, ears/whole.blood (Apache-2.0).
+// Changed from blood-stt, ears/whole.blood and ears/session.blood (Apache-2.0).
+// Pause and context rules adapted from TinyASR src/file.rs (Apache-2.0).
 namespace tinyasr
 
 pub struct Word { pub text: str, pub start: f64, pub end: f64, pub join: bool }
@@ -29,6 +30,9 @@ pub fn open_engine(b: [u8]) -> Engine fails { tinyasr.tensors.Wrong } {
         let (on, off) = (m.vad_on, m.vad_off)
         for k in 0..m.langs.len() {
             let code = language(m.langs[k].code)
+            // Select the same multilingual recognizers regardless of archive order.
+            if code == "en" && banks[i].name != "en-ru-uk.index" { continue }
+            if code == "bn" && banks[i].name != "gu-bn-pa-si-or-as.index" { continue }
             let seen = false
             for r in routes { if r.code == code { seen = true } }
             if !seen { routes.push(Route { code, bank: banks[i + 1].at, model: j, lang: k, on, off }) }
@@ -71,15 +75,12 @@ fn recognize(e: Engine, b: [u8], sound: [f32], speech: [bool], lang: str, gone: 
     for r in e.routes {
         if r.code != lang { continue }
         if gone() { return out }
-        if b.len() != e.size { return out }
+        if sound.len() == 0 || b.len() != e.size { return out }
         let m = e.models[r.model]
         let k = r.lang
         let file = b[r.bank..]
         let l = m.langs[k]
-        let .Some((x, n)) = m.encode(file, e.fb, gone, sound, k) else { return out }
-        if n == 0 || gone() { return out }
-        let tokens = m.written(file, gone, x, n, k, beam)
-        let ws = tinyasr.text.units(tinyasr.text.words(m.pieces, tokens, 0.0), l.units)
+        let ws = tinyasr.text.units(search(m, file, e.fb, sound, speech, k, beam, gone), l.units)
         let times = tinyasr.text.spans(ws, 0.0, { i => if i >= 0 && i.to_u64() < speech.len() { .Some(speech[i.to_u64()]) } else { .None } })
         let limit = sound.len().to_f64() / 16000.0
         for i in 0..ws.len() {
@@ -134,4 +135,135 @@ fn language(code: str) -> str {
     if code == "ku-Sorani" { return "ckb" }
     if code == "uz-Latn" { return "uz" }
     code.clone()
+}
+
+/// Keep a second before the first voice and 800 ms on each side of a long pause.
+/// Frame numbers map the search back to the original recording.
+fn kept(n: u64, speech: [bool]) -> Vec<u64> {
+    let frames: Vec<u64> = []
+    let i = 0u64
+    while i < n {
+        let j = i
+        while j < n && j < speech.len() && !speech[j] { j += 1 }
+        for k in i..j {
+            if (i == 0 && j - k <= 25) || (i > 0 && (k - i < 20 || j - k <= 20)) || (j == n && k - i < 20) { frames.push(k) }
+        }
+        if j < n { frames.push(j) }
+        i = j + 1
+    }
+    frames
+}
+
+/// Complete the final 40 ms frame and add the decoder's quiet tail.
+fn padded(sound: [f32], frames: [u64]) -> Vec<f32> {
+    let a = Vec.filled<f32>(frames.len() * 640 + 12800, 0.0)
+    for i in 0..frames.len() {
+        let at = frames[i] * 640
+        let n = std.num.min(640, sound.len() - at)
+        hagel.copy(mut a[i * 640..i * 640 + n], sound[at..at + n])
+    }
+    a
+}
+
+/// Frame after the first 240 ms of quiet in a pause of at least 480 ms,
+/// or in the last pause of a recording. Zero if there is no such pause.
+fn pause(v: [bool], from: u64) -> u64 {
+    let i = from
+    while i < v.len() {
+        while i < v.len() && !v[i] { i += 1 }
+        while i < v.len() && v[i] { i += 1 }
+        let start = i
+        while i < v.len() && !v[i] { i += 1 }
+        if i - start >= 12 || (i == v.len() && i - start >= 6) { return start + 6 }
+    }
+    0
+}
+
+/// Stop after three silent seconds or twenty seconds from the first speech.
+/// An absent mask means the caller supplied a whole piece.
+fn boundary(v: [bool], n: u64) -> (u64, bool) {
+    if v.len() < n { return (n, false) }
+    let i = 0u64
+    while i < n && !v[i] { i += 1 }
+    if i == n { return (0, false) }
+    let end = std.num.min(i + 500, n)
+    let quiet = 0u64
+    while i < end {
+        quiet = if v[i] { 0 } else { quiet + 1 }
+        i += 1
+        if quiet == 75 { return (i, true) }
+    }
+    (end, false)
+}
+
+/// At the time limit, keep through the last sentence or the longest gap.
+/// Return the word count, next frame and frames of left context to replay.
+fn split(ws: [tinyasr.text.Word], l: tinyasr.langs.Lang) -> (u64, u64, u64) {
+    let count = ws.len() - 1
+    let gap = 0.0f64
+    let ctx = 100u64
+    for i in 1..ws.len() {
+        let w = ws[i - 1]
+        let d = ws[i].t - w.ts[w.ts.len() - 1].1
+        if tinyasr.text.is_end(w.w, l) { count = i; ctx = 25 }
+        else if ctx == 100 && d > gap { count = i; gap = d }
+    }
+    let t = ws[count - 1].ts
+    (count, ((t[t.len() - 1].1 + ws[count].t) / 0.08 + 0.5).to_u64(), ctx)
+}
+
+fn search(m: tinyasr.model.Model, file: [u8], fb: tinyasr.fbank.Fbank, sound: [f32], speech: [bool], k: u64, beam: u64, gone: || -> bool) -> Vec<tinyasr.text.Word> needs { std.tasks.Tasks } {
+    let n = (sound.len() + 639) / 640
+    let out: Vec<tinyasr.text.Word> = []
+    let first = 0u64
+    let ctx = 0u64
+    let from = 0u64
+    let capital = true
+    let l = m.langs[k]
+    while first < n {
+        let v = speech[std.num.min(first, speech.len())..std.num.min(n, speech.len())]
+        let (limit, quiet) = boundary(v, n - first)
+        if limit == 0 { break }
+        let cut = if m.has_head() { pause(v, from) } else { 0 }
+        if cut > limit { cut = 0 }
+        let start = first - std.num.min(first, ctx)
+        let end = first + if cut > 0 { cut } else { limit }
+        let frames = kept(end - start, speech[std.num.min(start, speech.len())..])
+        let audio = padded(sound[start * 640..], frames)
+        let len = if cut > 0 { frames.len() * 640 } else { audio.len() }
+        let .Some((x, rows)) = m.encode(file, fb, gone, audio[..len], k) else { return Vec.new() }
+        if rows == 0 || gone() { return Vec.new() }
+        if cut > 0 && !m.finished(file, x, rows, k, gone) {
+            if gone() { return Vec.new() }
+            from = cut
+            continue
+        }
+        let tokens = m.written(file, gone, x, rows, k, beam)
+        if gone() { return Vec.new() }
+        for j in 0..tokens.len() { tokens[j].frame = start + frames[std.num.min(tokens[j].frame, frames.len() - 1)] }
+        let all = tinyasr.text.words(m.pieces, tokens, 0.0)
+        let i = 0u64
+        while i < all.len() && all[i].t < first.to_f64() * 0.04 - 0.02 { i += 1 }
+        let ws = all[i..]
+        let next = if cut > 0 { end + 6 } else { end }
+        ctx = 0
+        if ws.len() > 0 {
+            let count = ws.len()
+            if cut > 0 || quiet {
+                let w = all[all.len() - 1].w
+                if !tinyasr.text.is_end(w, l) { all[all.len() - 1].w = "${tinyasr.text.trim_trail(w, l)}${l.full_stop}" }
+            } else if end < n && count > 1 {
+                let (keep, at, left) = split(ws, l)
+                count = keep
+                next = at
+                ctx = left
+            }
+            if capital { all[i].w = tinyasr.text.cap(all[i].w) }
+            for j in i..i + count { out.push(all[j].clone()) }
+            capital = tinyasr.text.is_end(out[out.len() - 1].w, l)
+        }
+        first = std.num.max(first + 1, next)
+        from = 0
+    }
+    out
 }

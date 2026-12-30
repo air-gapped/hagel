@@ -112,13 +112,8 @@ pub fn BiasNorm.apply(b: BiasNorm, file: [u8], mut x: [f32]) {
 
 fn norm_row(weights: [f32], scale: f32, mut row: [f32]) {
     let d = row.len()
-    let bias = weights[0..d]
-    let ms: f32 = 0.0
-    for c in 0..d {
-        let v = row[c] - bias[c]
-        ms += v * v
-    }
-    tinyasr.num.scale(mut row, scale / (ms / d.to_f32()).sqrt())
+    let ms = tinyasr.num.squares(row, weights) * (1.0 / d.to_f32())
+    tinyasr.num.scale(mut row, scale / ms.sqrt())
 }
 
 /// x = orig + (x - orig) * scale, channel by channel.
@@ -136,9 +131,22 @@ fn bypass_row(o: [f32], mut row: [f32], scale: [f32]) {
         c += 8
     }
     while c < d {
-        row[c] = std.f32.fma(row[c] - o[c], scale[c], o[c])
+        row[c] = o[c] + (row[c] - o[c]) * scale[c]
         c += 1
     }
+}
+
+/// Single precision sine and cosine on the bounded angles used by rel_pe.
+/// Round after the reduced polynomials as in the x86 sincosf implementation.
+fn turn(angle: f32) -> (f32, f32) {
+    let quarter: f64 = 1.5707963267948966
+    let n = (angle.to_f64() / quarter).round()
+    let x = angle.to_f64() - n * quarter
+    let z = x * x
+    let s = (x + x * z * (-0.16666654943701084 + z * (0.008332178146138854 - z * 0.00019517298981385725))).to_f32()
+    let c = (1.0 + z * (-0.49999999725108224 + z * (0.041666623324344516 + z * (-0.0013886763794376041 + z * 0.00002439044879627741)))).to_f32()
+    let q = n.to_i64() & 3
+    if q == 0 { (s, c) } else if q == 1 { (c, -s) } else if q == 2 { (-s, -c) } else { (-c, s) }
 }
 
 /// The encoding of relative position v.
@@ -148,9 +156,9 @@ fn rel_pe(v: f32, mut out: [f32]) {
     let xc = cl * (if v < 0.0 { -1.0 } else { 1.0 }) * (tinyasr.num.log(v.abs() + cl) - tinyasr.num.log(cl))
     let a = (xc / (dim.to_f32() / (2.0 * 3.1415927))).to_f64().atan().to_f32()
     for f in 0..dim / 2 {
-        let (s, c) = (a * (f + 1).to_f32()).to_f64().sin_cos()
-        out[2 * f] = c.to_f32()
-        out[2 * f + 1] = s.to_f32()
+        let (s, c) = turn(a * (f + 1).to_f32())
+        out[2 * f] = c
+        out[2 * f + 1] = s
     }
     out[dim - 1] = 1.0
 }
@@ -183,7 +191,7 @@ pub fn taps(mut out: [f32], weights: [u8], rows: [f32], n: u64) {
     }
     while c < d {
         let a = out[c]
-        for u in 0..n { a = std.f32.fma(hagel.real(w, 4 * (u * d + c)), x[u * d + c], a) }
+        for u in 0..n { a += hagel.real(w, 4 * (u * d + c)) * x[u * d + c] }
         out[c] = a
         c += 1
     }
@@ -638,7 +646,7 @@ fn Stack.load(w: tinyasr.tensors.Tensors, s: u64, move layers: Vec<Layer>) -> St
 pub fn shares(mut b: [f32]) {
     let most = tinyasr.num.largest(b)
     tinyasr.num.exps(mut b, most)
-    let s = tinyasr.num.total(b)
+    let s = tinyasr.num.ordered(b)
     for i in 0..b.len() { b[i] = b[i] / s }
 }
 
@@ -661,4 +669,10 @@ pub fn Zip.load(w: tinyasr.tensors.Tensors) -> Zip fails { tinyasr.tensors.Wrong
         out_down,
         pos_dim,
     }
+}
+
+test "the first relative position uses single precision sine" {
+    let v = [0.0f32; 48]
+    rel_pe(1.0, mut v)
+    assert v[3].to_bits() == 0x3e76ba41u32
 }

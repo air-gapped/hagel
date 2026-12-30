@@ -40,6 +40,7 @@ struct Conv2 {
 }
 
 pub struct Model {
+    head: Option<Head>,
     enc: Encoder,
     lang_vec: Vec<tinyasr.tensors.Vector>,
     lang_dec: Vec<tinyasr.tensors.Vector>,
@@ -655,6 +656,7 @@ pub fn Model.load(w: tinyasr.tensors.Tensors) -> Model fails { tinyasr.tensors.W
     let vad_off = prob(w, "vad_off")? ?? (if on is .Some(_) { vad_on * 0.7 } else { 0.35 })
     if vad_off > vad_on { fail tinyasr.tensors.Wrong { why: "model file: a threshold is out of range" } }
     Model {
+        head: Head.load(w, enc_dim, dec_dim)?,
         enc,
         lang_vec,
         lang_dec,

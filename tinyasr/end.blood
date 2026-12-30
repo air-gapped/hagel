@@ -1,0 +1,86 @@
+// Changed from blood-stt, ears/model.blood (Apache-2.0).
+// The two recognizers with a sentence end head can decode a pause once
+// and reuse those encoder rows for search if the speaker has finished.
+namespace tinyasr.model
+
+/// Says whether the speaker has finished, from the last `HEAD` frames and the text.
+struct Head {
+    e: tinyasr.linear.Linear,
+    pos: tinyasr.tensors.Vector,
+    att: tinyasr.linear.Linear,
+    d: tinyasr.linear.Linear,
+    out0: tinyasr.linear.Linear,
+    out2: tinyasr.linear.Linear,
+    bias: f32,
+}
+
+const HEAD: u64 = 50
+
+/// Run greedy search on the same encoder rows that beam search can reuse.
+pub fn Model.finished(m: Model, file: [u8], enc: [f32], te: u64, lang: u64, gone: || -> bool) -> bool needs { std.tasks.Tasks } {
+    let .Some(h) = m.head else { return false }
+    let toks = m.greedy(file, gone, enc, te, lang)
+    let d = enc.len() / te
+    let ctx = Vec.filled<u32>(m.context, 0)
+    for t in toks { if t.id != tinyasr.text.END { ctx.push(t.id) } }
+    let y = m.decoder_y(file, ctx)
+    if m.lstm is .Some(l) {
+        let hs = Vec.filled<f32>(l.hidden, 0.0)
+        let cs = Vec.filled<f32>(l.hidden, 0.0)
+        for i in m.context - 1..ctx.len() { l.step(file, m.token(file, ctx[i]), mut hs, mut cs) }
+        tinyasr.num.axpy1(mut y, l.gate, l.proj.here(file, hs, 1))
+    }
+    let n = if te < HEAD { te } else { HEAD }
+    h.prob(file, enc[(te - n) * d..te * d], n, y) > 0.5
+}
+
+/// `enc`: the last n frames; `dec`: the decoder's output after the text.
+fn Head.prob(p: Head, file: [u8], enc: [f32], n: u64, dec: [f32]) -> f32 {
+    let h = p.e.here(file, enc, n)
+    gelu(mut h)
+    let hd = h.len() / n
+    hagel.add(mut h, p.pos.row(file)[(HEAD - n) * hd..HEAD * hd])
+    let w = p.att.here(file, h, n)
+    let most = tinyasr.num.largest(w)
+    tinyasr.num.exps(mut w, most)
+    let z = tinyasr.num.ordered(w)
+    let x = Vec.filled<f32>(hd, 0.0)
+    for i in 0..n { tinyasr.num.axpy1(mut x, w[i] / z, h[i * hd..(i + 1) * hd]) }
+    tinyasr.num.append(mut x, h[(n - 1) * hd..n * hd])
+    let dd = p.d.here(file, dec, 1)
+    gelu(mut dd)
+    x.append_copy(dd)
+    let y = p.out0.here(file, x, 1)
+    gelu(mut y)
+    tinyasr.num.sigmoid(p.out2.here(file, y, 1)[0] + p.bias)
+}
+
+fn Head.load(w: tinyasr.tensors.Tensors, enc_dim: u64, dec_dim: u64) -> Option<Head> fails { tinyasr.tensors.Wrong } {
+    if !w.has("eou_head.e.0.weight") { return .None }
+    let e = w.linear("eou_head.e.0", true, 0, enc_dim)?
+    let hd = e.n()
+    let d = w.linear("eou_head.d.0", true, 0, dec_dim)?
+    let out0 = w.linear("eou_head.out.0", true, 0, 2 * hd + d.n())?
+    .Some(Head {
+        pos: w.vector("eou_head.pos", HEAD * hd)?,
+        // A common attention bias cancels in softmax.
+        att: w.linear("eou_head.att", false, 1, hd)?,
+        bias: w.scalar("eou_head.out.2.bias")?,
+        out2: w.linear("eou_head.out.2", false, 1, out0.n())?,
+        e,
+        d,
+        out0,
+    })
+}
+
+pub fn Model.has_head(m: Model) -> bool { m.head is .Some(_) }
+
+/// Gaussian error linear unit using the Abramowitz and Stegun 7.1.26 approximation.
+fn gelu(mut values: [f32]) {
+    for i in 0..values.len() {
+        let x = values[i] * 0.70710678
+        let t = 1.0 / (1.0 + 0.3275911 * x.abs())
+        let y = 1.0 - (((((1.0614054 * t - 1.4531521) * t) + 1.4214137) * t - 0.28449674) * t + 0.2548296) * t * tinyasr.num.exp(-x * x)
+        values[i] = 0.5 * values[i] * (if x < 0.0 { 1.0 - y } else { 1.0 + y })
+    }
+}

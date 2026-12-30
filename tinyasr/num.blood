@@ -26,17 +26,9 @@ pub fn floats8(v: simd<i32, 8>) -> simd<f32, 8> {
 @inline(always)
 pub fn all8(x: f32) -> simd<f32, 8> { std.simd.f32x8.splat(x) }
 
-/// a + x y, rounded once: a single instruction on every processor these programs are built for.
+/// Round the product before the sum as in the x86 recognizer. These values feed integer quantization.
 @inline(always)
-pub fn mad8(a: simd<f32, 8>, x: simd<f32, 8>, y: simd<f32, 8>) -> simd<f32, 8> { std.simd.f32x8.fma(x, y, a) }
-
-/// The polynomial of these coefficients, the constant one first.
-@inline(always)
-fn poly8(x: simd<f32, 8>, c: [f32; 8]) -> simd<f32, 8> {
-    let p = all8(c[7])
-    for i in 1..8 { p = mad8(all8(c[7 - i]), p, x) }
-    p
-}
+pub fn mad8(a: simd<f32, 8>, x: simd<f32, 8>, y: simd<f32, 8>) -> simd<f32, 8> { a + x * y }
 
 @inline(always)
 pub fn abs8(v: simd<f32, 8>) -> simd<f32, 8> {
@@ -70,11 +62,18 @@ pub fn tanh8(x: simd<f32, 8>) -> simd<f32, 8> {
     all8(1.0) - all8(2.0) / (exp8(all8(2.0) * x) + all8(1.0))
 }
 
-/// ln(1 + e^x), to 1e-7: ln(1 + u) is a polynomial of u = e^-|x|, between 0 and 1.
+/// ln(1 + exp(x)) using the x86 recognizer's odd series for ln.
+/// With 1 <= v <= 2 the exponent is either 0 or 1.
 @inline(always)
 pub fn softplus8(x: simd<f32, 8>) -> simd<f32, 8> {
-    let u = exp8(-abs8(x))
-    mad8(max8(x, all8(0.0)), u, poly8(u, [0.99999642, -0.49987411, 0.33179891, -0.24073303, 0.16765192, -0.095326416, 0.036086455, -0.0064529935]))
+    let v = all8(1.0) + exp8(-abs8(x))
+    let hi = v >= all8(1.41421356)
+    let m = std.simd.f32x8.select(hi, v * all8(0.5), v)
+    let s = (m - all8(1.0)) / (m + all8(1.0))
+    let z = s * s
+    let p = all8(2.0) + z * (all8(0.6666667) + z * (all8(0.4) + z * (all8(0.2857143) + z * (all8(0.2222222) + z * all8(0.1818182)))))
+    let log = std.simd.f32x8.select(hi, all8(0.69314718), all8(0.0)) + s * p
+    max8(x, all8(0.0)) + log
 }
 
 pub fn exp(x: f32) -> f32 { exp8(all8(x)).lane(0) }
@@ -152,7 +151,7 @@ pub fn axpy1(mut y: [f32], a: f32, x: [f32]) {
         i += 8
     }
     while i < n {
-        y[i] = std.f32.fma(a, x[i], y[i])
+        y[i] += a * x[i]
         i += 1
     }
 }
@@ -187,19 +186,55 @@ pub fn total(x: [f32]) -> f32 {
         a = a + std.simd.f32x8.load_slice(x, i)
         i += 8
     }
-    let s = a.reduce_add()
-    for v in x[n..] { s += v }
+    let lanes = a.to_array()
+    for i in n..x.len() { lanes[i - n] += x[i] }
+    ordered(lanes)
+}
+
+pub fn ordered(x: [f32]) -> f32 {
+    let s: f32 = 0.0
+    for v in x { s += v }
     s
 }
 
-/// ln x, right to the last bit but for rare ties (as the C library's, which the reference uses).
-pub fn log(x: f32) -> f32 { x.to_f64().ln().to_f32() }
+/// Eight independent accumulators as in the two x86 encoder norms.
+pub fn squares(x: [f32], bias: [f32]) -> f32 {
+    let sums = all8(0.0)
+    let n = x.len() / 8 * 8
+    for i in 0..n / 8 {
+        let v = std.simd.f32x8.load_slice(x, i * 8)
+        if bias.len() > 0 { v = v - std.simd.f32x8.load_slice(bias, i * 8) }
+        sums = sums + v * v
+    }
+    let lanes = sums.to_array()
+    for i in n..x.len() {
+        let v = if bias.len() > 0 { x[i] - bias[i] } else { x[i] }
+        lanes[i - n] += v * v
+    }
+    ordered(lanes)
+}
+
+/// Match the x86 logf rounding on positive normal inputs. An ulp in a
+/// mel band can change an integer activation and the rest of the search.
+/// Reduce to 16 intervals around 1, then approximate ln(1 + r) to degree 4.
+pub fn log(x: f32) -> f32 {
+    let bits = x.to_bits().to_i64()
+    let k = (bits - 0x3f330000) >> 23
+    let m = (bits - k * 0x800000).to_u32()
+    let bin = (m - 0x3f330000) >> 19
+    let c = if bin == 9 { 1.0f64 } else if bin == 10 { 1.0534233323964795f64 } else {
+        std.f32.from_bits(0x3f370000 + (bin << 19)).to_f64()
+    }
+    let r = std.f32.from_bits(m).to_f64() / c - 1.0
+    let p = -0.25089342214237154 * r * r + 0.33345676574406602 * r - 0.49999974858021029
+    (p * r * r + (c.ln() + k.to_f64() * 0.6931471805599453 + r)).to_f32()
+}
 
 /// ln(sum of e^v), with the largest v.
 pub fn log_sum_exp(v: [f32], m: f32) -> f32 {
     let e: Vec<f32> = v.to_vec()
     exps(mut e, m)
-    m + log(total(e))
+    m + log(ordered(e))
 }
 
 /// Turns the values into e^v / sum of e^v.
@@ -244,4 +279,20 @@ pub fn times(mut x: [f32], y: [f32]) {
         x[i] = x[i] * y[i]
         i += 1
     }
+}
+
+test "the product rounds before adding the bias" {
+    let a = all8(1.00000011920928955078125)
+    assert mad8(all8(-1.0000002384185791015625), a, a).lane(0) == 0.0
+}
+
+test "swash at the origin follows the x86 softplus polynomial" {
+    let v = [0.0f32; 8]
+    swash(mut v)
+    assert v[0].to_bits() == 0xb4700000u32
+}
+
+test "attention adds the short last row to the same eight lanes" {
+    let v = [100000000.0f32, -100000000.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32]
+    assert total(v) == 0.0
 }
