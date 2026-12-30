@@ -32,6 +32,11 @@ hagel would rather refuse than run out of memory:
 | 128 MB in all calls coming in, waiting and being worked on, and 32 MB more for calls under 64 KB | 503 with `Retry-After` |
 | 64 calls waiting or being worked on; 30 seconds in the queue | 503 with `Retry-After` |
 | 5 seconds without a byte; 30 seconds for the whole call to come | 408 |
+| 300,000 tokens in one call | 400, before any work |
+| 30 seconds to read the answer; 64 MB in all answers not read yet, the oldest go first | the connection is closed |
+
+Calls with more than 4 KB in the body leave one worker free, so that short ones need not wait for them. With one CPU there is only one worker, and this cannot help.
+When the caller hangs up, or only closes its sending side, hagel stops before the next text.
 
 | Setting | Default |
 |---|---|
@@ -88,7 +93,7 @@ Before you commit: `sh scripts/hooks.sh install LIST`, where LIST is your own fi
 | 2 CPU | 33 |
 | 4 CPU | 64 |
 
-It works on as many requests at a time as it has CPUs, so one large container answers about as much as many small ones, and a lone long text gets all the CPUs. Memory: 280 MB for the longest text, 8,192 tokens, and 1,040 MB for four of them at once. That leaves out the model file in the shared file cache, about 210 MB as podman counted it.
+It works on as many requests at a time as it has CPUs, so one large container answers about as much as many small ones, and a lone long text gets all the CPUs. Memory: 280 MB for the longest text, 8,192 tokens, and 820 MB for three of them at once, the most that 4 CPUs work on together. That leaves out the model file in the shared file cache, about 210 MB as podman counted it.
 
 ## Files
 

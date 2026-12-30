@@ -211,11 +211,21 @@ test "the time a call takes to come is not waiting" {
     }
 }
 
-fn long_text() -> str { "{\"input\":\"${"word ".repeat(1000)}\"}" }
+/// Takes a worker some seconds. Up to 4 KB, or 790 words, a call counts as short.
+fn slow_text(words: u64) -> str { "{\"input\":\"${"word ".repeat(words)}\"}" }
+
+/// So many texts of one letter, in 4 bytes each.
+fn letters(n: u64) -> str { "{\"input\":[\"a\"${",\"a\"".repeat(n - 1)}]}" }
+
+fn send_call(port: u16, body: str) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = dial(port)?
+    say(fd, "${head_of(body.len())}$body")
+    fd
+}
 
 /// Both workers get a long text; a short call then finds none free.
 fn wait_in_vain(port: u16) -> str needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
-    let long = long_text()
+    let long = slow_text(790)
     let one = dial(port)?
     defer std.sys.Net.close_quiet(move one)
     let two = dial(port)?
@@ -263,7 +273,7 @@ test "a call is refused at once when the queue is full" {
 
 /// Whole bodies that wait behind two long texts.
 fn wait_with_much(port: u16) -> str needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
-    let long = long_text()
+    let long = slow_text(790)
     let one = dial(port)?
     defer std.sys.Net.close_quiet(move one)
     let two = dial(port)?
@@ -288,6 +298,105 @@ test "bodies that wait are counted too" {
         scope {
             let caller = fork {
                 talk(started, { port => wait_with_much(port) ?? "the server cannot be reached" })
+            }
+            host(limits, started) ?? ()
+            assert std.tasks.Task.join_ok(move caller) == ""
+        }
+    }
+}
+
+/// Long calls leave one of the two workers to short ones.
+fn send_many_long(port: u16) -> str needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let open: Vec<i32> = Vec.new()
+    for _ in 0..3 { open.push(std.os.into_raw(send_call(port, slow_text(1000))?)) }
+    pause(300)
+    let text = ask(port, short_call()) ?? ""
+    let after = ask(port, get("/metrics")) ?? ""
+    let fine = 0u64
+    for raw in open {
+        let fd = std.os.from_raw(raw)
+        if is_fine(answer_on(fd)) { fine += 1 }
+        std.sys.Net.close_quiet(move fd)
+    }
+    if !is_fine(text) || !after.contains("hagel_texts_total 1\n") { return "a short call had to wait for long ones" }
+    if fine == 3 { "" } else { "only $fine of the three long calls were answered" }
+}
+
+test "long calls never hold all workers" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let limits = Limits {}
+        let started = std.sync.Channel.new<http.ServerHandle>(1)
+        defer started.close_drain({ move handle => handle.release() })
+        scope {
+            let caller = fork {
+                talk(started, { port => send_many_long(port) ?? "the server cannot be reached" })
+            }
+            host(limits, started) ?? ()
+            assert std.tasks.Task.join_ok(move caller) == ""
+        }
+    }
+}
+
+/// Two calls at work and one that waits, and then all three callers are gone.
+fn hang_up(port: u16) -> str needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let open: Vec<i32> = Vec.new()
+    for _ in 0..3 { open.push(std.os.into_raw(send_call(port, letters(1000))?)) }
+    pause(300)
+    let before = ask(port, get("/metrics")) ?? ""
+    // The one that waits goes first, while both workers are still busy.
+    let last = open.pop() ?? -1
+    std.sys.Net.close_quiet(std.os.from_raw(last))
+    pause(300)
+    let between = ask(port, get("/metrics")) ?? ""
+    for raw in open { std.sys.Net.close_quiet(std.os.from_raw(raw)) }
+    pause(500)
+    let after = ask(port, get("/metrics"))?
+    if !before.contains("hagel_requests_running 2\n") || !before.contains("hagel_requests_waiting 1\n") { return "the three calls were not there" }
+    if !between.contains("hagel_requests_running 2\n") || !between.contains("hagel_requests_waiting 0\n") { return "a call waits on although its caller is gone" }
+    if after.contains("hagel_requests_running 0\n") && after.contains("hagel_requests_waiting 0\n") { "" } else { "work went on for callers who are gone" }
+}
+
+test "work stops when the caller has hung up" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let limits = Limits {}
+        let started = std.sync.Channel.new<http.ServerHandle>(1)
+        defer started.close_drain({ move handle => handle.release() })
+        scope {
+            let caller = fork {
+                talk(started, { port => hang_up(port) ?? "the server cannot be reached" })
+            }
+            host(limits, started) ?? ()
+            assert std.tasks.Task.join_ok(move caller) == ""
+        }
+    }
+}
+
+/// A caller that never reads its answer of some 10 MB.
+fn leave_unread(port: u16) -> str needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let unread = send_call(port, letters(900))?
+    defer std.sys.Net.close_quiet(move unread)
+    for _ in 0..600 {
+        let metrics = ask(port, get("/metrics"))?
+        if !is_fine(metrics) { return "/metrics was locked out by an answer nobody reads" }
+        if metrics.contains("hagel_texts_total 900\n") { break }
+        pause(100)
+    }
+    pause(300)
+    if !is_fine(ask(port, get("/health"))?) { return "/health was locked out by an answer nobody reads" }
+    if !is_fine(ask(port, short_call())?) { return "a short call was locked out by an answer nobody reads" }
+    let said = answer_on(unread)
+    if !is_fine(said) { return "the long answer never came" }
+    if said.ends_with("}}") { "the caller who did not read was not cut off" } else { "" }
+}
+
+test "answers nobody reads are cut off, and lock nobody out" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let limits = Limits { all: 300_000, short: 100_000, answers: 1_000_000 }
+        let started = std.sync.Channel.new<http.ServerHandle>(1)
+        defer started.close_drain({ move handle => handle.release() })
+        scope {
+            let caller = fork {
+                talk(started, { port => leave_unread(port) ?? "the server cannot be reached" })
             }
             host(limits, started) ?? ()
             assert std.tasks.Task.join_ok(move caller) == ""

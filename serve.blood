@@ -9,6 +9,7 @@ const MODEL_LICENSE: str = "Apache-2.0"
 const MODEL_SHA256: str = "2188ac1deca4b77dffefd603c2776a9d76d9d74ec01841392982ebb840b09135"
 const MAX_TOKENS: u64 = 8192
 const MAX_TEXTS: u64 = 2048
+const MAX_CALL_TOKENS: u64 = 300_000
 const MAX_BYTES: u64 = 131_072
 const ONLY_TEXT: str = "input must be text or token numbers; this server does not take images, audio, video or PDF"
 const MODELS: u32 = 1
@@ -75,7 +76,10 @@ fn read_order(b: [u8], m: Model, t: Tokens, body: [u8]) -> Order fails { Wrong, 
         _ => fail wrong(ONLY_TEXT, "input")
     }
     if ids.len() == 0 { fail wrong("input is empty", "input") }
+    let all = 0u64
     for list in ids {
+        all += list.len()
+        if all > MAX_CALL_TOKENS { fail wrong("all inputs of a call together are longer than 300,000 tokens: send them in several calls", "input") }
         if list.len() == 0 { fail wrong("an input is empty", "input") }
         if list.len() > MAX_TOKENS { fail wrong("an input is longer than $MAX_TOKENS tokens", "input") }
         // Numbers from another tokenizer would give a wrong embedding without a word.
@@ -103,7 +107,8 @@ fn text_ids(b: [u8], m: Model, t: Tokens, text: str) -> Vec<u32> fails { Wrong }
     tokenize(b, t, m, raw)
 }
 
-fn answer(b: [u8], m: Model, t: Tokens, body: [u8], mut facts: Facts) -> http.Response needs { std.tasks.Tasks } {
+/// gone says, before each text, whether the caller has hung up.
+fn answer(b: [u8], m: Model, t: Tokens, body: [u8], mut facts: Facts, gone: || -> bool) -> http.Response needs { std.tasks.Tasks } {
     let order = try { read_order(b, m, t, body)? } catch {
         Wrong { say, param } => {
             facts.wrong = say.clone()
@@ -124,6 +129,10 @@ fn answer(b: [u8], m: Model, t: Tokens, body: [u8], mut facts: Facts) -> http.Re
     let out = "{\"object\":\"list\",\"data\":["
     let used = 0u64
     for i in 0..order.ids.len() {
+        if gone() {
+            facts.wrong = "the caller hung up"
+            return refuse(499, wrong(facts.wrong, "input"))
+        }
         let v = embed(b, m, order.ids[i])
         used = used + order.ids[i].len()
         let size = dot(v[0..order.size], v[0..order.size]).sqrt()
@@ -156,10 +165,14 @@ layer OnWorker(free: std.sync.Mutex<Vec<std.ReadMap>>, m: Model, t: Tokens, mete
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         let start = std.sys.Clock.now()
         let bytes = req.rx.len()
-        defer held.with({ mut h => h.done(bytes) })
+        let long = is_long(req)
+        defer held.with({ mut h =>
+            if long { h.long -= 1 }
+            h.done(meta.conn_id, bytes)
+        })
         meters.working.inc()
         let facts = Facts {}
-        let reply = lend(free, { map => answer(model_bytes(map), m, t, req.body_bytes(), mut facts) }) ?? refuse(503, wrong("no worker is free", "input"))
+        let reply = lend(free, { map => answer(model_bytes(map), m, t, req.body_bytes(), mut facts, { => held.with({ mut h => h.is_gone(meta.conn_id) }) }) }) ?? refuse(503, wrong("no worker is free", "input"))
         meters.working.dec()
         let end = std.sys.Clock.now()
         meters.done(reply.status, std.u64.saturating_sub(end, meta.start_ns), end - start, facts)
