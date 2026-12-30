@@ -42,6 +42,7 @@ Calls with more than 1 KB in the body leave one worker free, so that short ones 
 When the caller hangs up, or only closes its sending side, hagel stops within the text, before the next layer of the model.
 `/health` and `/metrics` are never refused for memory.
 Behind a proxy that keeps connections open: hagel holds at most 256, with 80 calls at a time. It closes an idle one after 30 seconds, or sooner when more than 224 are open, but never one whose call waits or is worked on. Let the proxy close its own idle ones before that, and try again on a closed one.
+Known limits: with more than 224 open connections a proxy has to reconnect now and then. And some 250 callers who never finish their calls can get slow uploads of others cut off; quick calls and `/health` still get through.
 
 | Setting | Default |
 |---|---|
