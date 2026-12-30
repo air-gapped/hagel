@@ -1,5 +1,6 @@
 FROM scratch
-COPY dist/hagel-embeddinggemma2 /hagel
+COPY dist/hagel /hagel
+COPY licenses /licenses
 ENV HAGEL_LISTEN=0.0.0.0
 EXPOSE 8080
 USER 65532

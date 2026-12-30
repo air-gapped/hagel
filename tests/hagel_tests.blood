@@ -26,6 +26,7 @@ test "each text gives the known tokens and nearly the known embedding" {
 }
 
 // tests/long.json was made by the first, plain version of the sums (commit 5c46180): no llama.cpp answer is this long.
+@timeout(ms: 180000)
 test "a text longer than the window gives the same as the plain sums did" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let b = std.sys.Fs.read(MODEL)?

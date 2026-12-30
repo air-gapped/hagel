@@ -26,7 +26,9 @@ spec:
         seccompProfile: { type: RuntimeDefault }
       containers:
         - name: hagel
-          image: ghcr.io/air-gapped/hagel-embeddinggemma2:0.1.0
+          # The tag 0.1 moves with each build. Pin the long one, 0.1.<date and time>, to choose a build yourself.
+          image: ghcr.io/air-gapped/hagel/embeddinggemma-2-text:0.1
+          imagePullPolicy: Always
           ports:
             - { name: http, containerPort: 8080 }
           resources:

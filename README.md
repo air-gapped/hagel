@@ -8,8 +8,8 @@ The first one is **EmbeddingGemma 2** in 8 bits (text only), written in Blood.
 
 ## Use
 
-    dist/hagel-embeddinggemma2                 # serves on http://127.0.0.1:8080
-    dist/hagel-embeddinggemma2 "a text" "more" # prints one line of JSON per text
+    dist/hagel                 # serves on http://127.0.0.1:8080
+    dist/hagel "a text" "more" # prints one line of JSON per text
 
     curl http://127.0.0.1:8080/v1/embeddings -d '{"input": ["a text", "more"]}'
 
@@ -59,9 +59,11 @@ Each builds on the first. All pods pass the Pod Security level `restricted`: no 
 Needs Blood 0.0.26, clang and a folder with musl. The model file (309,855,456 bytes) comes from
 [ggml-org/embeddinggemma-2-GGUF](https://huggingface.co/ggml-org/embeddinggemma-2-GGUF) and goes in `models/`; `build.sh` checks its sum.
 
-    BLOOD_MUSL_SYSROOT=/path/to/musl ./build.sh
-    podman build -t hagel-embeddinggemma2 .
+    BLOOD_MUSL_SYSROOT=/path/to/musl ./build.sh            # the program: dist/hagel
+    BLOOD_MUSL_SYSROOT=/path/to/musl ./image.sh [REGISTRY] # the program and its image, with podman
     blood test
+
+The image's name stands in one place: the `image:` line of `deploy/1-hagel.yaml`. `image.sh` puts REGISTRY in front of its last two parts. Commit first; it pushes nothing.
 
 Before you commit: `sh scripts/hooks.sh install LIST`, where LIST is your own file of names that must not get out.
 
