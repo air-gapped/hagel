@@ -12,7 +12,7 @@ const NO_FRAME: str = "a video frame must be a whole JPEG file"
 const PDF_PAGES: str = "Send PDF pages as PNG or JPEG."
 
 /// A picture's file, its place and number of tokens in the input, and its EXIF mark for the way up, 1 to 8.
-struct Picture { file: Vec<u8>, at: u64, tokens: u64, way: u64, size: (u32, u32), budget: u64, param: str }
+struct Picture { file: Vec<u8>, at: u64, tokens: u64, way: u64, size: (u32, u32), budget: u64, param: str, movie: Option<Movie> = .None, grids: Vec<Vec<u8>> = [] }
 
 fn picture_caps() -> image.Caps { image.Caps { max_pixels: MAX_PIXELS } }
 
@@ -104,3 +104,5 @@ fn find_exif(f: [u8]) -> [u8] {
     }
     f[0..0]
 }
+
+fn Picture.count(p: Picture) -> u64 { if p.movie is .Some(v) { v.picks.len() } else { 1 } }

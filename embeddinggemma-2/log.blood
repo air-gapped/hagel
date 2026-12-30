@@ -4,12 +4,13 @@ const VERSION: str = "0.1.0" // the same as in embeddinggemma-2/package.blood
 
 const PATH: str = "/v1/embeddings"
 
-fn about(media: bool, limits: hagel.Limits) -> hagel.About {
+fn about(media: bool, limits: hagel.Limits, ffmpeg: str = "") -> hagel.About {
     let pictures = if media { embeddinggemma_2.parts.MAX_PICTURES } else { 0 }
     let extra = hagel.Line { out: "" }
     if media {
         extra.text("media_file", MEDIA_FILE)
         extra.text("media_sha256", MEDIA_SHA256)
+        extra.out.push(",\"mp4\":${ffmpeg.len() > 0}")
     }
     hagel.About {
         name: NAME, origin: MODEL_ORIGIN, owner: "google", file: MODEL_FILE, format: MODEL_FORMAT,

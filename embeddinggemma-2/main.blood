@@ -50,7 +50,7 @@ fn print(b: [u8], m: hagel.Model, t: Tokens, texts: [str]) needs { std.sys.Stdio
 
 /// `hagel` serves; `hagel TEXT...` prints the embeddings and ends.
 pub fn main() fails { std.sys.IoError } {
-    provide { std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks, http.SseHub.None, http.PipeLane.None } {
+    provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks, http.SseHub.None, http.PipeLane.None } {
         let fd = std.sys.Fs.open("/proc/self/exe", std.sys.OpenHow.Read)?
         defer std.sys.close_quiet(move fd)
         let maps = hagel.open_maps(fd, std.tasks.Tasks.width())?

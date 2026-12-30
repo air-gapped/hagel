@@ -74,10 +74,20 @@ fn upright(move picture: image.Image, way: u64) -> Vec<u8> {
 fn look_at(b: [u8], m: hagel.Model, move picture: image.Image, way: u64, gone: || -> bool, budget: u64 = PICTURE_BUDGET) -> Option<Vec<f32>> needs { std.tasks.Tasks } {
     let (width, height) = upright_size(picture.w, picture.h, way)
     let (w, h) = (width.to_u64(), height.to_u64())
+    let plain = fit_rgb(upright(move picture, way), w, h, budget)
+    vision(b, m, plain, fit(w, h, budget), gone)
+}
+
+fn fit_rgb(move plain: Vec<u8>, w: u64, h: u64, budget: u64) -> Vec<u8> {
     let (across, down) = fit(w, h, budget)
+    let (x, y) = (across * 3 * PATCH, down * 3 * PATCH)
+    if (w, h) == (x, y) { return move plain }
+    resize_turned(resize_turned(plain, w, h, x), h, x, y)
+}
+
+fn vision(b: [u8], m: hagel.Model, plain: [u8], grid: (u64, u64), gone: || -> bool) -> Option<Vec<f32>> needs { std.tasks.Tasks } {
+    let (across, down) = grid
     let (nx, ny) = (across * 3, down * 3)
-    let plain = upright(move picture, way)
-    if (w, h) != (nx * PATCH, ny * PATCH) { plain = resize_turned(resize_turned(plain, w, h, nx * PATCH), h, nx * PATCH, ny * PATCH) }
     let n = nx * ny
     let x: Vec<f32> = Vec.filled(n * SIDE, 0.0f32)
     let sieve = floats(b, m.tensors[m.find("v.patch_embd.weight")].at, SIDE * SIDE)

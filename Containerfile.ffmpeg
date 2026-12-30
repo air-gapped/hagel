@@ -1,0 +1,47 @@
+# Build on x86-64. The last stage inherits the media server and its entrypoint.
+ARG HAGEL_IMAGE
+FROM docker.io/library/debian:trixie-slim AS build
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates curl gcc libc6-dev make musl-tools nasm xz-utils
+WORKDIR /src
+RUN set -eu; \
+    url=https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz; \
+    sha=1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433; \
+    curl -fsSLo source.tar.xz "$url"; \
+    echo "$sha  source.tar.xz" | sha256sum -c -; \
+    tar -xf source.tar.xz --strip-components=1; \
+    mkdir -p /payload/licenses/ffmpeg; \
+    printf '%s\nSHA256 %s\n' "$url" "$sha" > /payload/licenses/ffmpeg/SOURCE
+
+# fd: reads a seekable memfd on stdin. pipe: writes RGB on stdout.
+# mov reads MP4. select counts decoded pictures. scale converts to RGB.
+# The CLI itself selects trim, format, crop, rotation and its other core filters.
+RUN set -eu; \
+    set -- ./configure --cc=musl-gcc \
+        --disable-everything --disable-autodetect --disable-iconv --disable-network \
+        --disable-programs --enable-ffmpeg --disable-doc --disable-debug \
+        --disable-avdevice --disable-swresample --disable-iamf \
+        --disable-error-resilience --disable-unstable --enable-small \
+        --enable-static --disable-shared --arch=x86_64 --cpu=x86-64 \
+        --enable-runtime-cpudetect --enable-x86asm --disable-avx512 \
+        --extra-cflags=-ffunction-sections --extra-cflags=-fdata-sections \
+        --extra-ldflags=-static --extra-ldflags=-Wl,--gc-sections \
+        --enable-protocol=fd,pipe --enable-demuxer=mov --enable-decoder=h264,hevc \
+        --enable-filter=select,scale --enable-encoder=rawvideo --enable-muxer=rawvideo; \
+    echo "$*" > /payload/licenses/ffmpeg/CONFIGURE; \
+    "$@"; \
+    make -j2 ffmpeg; \
+    grep -qx '#define HAVE_AVX2_EXTERNAL 1' config.h; \
+    ./ffmpeg -version; \
+    if readelf -l ffmpeg | grep -q INTERP; then exit 1; fi; \
+    cp ffmpeg /payload/; \
+    cp COPYING.LGPLv2.1 LICENSE.md /payload/licenses/ffmpeg/; \
+    cp /usr/share/doc/musl/copyright /payload/licenses/ffmpeg/MUSL
+
+FROM scratch AS decoder
+COPY --from=build /payload/ /
+
+FROM ${HAGEL_IMAGE}
+COPY --from=decoder / /
+ENV HAGEL_FFMPEG=/ffmpeg
+USER 65532

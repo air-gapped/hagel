@@ -84,6 +84,12 @@ Set `sound` to a local WAV file. The supplied reference clip works from the chec
 
 ## Video
 
+Whole MP4 or MOV files are off by default. The ordinary image has no ffmpeg. For the media build, start with `HAGEL_FFMPEG=/full/path/to/ffmpeg dist/hagel-media` (use `/ffmpeg` in the image with ffmpeg). It must be a static program. Look for `"mp4":true` in the start line.
+
+    {"type":"video_url","video_url":{"url":"data:video/mp4;base64,…"}}
+
+Send MP4 or MOV (`data:video/quicktime` works too) with H.264 or H.265, up to 30 minutes, 108,000 frames and the area of 4096×2304 per frame. The 20,000,000-byte body limit still applies. Hagel samples one frame per second and keeps up to 32 evenly spaced samples. It ignores the sound track. Fragments and several edits are [not supported](video.md#sending-a-whole-mp4). All videos together may need up to [20 billion pixels of decoding](video.md#sending-a-whole-mp4). With MP4 on, give a four-CPU pod 2700 MiB. For a different selection, send JPEG frames.
+
 From the checkout, send two JPEG frames in playback order.
 
     frame1=embeddinggemma-2/tests/video/three-frame-0.jpg
