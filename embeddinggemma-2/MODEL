@@ -1,0 +1,5 @@
+This licence covers both files from google/embeddinggemma-2, the model by Google.
+Both builds hold embeddinggemma-2-Q8_0.gguf.
+The media build also holds mmproj-embeddinggemma-2-Q8_0.gguf.
+ggml-org converted both to GGUF, Q8_0. Both come from ggml-org/embeddinggemma-2-GGUF.
+Hagel uses both files as supplied.

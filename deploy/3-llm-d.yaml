@@ -1,5 +1,5 @@
 # The llm-d router in front: it reads each hagel's queue and sends the request where the queue is shortest.
-# When all are full it holds requests back. On top of 1-hagel.yaml, with or without 2-keda.yaml.
+# When all are full it holds requests back. Apply after the program's Deployment, with or without 2-keda.yaml.
 #
 #   kubectl apply -n NAMESPACE -f 3-llm-d.yaml
 #

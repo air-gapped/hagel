@@ -1,4 +1,4 @@
-# As many hagels as the queue needs. On top of 1-hagel.yaml. Needs KEDA in the cluster, but no Prometheus:
+# As many hagels as the queue needs. Apply after the program's Deployment. Needs KEDA but no Prometheus:
 # KEDA reads /metrics from every pod itself.
 #
 #   kubectl apply -n hagel -f 2-keda.yaml

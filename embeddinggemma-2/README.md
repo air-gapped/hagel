@@ -1,0 +1,147 @@
+# EmbeddingGemma 2
+
+An 8-bit model. The media build takes text, pictures, sound and video frames.
+
+## Use
+
+Run `dist/hagel` for text or `dist/hagel-media` for the media calls below. With arguments, the program prints one line of JSON per text.
+
+    dist/hagel "a text" "more"
+
+    curl http://127.0.0.1:8080/v1/embeddings -d '{"input": ["a text", "more"]}'
+
+`POST /v1/embeddings` takes OpenAI's fields.
+
+| Field | Values |
+|---|---|
+| `input` | Text, a list of texts, or token numbers |
+| `dimensions` | 768, 512, 256, 128 |
+| `encoding_format` | float, base64 |
+
+PDF gets status 400. Another name than `embeddinggemma-2` in `model` gets status 404. The model name is optional, and there is no login.
+Token numbers must come from this model's own tokenizer. They get status 400 without its first (2) and last (1) token. LangChain's `OpenAIEmbeddings` sends OpenAI's numbers unless told otherwise. Set `model="embeddinggemma-2"` and `check_embedding_ctx_length=False`.
+Put the model's task words first. Use `task: search result | query: ` for a question and `title: none | text: ` for a document. Replace `none` with its title if it has one.
+Fields hagel does not know are ignored.
+
+## Limits
+
+| What | Limit |
+|---|---|
+| Text in one input | 8,192 tokens and 131,072 bytes |
+| Body of one call | 8 MB, or 20 MB in the media build |
+| Bodies coming in, waiting and being worked on | 80 MB, with 16 MB more for calls under 64 KB |
+| Answers from before work begins until the last byte is read | 84 MB, with 16 MB more for answers under 64 KB |
+| Calls waiting or being worked on | 64, with 16 more of at most 1 KB |
+| Time in the queue | 30 seconds, 120 for long text calls, 300 for pictures, sound or video |
+| Time to send a call | 5 seconds without a byte, 30 seconds for the whole call |
+| Tokens in one call | 300,000. More gets status 400 before any work |
+| Time to read an answer | 60 seconds for the whole answer, 10 seconds without reading any of it. Its last 128 KB may take longer |
+| Open connections | 256, more than three times what the 80 calls need |
+
+Any body over 1 KB counts as long. In the media build, a second opening brace also makes it long, even in a text string. With four sound calls ahead of it, a short text waited 12.6 seconds on one CPU and 0.3 on two.
+When the caller hangs up or closes its sending side, work stops before the next layer of the model.
+When hagel is told to stop, it takes no new calls and gives the ones it has 20 seconds. A longer one, such as a call with many pictures or a long video, is cut off then. Send it again.
+
+Behind a proxy that keeps connections open, hagel closes an idle one after 30 seconds. It may close one sooner above 224 open connections. Let the proxy close its own idle ones before that and try again on a closed one.
+Above 224 open connections, a proxy has to reconnect now and then. Some 250 callers who never finish a call can get slow uploads of others cut off. Quick calls and `/health` still get through.
+
+## Pictures
+
+From the checkout, this prints `768`, the length of one embedding. Set `picture` to your PNG.
+
+    picture=embeddinggemma-2/tests/pictures/exact.png
+    curl -fsS http://127.0.0.1:8080/v1/embeddings --json @- <<END | jq '.data[0].embedding | length'
+    {"input": [{"role": "user", "content": [
+      {"type": "text", "text": "a red boat"},
+      {"type": "image_url", "image_url": {"url": "data:image/png;base64,$(base64 -w0 "$picture")"}}]}]}
+    END
+
+- Send a PNG, JPEG, WebP or GIF in the call. Hagel uses the first picture of a GIF. It fetches nothing from the web and turns a picture upright by its EXIF mark.
+- One message per call, with up to 8 pictures and words in any order.
+- A picture may hold 25,000,000 pixels, or 12,500,000 with 16 bits a colour, and no side over 65,535. It costs up to 282 of the 8,192 tokens. `usage` counts them.
+- Large or small, a picture takes about 6 seconds with four CPUs of an Intel Core Ultra 9 285H. A large picture can use up to 250 MB while it is worked on, its call included.
+- On four CPUs hagel works on three picture calls at once and gets through 8 to 12 pictures a minute. Allow the queue wait plus time for the work in your client and proxy. Shutdown can cut the wait short.
+- A call with a picture always counts as long. Hagel adds no task words.
+
+## Sound
+
+Set `sound` to a local WAV file. The supplied reference clip works from the checkout.
+
+    sound=embeddinggemma-2/tests/sound/first.wav
+    curl -fsS http://127.0.0.1:8080/v1/embeddings --json @- <<END
+    {"input":[{"role":"user","content":[
+      {"type":"input_audio","input_audio":{"data":"$(base64 -w0 "$sound")","format":"wav"}}
+    ]}]}
+    END
+
+- One WAV or FLAC up to 30 seconds per message. For FLAC, set `format` to `flac`. Sample rates from 8 to 192 kHz are converted to 16 kHz mono.
+- The sample rate converter closely matches Google's reader.
+- Sound, words and pictures can share one message in caller order. Sound costs up to 750 tokens and two boundary marks, all counted in `usage` and the 8,192-token limit.
+- A call with sound counts as long.
+- Ten seconds of 16 kHz mono WAV took about 1.3 seconds on four performance cores of an Intel Core Ultra 9 285H and 2.7 seconds on one. Calls ran one at a time over loopback HTTP in a running native release server on a nearly idle machine.
+
+## Video
+
+From the checkout, send two JPEG frames in playback order.
+
+    frame1=embeddinggemma-2/tests/video/three-frame-0.jpg
+    frame2=embeddinggemma-2/tests/video/three-frame-1.jpg
+    curl -fsS http://127.0.0.1:8080/v1/embeddings --json @- <<END
+    {"input":[{"role":"user","content":[
+      {"type":"video_url","video_url":{"url":"data:video/jpeg;base64,$(base64 -w0 "$frame1"),$(base64 -w0 "$frame2")"}}
+    ]}]}
+    END
+
+- Extract JPEG frames at the desired rate before sending. Hagel keeps up to 32 frames per video and samples longer lists uniformly, keeping both ends. Two videos of 32 frames each can share a call within the body and token limits. The retained frames in each video part must have the same size after EXIF orientation. The picture size limits apply to each frame.
+- Each retained frame uses up to 140 tokens plus two marks. The 8,192-token limit and `usage` include them. Video frames have their own count alongside the eight still pictures.
+- A call with video counts as long.
+
+See [media over HTTP](media-over-http.md) for client support and what fits in a call, and [video](video.md) for how video frames are processed.
+
+## Log and metrics
+
+The request log counts texts, pictures and tokens. It leaves out the text, pictures and embeddings.
+
+    {"time":"…","level":"info","msg":"request","request_id":3,"method":"POST","path":"/v1/embeddings","status":200,"ms":28.7,"wait_ms":0.9,"texts":2,"tokens":10,"longest":5,"dimensions":256,"encoding":"float"}
+
+Prometheus metrics include the numbers of tokens, texts and pictures.
+
+## Build and deploy
+
+Get `embeddinggemma-2-Q8_0.gguf` (309,855,456 bytes) from [ggml-org/embeddinggemma-2-GGUF](https://huggingface.co/ggml-org/embeddinggemma-2-GGUF). Put it in `models/` at the workspace root. For the media build, also put `mmproj-embeddinggemma-2-Q8_0.gguf` (554,821,056 bytes) from the same place there. `blood test` needs both.
+
+    BLOOD_MUSL_SYSROOT=/path/to/musl ./build.sh embeddinggemma-2        # dist/hagel
+    BLOOD_MUSL_SYSROOT=/path/to/musl ./build.sh embeddinggemma-2 media  # dist/hagel-media
+
+Use `./image.sh embeddinggemma-2` for the text image or `./image.sh embeddinggemma-2 media` for the image with both model files.
+Apply [deploy.yaml](deploy.yaml) to run the media image with a Deployment, a Service and a NetworkPolicy that lets nothing out.
+
+## Measured
+
+2026-12-30, on an Intel Core Ultra 9 285H, a question of 12 tokens, eight requests at a time:
+
+| One container with | requests a second |
+|---|---|
+| 1 CPU | 19 |
+| 2 CPU | 33 |
+| 4 CPU | 64 |
+
+It works on as many requests at a time as it has CPUs, so one large container answers about as much as many small ones. A lone long text gets all the CPUs. The longest text, 8,192 tokens, takes 280 MB. Three of them at once take 820 MB and are the most that 4 CPUs work on together. That leaves out the model file in the shared file cache, about 210 MB as Podman counted it.
+
+## Files
+
+| File | Holds |
+|---|---|
+| `tokens.blood` | text to token numbers |
+| `gemma.blood` | the model itself, layer by layer |
+| `pictures.blood` | a picture in a request: its kind, size and way up |
+| `vision.blood` | the model's part that sees: a picture to tokens |
+| `parts.blood` | the ordered parts of a media message |
+| `sound.blood`, `hearing.blood` | turning samples into a spectrum and then tokens |
+| `serve.blood`, `main.blood` | HTTP, and the start |
+| `limits.blood` | how much comes in at a time, and the queue |
+| `log.blood` | what the program writes in the log |
+
+## Thanks
+
+The model is Google's, under [Apache 2.0](LICENSE). See the [model note](MODEL). The order of the sums was learnt from [embeddinggemma.c](https://github.com/QuixiAI/embeddinggemma.c) (MIT). The known answers in `tests/known.json` come from there and were made with llama.cpp. Those in `tests/pictures.json` were made with Google's own code in transformers.

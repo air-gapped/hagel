@@ -1,42 +1,47 @@
-# Many models, shared code
+# Add a program
 
-hagel is one program per model. The program opens the model built into its executable and gives the shared server its
-facts and its work. EmbeddingGemma 2 serves `POST /v1/embeddings` with text alone or with pictures, sound and video
-frames, depending on the files in the executable.
+1. Make a folder named for the program. Add its `package.blood` with a version and an entry, and add the folder to `workspace.blood`.
+   Pass through the capabilities needed by `hagel`, with `allow_ffi: true` so Blood keeps `cpu.c`.
+   Provide `std.os.Libc` and `hagel.Sockets` at the entry point.
 
-`shared/` holds the HTTP server, the GGUF reader, the sums, the CPU check and the WAV and FLAC reader. The server
-binds and stops, answers `/health`, `/metrics` and `/v1/models`, and writes the start and request lines. It counts
-bytes held by connections, bodies and answers, gives short calls extra queue places and room, and leaves them a worker
-when it can. It gives up on expired calls and slow readers and lets the worker check if its caller has gone.
+2. Write the model reader and the work it does. The shared GGUF reader takes F32, Q8_0 and BF16.
+   It names an unsupported kind when opening the file. The shared sums take row widths in steps of 16.
+   Work out memory and scratch sizes from the model's own shapes. The server counts the body and answer separately.
 
-`embeddinggemma-2/` holds the executable footer, tokenizer, layers, request parser, media preparation, answers and
-tests. The model supplies the scratch widths from its matrices. The shared sums use row widths in steps of 16. The
-GGUF reader accepts F32, Q8_0 and BF16 tensors and names an unsupported kind when opening the file.
+3. In `main`, open the built-in model and give `hagel.serve` its mappings and their byte range.
+   For a program with no model, pass an empty range with no mappings.
+   Fill `About` with the model facts, ordered counters, POST paths, ceilings, queue waits and time to stop.
+   Write `Classify.kind` to return Short, Long or Media. The queue first asks if a call is short.
+   Once a long call has a place, it checks for media.
 
-## What another program writes
+4. Write `Work.answer` to take the model bytes, path, whole HTTP request and `Call`.
+   Check `Call.gone` at useful breaks and use `Call.reserve` to set aside answer bytes before making the reply.
+   Return `Done` with the reply, counts in the order set in `About`, and any extra log fields or error.
+   For example, a transcription program can take 25 MB of multipart data at `/v1/audio/transcriptions`
+   and give long calls a smaller queue. A reranker can read JSON at `/v1/rerank`.
+   The worker finishes before the server opens the answer stream. Streaming words as they are made needs a separate service.
 
-- `main` locates and opens the built-in model, lends the server its mappings and their byte range, and calls `hagel.serve`.
-- `About` supplies the model and file facts, ordered counters, POST paths, ceilings, queue waits and time to stop.
-- `Classify.kind` supplies Short, Long or Media. The queue first asks whether a call is short, then checks for media once a long call has a place.
-- `Work.answer(model_bytes, path, request, call)` uses the opened model to parse the HTTP request, prepare its input and do the work.
-- `Call.gone` is checked at useful breaks in the work. `Call.reserve` takes the program's estimate of answer bytes before it builds the answer.
-- `Done` carries the HTTP reply, counts in About's order, and any extra request log fields or error.
-- The model's sums and memory estimates cover its own shapes and working buffers. The server counts the body and answer separately.
+5. Put a `build.sh` in the program folder. The root scripts read it with `program` set to the folder name.
+   Set `binary` to the default file name in `dist/`. Set `test_model` if tests need a model file to run.
+   Write `build_program` to take the build mode (empty or `media`), check the sums, call `build_bare`
+   with the output path for the bare program, and add the selected model files in the order `main` expects.
+   Keep the file names and sums with the program. See [the EmbeddingGemma 2 build](../embeddinggemma-2/build.sh).
 
-A transcription program can take a 25 MB multipart body on `/v1/audio/transcriptions` and give its long calls a smaller
-queue. A reranker can read a JSON question and documents on `/v1/rerank`. Both get the whole HTTP request, including
-its headers. A worker finishes before the server opens its response stream. Streaming words as they are made needs
-a separate service.
+6. Put `deploy.yaml`, `LICENSE`, `MODEL` and `README.md` in the program folder. Put the media image name and tag
+   on one plain `image:` line in the manifest. For a program with one build, use its only image name.
+   If there are two builds, set `media_binary` in the program's `build.sh` to the media file name in `dist/`.
+   The text image then gets `-text` at the end of its name. Say which files each image holds in `MODEL`.
+   List the model files, build modes and calls on the program's page.
+   Link the page from the root README.
 
-## Build and check
+   What the shared server does not do yet: more than one model in a program, a field other than `input` named in its own
+   refusals, extra log fields or counts with a 413 or 503 from the worker, and a time limit on the work itself.
 
-Run Blood from the workspace root. `workspace.blood` pins Blood 0.0.27 and holds the grants. Programs pass through
-the capabilities needed by `hagel`, set `allow_ffi: true` on that dependency and grant `std.os.Libc` and `hagel.Sockets`
-at the root. `build.sh` builds the Linux executable, checks for the CPU check from `cpu.c` and appends the chosen files
-from `models/`. The scripts, deployment files and licenses are at the root.
-For a program with no model, serve an empty range with no mappings.
-
-Run `blood check`, `blood lint` and `BLOOD_JOBS=3 blood test --release` before joining. Compare the known answers at the
-same tolerances. Alternate old and new for ten pairs, with a 12-token question on core 4, a 1,022-token text on cores
-0 to 7, and eight questions at a time. More than 2% slower in the middle pair of any run blocks joining. If noise
-exceeds 2%, use counted instructions from `blood profile --compare`.
+7. From the workspace root, run `blood check`, `blood lint` and `BLOOD_JOBS=3 blood test --release`.
+   Keep known answers in the program's tests and check them at the same tolerances.
+   Run `./build.sh PROGRAM` and, if it takes media, `./build.sh PROGRAM media`.
+   Start each build and try its calls. Check that `/v1/models` gives the expected model and `/health` answers while it works.
+   A change to a program must not make it slower. Alternate old and new for ten pairs: a short call on one core,
+   a long one on eight, and eight short ones at a time. More than 2% slower in the middle pair stops the change.
+   If the machine is not quiet enough for that, compare counted instructions with `blood profile --compare`.
+   From a clean commit, run `./image.sh PROGRAM` and, if there are two builds, `./image.sh PROGRAM media`.

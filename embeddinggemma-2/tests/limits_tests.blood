@@ -1037,11 +1037,13 @@ fn all_full(media: bool, l: hagel.Limits) -> u64 {
     rest + work + numbers + bodies + answers + copies + sockets + unread
 }
 
-test "all ceilings together, each in full, leave 100 MB of what a container gets" {
-    provide { std.sys.Host } { assert std.sys.Fs.read_text("deploy/1-hagel.yaml")?.contains("memory: 1500Mi }") }
+test "all ceilings and the cached program leave at least 100 MB in the container" {
+    let limit_mib = 2300u64
+    provide { std.sys.Host } { assert std.sys.Fs.read_text("embeddinggemma-2/deploy.yaml")?.contains("memory: ${limit_mib}Mi }") }
     for media in [false, true] {
         let all = all_full(media, limits_for(media))
         assert (all <= 1_400_000_000, all) == (true, all)
+        assert all + 867_000_000 + 100_000_000 <= limit_mib * 1024 * 1024
     }
 }
 

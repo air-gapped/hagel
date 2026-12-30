@@ -1,6 +1,8 @@
 FROM scratch
-COPY dist/hagel /hagel
-COPY licenses /licenses
+ARG PROGRAM
+ARG BINARY
+COPY dist/${BINARY} /hagel
+COPY ${PROGRAM}/LICENSE ${PROGRAM}/MODEL /licenses/${PROGRAM}/
 ENV HAGEL_LISTEN=0.0.0.0
 EXPOSE 8080
 USER 65532

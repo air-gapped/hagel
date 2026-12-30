@@ -142,7 +142,18 @@ case ${0##*/} in pre-commit) tests="--skip-tag slow" ;; pre-merge-commit) tests=
 # Commit all of a change or stash the rest.
 unset GIT_DIR GIT_INDEX_FILE
 blood check >"$t/out" 2>&1 && blood lint >"$t/out" 2>&1 || { cat "$t/out" >&2; die "not committed: blood check or lint"; }
-[ -f models/embeddinggemma-2-Q8_0.gguf ] || { echo "hooks: no model in models/, so the tests did not run" >&2; exit 0; }
+. ./scripts/program.sh
+for program in $(program_folders); do
+    if ! (
+        test_model=
+        # shellcheck source=/dev/null
+        . "./$program/build.sh"
+        [ -z "$test_model" ] || [ -f "$test_model" ]
+    ); then
+        echo "hooks: no model for $program, so the tests did not run" >&2
+        exit 0
+    fi
+done
 # Sound and video tests can starve the slow-reader tests past their 30 seconds.
 # shellcheck disable=SC2086 # two words or none
 BLOOD_JOBS=${BLOOD_JOBS-3} blood test --release $tests >"$t/out" 2>&1 || { cat "$t/out" >&2; die "not committed: blood test"; }

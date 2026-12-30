@@ -1,6 +1,6 @@
 # hagel alone. Needs no labels, operators or special rights, and passes Kubernetes' strictest Pod Security level, "restricted".
 #
-#   kubectl apply -n NAMESPACE -f 1-hagel.yaml
+#   kubectl apply -n NAMESPACE -f embeddinggemma-2/deploy.yaml
 #
 # The CPU must have AVX2, as nearly every server since 2015 has. Without it the pod stops at once and its log says so.
 apiVersion: apps/v1
@@ -27,16 +27,16 @@ spec:
       containers:
         - name: hagel
           # The tag 0.1 moves with each build. Pin the long one, 0.1.<date and time>, to choose a build yourself.
-          image: ghcr.io/air-gapped/hagel/embeddinggemma-2-text:0.1
+          image: ghcr.io/air-gapped/hagel/embeddinggemma-2:0.1
           imagePullPolicy: Always
           ports:
             - { name: http, containerPort: 8080 }
           resources:
             # A pod works on as many requests at a time as it has CPUs, so one with 8 answers twice as many as one with 4.
             # Few large pods or many small ones: choose what suits the nodes. A lower CPU request borrows idle CPU.
-            # Memory limit: 300Mi for each CPU, and 300Mi more.
+            # Room for 1400 MB of work and the 867 MB program in the file cache.
             requests: { cpu: "4", memory: 500Mi }
-            limits: { cpu: "4", memory: 1500Mi }
+            limits: { cpu: "4", memory: 2300Mi }
           readinessProbe:
             httpGet: { path: /health, port: http }
             periodSeconds: 2
