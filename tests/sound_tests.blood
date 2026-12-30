@@ -1,0 +1,170 @@
+namespace hagel
+
+fn sound_tone(rate: u64, count: u64, hz: f64) -> Vec<f32> {
+    let samples: Vec<f32> = Vec.with_capacity(count)
+    for i in 0..count {
+        samples.push((0.5 * std.f64.cos(2.0 * std.f64.PI * hz * i.to_f64() / rate.to_f64())).to_f32())
+    }
+    samples
+}
+
+test "sound spectrum has the real frames and silence floor" {
+    let samples: Vec<f32> = Vec.filled(481, 0.0f32)
+    assert spectrum([]).len() == 0
+    assert spectrum(samples[0..160]).len() == 0
+    assert spectrum(samples[0..161]).len() == 128
+    assert spectrum(samples[0..320]).len() == 128
+    assert spectrum(samples[0..321]).len() == 256
+    assert spectrum(samples[0..480]).len() == 256
+    let bands = spectrum(samples)
+    assert bands.len() == 384
+    for i in 0..bands.len() { assert (bands[i] - (-6.907755279f32)).abs() < 0.000001f32 }
+}
+
+test "sound spectrum puts a tone in its HTK band" {
+    let samples = sound_tone(16000, 321, 3000.0)
+    let bands = spectrum(samples)
+    assert bands.len() == 256
+    // At 3000 Hz, the HTK position is 85.23 out of 129 intervals.
+    // Summing the Hann-windowed cosine at the FFT bins under that triangle
+    // gives a log magnitude of 4.254712 at band 84 (center point 85).
+    let peak = 0u64
+    for i in 1..128 { if bands[128 + i] > bands[128 + peak] { peak = i } }
+    assert peak == 84
+    assert (bands[128 + peak] - 4.254712f32).abs() < 0.000002f32
+}
+
+test "sound spectrum centers its first frame and adds the floor before log" {
+    let samples: Vec<f32> = Vec.filled(321, 0.0f32)
+    samples[0] = 0.5f32
+    let bands = spectrum(samples)
+    assert bands.len() == 256
+    // The first impulse is at the Hann peak, so every FFT bin is 0.5.
+    // Band 0 ends at 27.89 Hz and has no nonzero weights on the FFT grid.
+    // Band 1 spans points 1..3 and uses only the 31.25-Hz bin.
+    assert (bands[0] - (-6.907755279f32)).abs() < 0.000001f32
+    let right = 700.0 * (std.f64.pow(8700.0 / 700.0, 3.0 / 129.0) - 1.0)
+    let center = 700.0 * (std.f64.pow(8700.0 / 700.0, 2.0 / 129.0) - 1.0)
+    let want = std.f64.ln(0.001 + 0.5 * (right - 31.25) / (right - center)).to_f32()
+    assert (bands[1] - want).abs() < 0.000001f32
+    assert (bands[129] - (-6.907755279f32)).abs() < 0.000001f32
+}
+
+test "sound spectrum shifts one frame for 160 leading samples" {
+    let samples = sound_tone(16000, 791, 1375.0)
+    let shifted: Vec<f32> = Vec.filled(160, 0.0f32)
+    for i in 0..samples.len() { shifted.push(samples[i]) }
+    let before = spectrum(samples)
+    let after = spectrum(shifted)
+    assert before.len() == 512
+    assert after.len() == before.len() + 128
+    for i in 0..before.len() { assert before[i] == after[128 + i] }
+}
+
+fn sound_wav(rate: u32, channels: u16, bits: u16, kind: u16, pcm: [u8]) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    let align = channels * (bits / 8)
+    let pad = pcm.len() % 2
+    b.push_str("RIFF")
+    b.push_u32_le((36 + pcm.len() + pad).to_u32())
+    b.push_str("WAVEfmt ")
+    b.push_u32_le(16)
+    b.push_u16_le(kind)
+    b.push_u16_le(channels)
+    b.push_u32_le(rate)
+    b.push_u32_le(rate * align.to_u32())
+    b.push_u16_le(align)
+    b.push_u16_le(bits)
+    b.push_str("data")
+    b.push_u32_le(pcm.len().to_u32())
+    b.push_bytes(pcm)
+    if pad != 0 { b.push_byte(0) }
+    b.into_vec()
+}
+
+fn sound_refusal(file: [u8], most: u64) -> str {
+    try { let _ = read_sound(file, most)?; "" } catch { WrongSound { say } => say }
+}
+
+test "sound WAV reads all widths and averages three channels" {
+    let eight = sound_wav(16000, 3, 8, 1, [0u8, 128, 224])
+    let sixteen = sound_wav(16000, 3, 16, 1, [0u8, 128, 0, 0, 0, 96])
+    let twenty_four = sound_wav(16000, 3, 24, 1, [0u8, 0, 128, 0, 0, 0, 0, 0, 96])
+    let thirty_two = sound_wav(16000, 3, 32, 1, [0u8, 0, 0, 128, 0, 0, 0, 0, 0, 0, 0, 96])
+    let floating = sound_wav(16000, 3, 32, 3, [0u8, 0, 128, 191, 0, 0, 0, 0, 0, 0, 64, 63])
+    for file in [eight, sixteen, twenty_four, thirty_two, floating] {
+        let samples = read_sound(file, 1)?
+        assert samples.len() == 1
+        assert samples[0] == -0.25f32 / 3.0f32
+    }
+    let loud = read_sound(sound_wav(16000, 1, 32, 3, [0u8, 0, 0, 64, 0, 0, 0, 192]), 1)?
+    assert loud[0] == 1.0f32 && loud[1] == -1.0f32
+}
+
+test "sound resamples the supported rates and flushes the tail" {
+    for rate in [8000u64, 44100, 48000, 192000] {
+        let source = sound_tone(rate, rate / 20, 1000.0)
+        let file = audio.encode_wav_mono_f32(source, rate.to_u32())?
+        let samples = read_sound(file, 1)?
+        assert samples.len() == 800
+        for i in 200..600 {
+            let want = (0.5 * std.f64.cos(std.f64.PI * i.to_f64() / 8.0)).to_f32()
+            assert (samples[i] - want).abs() < 0.0001f32
+        }
+        assert samples[798].abs() > 0.1f32
+    }
+}
+
+test "sound FLAC reads signed samples from eight channels" {
+    let pcm: Vec<u8> = Vec.filled(8 * 2 * 64, 0u8)
+    for i in 0..64 { pcm[i * 16 + 1] = 128u8 }
+    let file = flac.encode(flac.Format { sample_rate: 16000, channels: 8, bits_per_sample: 16 }, pcm)?
+    let samples = read_sound(file, 1)?
+    assert samples.len() == 64
+    for i in 0..64 { assert samples[i] == -0.125f32 }
+}
+
+test "sound refuses every WAV and FLAC prefix through 100 bytes" {
+    let pcm: Vec<u8> = Vec.filled(256, 0u8)
+    for i in 0..256 { pcm[i] = ((i * i * 31 + i * 71) % 256).to_u8() }
+    let wav = sound_wav(16000, 1, 16, 1, pcm)
+    let compressed = flac.encode(flac.Format { sample_rate: 16000, channels: 1, bits_per_sample: 16 }, pcm)?
+    assert wav.len() > 100 && compressed.len() > 100
+    for n in 0..101 {
+        assert sound_refusal(wav[0..n], 1).len() > 0
+        assert sound_refusal(compressed[0..n], 1).len() > 0
+    }
+}
+
+test "sound names other formats and rejects empty or invalid WAV" {
+    assert sound_refusal(b"ID3", 1).contains("MP3")
+    assert sound_refusal([255u8, 251], 1).contains("MP3")
+    assert sound_refusal(b"\x00\x00\x00\x18ftypM4A ", 1).contains("M4A")
+    assert sound_refusal(b"OggS", 1).contains("Ogg")
+    assert sound_refusal([26u8, 69, 223, 163], 1).contains("WebM")
+    assert sound_refusal(b"RIFF\x04\x00\x00\x00AVI ", 1).contains("WAV or FLAC")
+    assert sound_refusal([], 1).contains("empty")
+    assert sound_refusal(sound_wav(16000, 1, 8, 1, []), 1).contains("samples")
+    assert sound_refusal(sound_wav(7999, 1, 8, 1, [128u8]), 1).contains("rate")
+    assert sound_refusal(sound_wav(192001, 1, 8, 1, [128u8]), 1).contains("rate")
+    assert sound_refusal(sound_wav(16000, 1, 32, 3, [0u8, 0, 192, 127]), 1).contains("finite")
+}
+
+test "sound checks duration before unpacking WAV and FLAC" {
+    let pcm: Vec<u8> = Vec.filled(16001, 0u8)
+    let wav = sound_wav(16000, 1, 8, 1, pcm)
+    assert sound_refusal(wav, 1).contains("long")
+    assert read_sound(wav, std.u64.MAX)?.len() == 16001
+
+    let format = flac.Format { sample_rate: 16000, channels: 1, bits_per_sample: 8 }
+    let file = flac.encode(format, pcm)?
+    assert file.len() < 512
+    assert sound_refusal(file[0..42], 1).contains("long")
+    assert read_sound(file, std.u64.MAX)?.len() == 16001
+
+    // A STREAMINFO count of zero means unknown, so the frame decoder must enforce the same cap.
+    file[21] = file[21] & 240u8
+    for i in 22..26 { file[i] = 0u8 }
+    assert sound_refusal(file, 1).contains("long")
+    assert read_sound(file, 2)?.len() == 16001
+}

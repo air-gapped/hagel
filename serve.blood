@@ -13,10 +13,9 @@ const MAX_CALL_TOKENS: u64 = 300_000
 const MAX_BYTES: u64 = 131_072
 const MEDIA_FILE: str = "ggml-org/embeddinggemma-2-GGUF/mmproj-embeddinggemma-2-Q8_0.gguf"
 const MEDIA_SHA256: str = "0531309472a6bc6f4b146c3736eee7795ec9db1903c25490d3c937490cef6dd8"
-const MAX_PICTURES: u64 = 8
 const HUNG_UP: str = "the caller hung up"
 const ONLY_TEXT: str = "input must be text or token numbers; this server does not take images, audio, video or PDF"
-const TEXT_AND_PICTURES: str = "input must be text, token numbers, or a list of one message: {\"role\":\"user\",\"content\":[parts]}, each part {\"type\":\"text\",\"text\":…} or {\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,…\"}}; this server does not take audio, video or PDF"
+const TEXT_AND_MEDIA: str = "input must be text, token numbers, or a list of one message with a content list of text, image_url or input_audio parts"
 const ALONE: str = "a message with parts must be the only input in its call"
 const MODELS: u32 = 1
 const EMBEDDINGS: u32 = 2
@@ -51,24 +50,29 @@ fn on_the_wire(r: http.Response) -> str {
     "${http.status_line(r.status)}Content-Type: application/json\r\nContent-Length: ${text.len()}\r\nConnection: close\r\n$again\r\n$text"
 }
 
-/// Pictures belong to the first input, which is then the only one.
-struct Order { ids: Vec<Vec<u32>>, pictures: Vec<Picture>, size: u64, base64: bool, tokens: u64 = 0 }
+/// Media belong to the first input, which is then the only one.
+struct Order { ids: Vec<Vec<u32>>, pictures: Vec<Picture> = [], sound: Option<Sound> = .None, size: u64, base64: bool, tokens: u64 = 0 }
+
+struct Sound { file: Vec<u8>, samples: Vec<f32>, at: u64, tokens: u64, param: str }
 
 fn wrong(say: str, param: str) -> Wrong { Wrong { say: say.clone(), param: param.clone() } }
 
-fn Model.takes(m: Model) -> str { if m.media { TEXT_AND_PICTURES } else { ONLY_TEXT } }
+fn Model.takes(m: Model) -> str { if m.media { TEXT_AND_MEDIA } else { ONLY_TEXT } }
 
-/// Looks at the first input's parts without decoding any picture data.
-fn has_picture(body: [u8]) -> bool fails { std.json.Bad } {
+/// Looks at the first input's part types without reading any media data.
+fn has_media(body: [u8]) -> bool fails { std.json.Bad } {
     let input = std.json.Cursor.new(body).field("input")?
     if !(input.kind()? is .Array) { return false }
     let .Some(message) = input.next_elem()? else { return false }
     if !(message.kind()? is .Object) { return false }
     let parts = message.field("content")?
+    if !(parts.kind()? is .Array) { return false }
     while parts.next_elem()? is .Some(part) {
         let kind = part.field("type")?
-        // A JSON escape takes at most six bytes for each letter in image_url.
-        if kind.as_str_raw()?.len() <= 6 * "image_url".len() && kind.as_str()? == "image_url" { return true }
+        // A JSON escape takes at most six bytes per letter.
+        if kind.as_str_raw()?.len() > 6 * "input_audio".len() { continue }
+        let name = kind.as_str()?
+        if name == "image_url" || name == "input_audio" { return true }
     }
     false
 }
@@ -99,10 +103,12 @@ fn read_order(b: [u8], m: Model, t: Tokens, body: [u8], gone: || -> bool) -> Ord
     if format != "float" && format != "base64" { fail wrong("encoding_format must be float or base64", "encoding_format") }
     let .Some(input) = c.opt_field("input")? else {
         // As vLLM takes them.
-        if c.opt_field("messages")? is .Some(_) { fail wrong("this server does not read messages: put the message in input", "messages") }
+        if c.opt_field("messages")? is .Some(_) {
+            fail wrong(if m.media { "this server does not read messages: put the message in input" } else { ONLY_TEXT }, "messages")
+        }
         fail wrong("input is missing", "input")
     }
-    let o = Order { ids: Vec.new(), pictures: Vec.new(), size, base64: format == "base64" }
+    let o = Order { ids: Vec.new(), size, base64: format == "base64" }
     let message = false
     match input.kind()? {
         .Str => o.add(text_ids(b, m, t, input.as_str()?)?, gone)?
@@ -128,7 +134,8 @@ fn read_order(b: [u8], m: Model, t: Tokens, body: [u8], gone: || -> bool) -> Ord
                         if !m.media { fail wrong(ONLY_TEXT, "input") }
                         if o.ids.len() + numbers.len() > 0 { fail wrong(ALONE, "input") }
                         message = true
-                        o.add(read_message(b, m, t, one, mut o.pictures)?, gone)?
+                        let ids = read_message(b, m, t, one, mut o, gone)?
+                        o.add(move ids, gone)?
                     }
                     _ => fail wrong(m.takes(), "input")
                 }
@@ -144,46 +151,94 @@ fn read_order(b: [u8], m: Model, t: Tokens, body: [u8], gone: || -> bool) -> Ord
     o
 }
 
-/// A message without words counts as no text: it holds only the first and last token, and the pictures between their marks.
+/// A message without words counts as no text.
 fn Order.texts(o: Order) -> u64 {
-    let seen = 2u64
-    for p in o.pictures { seen = seen + p.tokens + 2 }
-    if o.pictures.len() > 0 && o.tokens == seen { 0 } else { o.ids.len() }
+    let media = 0u64
+    for p in o.pictures { media += p.tokens + 2 }
+    if o.sound is .Some(s) { media += s.tokens + 2 }
+    if media > 0 && o.tokens == media + 2 { 0 } else { o.ids.len() }
 }
 
-/// One input of words and pictures. Until the pictures are looked at, PICTURE_TOKEN stands for each of their tokens.
-fn read_message(b: [u8], m: Model, t: Tokens, c: std.json.Cursor, mut pictures: Vec<Picture>) -> Vec<u32> fails { Wrong, std.json.Bad } {
+/// Read words that touch as one text. Media part them and leave slots at their places.
+fn read_message(b: [u8], m: Model, t: Tokens, c: std.json.Cursor, mut order: Order, gone: || -> bool) -> Vec<u32> fails { Wrong, std.json.Bad } {
     if c.str_or("role", "user")? != "user" { fail wrong("role must be user, or left out", "input") }
-    let .Some(parts) = c.opt_field("content")? else { fail wrong(TEXT_AND_PICTURES, "input") }
-    if !(parts.kind()? is .Array) { fail wrong(TEXT_AND_PICTURES, "input") }
+    let .Some(content) = c.opt_field("content")? else { fail wrong(TEXT_AND_MEDIA, "input") }
+    if !(content.kind()? is .Array) { fail wrong(TEXT_AND_MEDIA, "input") }
+    let parts = hagel.parts.read_parts(content)?
     let ids: Vec<u32> = [FIRST_TOKEN]
     let words = ""
-    while parts.next_elem()? is .Some(part) {
-        if !(part.kind()? is .Object) { fail wrong(TEXT_AND_PICTURES, "input") }
-        let kind = part.str_or("type", "")?
-        if kind == "text" {
-            let .Some(text) = part.opt_str("text")? else { fail wrong(TEXT_AND_PICTURES, "input") }
+    let i = 0u64
+    for part in move parts {
+        if gone() { fail wrong(HUNG_UP, "") }
+        i += 1
+        if part is .Text(text) {
             check_text(m, text)?
             words.push(text)
             check_length(words)?
-        } else if kind == "image_url" {
-            let .Some(link) = part.opt_field("image_url")? else { fail wrong(TEXT_AND_PICTURES, "input") }
-            if !(link.kind()? is .Object) { fail wrong(TEXT_AND_PICTURES, "input") }
-            if pictures.len() == MAX_PICTURES { fail wrong("a call may hold at most $MAX_PICTURES pictures: send the others in calls of their own", "input") }
-            // Words that touch are read as one text, as Google's code does; a picture parts them.
-            add_text(b, t, m, std.bytes.of_str(words), mut ids)
-            words = ""
-            let picture = read_picture(link.str_or("url", "")?, ids.len() + 1)?
-            ids.push(PICTURE_START)
-            for _ in 0..picture.tokens { ids.push(PICTURE_TOKEN) }
-            ids.push(PICTURE_END)
-            pictures.push(move picture)
-        } else { fail wrong(TEXT_AND_PICTURES, "input") }
+            continue
+        }
+        add_text(b, t, m, std.bytes.of_str(words), mut ids)
+        words = ""
+        match move part {
+            .Picture(file) => {
+                let picture = picture_file(move file, ids.len() + 1)?
+                ids.push(PICTURE_START)
+                for _ in 0..picture.tokens { ids.push(PICTURE_TOKEN) }
+                ids.push(PICTURE_END)
+                order.pictures.push(move picture)
+            }
+            .Sound(file) => {
+                let param = "input[0].content[${i - 1}].input_audio.data"
+                let most = hagel.parts.MAX_SOUND_SECONDS
+                let length = sound_length(file, most) catch { WrongSound { say } => fail wrong(say, param) }
+                let samples: Vec<f32> = if length is .None { request_samples(file, param)? } else { [] }
+                let tokens = sound_rows(sound_frames(length ?? samples.len()))
+                let keep = if length is .None { [] } else { move file }
+                order.sound = .Some(Sound { file: move keep, samples: move samples, at: ids.len() + 1, tokens, param })
+                ids.push(SOUND_START)
+                for _ in 0..tokens { ids.push(SOUND_TOKEN) }
+                ids.push(SOUND_END)
+            }
+            .Video(_) => fail wrong("this server takes pictures and sound. Send pictures as image_url parts.", "input[0].content[${i - 1}].video_url")
+            .Text(_) => ()
+        }
     }
     add_text(b, t, m, std.bytes.of_str(words), mut ids)
     if ids.len() == 1 { fail wrong("an input is empty", "input") }
     ids.push(LAST_TOKEN)
     ids
+}
+
+fn request_samples(file: [u8], param: str) -> Vec<f32> fails { Wrong } {
+    read_sound(file, hagel.parts.MAX_SOUND_SECONDS) catch { WrongSound { say } => fail wrong(say, param) }
+}
+
+fn embed_mixed(b: [u8], m: Model, ids: [u32], move pictures: Vec<Picture>, move sound: Option<Sound>, gone: || -> bool) -> Option<Vec<f32>> needs { std.tasks.Tasks } fails { Wrong } {
+    let x: Vec<f32> = Vec.with_capacity(ids.len() * 512)
+    look_up(b, m, ids, mut x)
+    for p in move pictures {
+        if gone() { return .None }
+        let .Some(seen) = see(b, m, p, gone)? else { return .None }
+        copy(mut x[p.at * 512..(p.at + p.tokens) * 512], seen)
+    }
+    if move sound is .Some(s) {
+        if gone() { return .None }
+        let Sound { file, samples, at, tokens, param } = move s
+        let bands = {
+            let mono = if samples.len() == 0 { request_samples(file, param)? } else { move samples }
+            spectrum(mono)
+        }
+        if sound_rows(bands.len() / SOUND_BANDS) != tokens {
+            fail wrong("The sound does not match the length in its header.", param)
+        }
+        if tokens > 0 {
+            if gone() { return .None }
+            let .Some(heard) = listen(b, m, bands, gone) else { return .None }
+            if heard.len() != tokens * 512 { fail wrong("The sound does not match the length in its header.", param) }
+            copy(mut x[at * 512..(at + tokens) * 512], heard)
+        }
+    }
+    embed_rows(b, m, move x, gone)
 }
 
 fn token(c: std.json.Cursor) -> u32 fails { Wrong, std.json.Bad } {
@@ -239,8 +294,8 @@ fn answer(b: [u8], m: Model, t: Tokens, body: [u8], mut facts: Facts, room: |u64
     out.push_str("{\"object\":\"list\",\"data\":[")
     let used = 0u64
     for i in 0..order.ids.len() {
-        let made = if order.pictures.len() == 0 { embed_for(b, m, order.ids[i], gone) } else {
-            embed_mixed(b, m, order.ids[i], std.mem.replace(mut order.pictures, []), gone) catch {
+        let made = if order.pictures.len() == 0 && order.sound is .None { embed_for(b, m, order.ids[i], gone) } else {
+            embed_mixed(b, m, order.ids[i], std.mem.replace(mut order.pictures, []), std.mem.replace(mut order.sound, .None), gone) catch {
                 Wrong { say, param } => {
                     facts = Facts { wrong: say.clone() }
                     return refuse(400, wrong(say, param))

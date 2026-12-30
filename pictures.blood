@@ -19,18 +19,7 @@ fn let_in(f: [u8]) -> bool {
     f.starts_with(b"\x89PNG") || f.starts_with(b"\xff\xd8") || f.starts_with(b"GIF8") || f.starts_with(b"RIFF")
 }
 
-/// url is the picture itself: data:image/png;base64,…  What is said of a wrong one is logged too, so it tells nothing of the picture.
-fn read_picture(url: [u8], at: u64) -> Picture fails { Wrong } {
-    if url.len() < 5 || !std.bytes.eq_ignore_ascii_case(url, 0, 5, "data:") {
-        fail wrong("a picture must come in the request itself, as data:image/png;base64,…; this server fetches nothing from the web", "input")
-    }
-    let comma = std.bytes.find_byte(url, 0, url.len(), ',')
-    if comma == url.len() || comma < 12 || !std.bytes.eq_ignore_ascii_case(url, comma - 7, comma, ";base64") {
-        fail wrong("a picture's address must have the form data:image/png;base64,…", "input")
-    }
-    let file = std.enc.base64_decode_vec(url[comma + 1..], .Standard) catch {
-        std.Malformed { .. } => fail wrong("a picture's base64 is broken or cut short", "input")
-    }
+fn picture_file(move file: Vec<u8>, at: u64) -> Picture fails { Wrong } {
     if !let_in(file) { fail wrong(NO_PICTURE, "input") }
     let head = image.inspect(file, picture_caps()) catch {
         image.Error.PixelLimit { .. } => fail wrong("a picture has more than $MAX_PIXELS pixels: make it smaller first", "input")
@@ -48,19 +37,10 @@ fn tokens_of(w: u32, h: u32, way: u64) -> u64 {
     across * down
 }
 
-/// The embedding of words and pictures in the order they came: each picture's numbers take the place of its tokens.
-/// Each file is let go when it has been looked at.
-fn embed_mixed(b: [u8], m: Model, ids: [u32], move pictures: Vec<Picture>, gone: || -> bool) -> Option<Vec<f32>> needs { std.tasks.Tasks } fails { Wrong } {
-    let x: Vec<f32> = Vec.with_capacity(ids.len() * 512)
-    look_up(b, m, ids, mut x)
-    for p in move pictures {
-        if gone() { return .None }
-        let picture = image.decode(p.file, picture_caps()) catch { _ => fail wrong(NO_PICTURE, "input") }
-        if tokens_of(picture.w, picture.h, p.way) != p.tokens { fail wrong(NO_PICTURE, "input") }
-        let .Some(seen) = look_at(b, m, move picture, p.way, gone) else { return .None }
-        copy(mut x[p.at * 512..(p.at + p.tokens) * 512], seen)
-    }
-    embed_rows(b, m, move x, gone)
+fn see(b: [u8], m: Model, p: Picture, gone: || -> bool) -> Option<Vec<f32>> needs { std.tasks.Tasks } fails { Wrong } {
+    let picture = image.decode(p.file, picture_caps()) catch { _ => fail wrong(NO_PICTURE, "input") }
+    if tokens_of(picture.w, picture.h, p.way) != p.tokens { fail wrong(NO_PICTURE, "input") }
+    look_at(b, m, move picture, p.way, gone)
 }
 
 /// A number of n bytes, or 0 when it does not lie wholly inside b.

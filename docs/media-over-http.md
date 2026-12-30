@@ -1,7 +1,6 @@
 # Pictures, sound and video over HTTP
 
-What hagel will speak when it takes more than text, and why. Read on 2026-12-30 from documentation and code; the form itself has not been run yet.
-hagel takes only text today.
+The media build embeds text, pictures and sound. Video support is planned. Compatibility was checked against published types and examples on 2026-12-30.
 
 ## The form
 
@@ -11,12 +10,30 @@ hagel takes only text today.
        {"type": "text", "text": "a red boat"},
        {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBO…"}}]}]}
 
-One input gives one vector. It may mix kinds, and their order counts. The answer is the one OpenAI defines.
+One input gives one vector. The message's `content` is a nonempty list of parts. It may mix kinds, and their order counts. The answer uses OpenAI's embeddings format.
 
 - **Why this one:** by their code, both OpenAI clients, LiteLLM, vLLM and llama.cpp let it through unchanged. No other form does.
   vLLM needs `role`; LiteLLM refuses a call without `input`.
-- **Sound:** `{"type": "input_audio", "input_audio": {"data": "UklG…", "format": "wav"}}`.
-- **Video:** a list of pictures, `data:video/jpeg;base64,` with commas between them, as vLLM reads it. hagel has no way to open an MP4 file.
+- For sound, use `input_audio` with `format` set to `wav` or `flac`. Put the file's base64 directly in `data`.
+- The planned video form uses JPEG frames in playback order, with each frame independently base64-encoded and joined with commas after `data:video/jpeg;base64,`.
+
+Send a local WAV file with curl.
+
+    curl http://127.0.0.1:8080/v1/embeddings -H 'Content-Type: application/json' --data-binary @- <<END
+    {"input":[{"role":"user","content":[
+      {"type":"input_audio","input_audio":{"data":"$(base64 -w0 clip.wav)","format":"wav"}}
+    ]}]}
+    END
+
+The planned form for two local JPEG frames in one video part.
+
+    curl http://127.0.0.1:8080/v1/embeddings -H 'Content-Type: application/json' --data-binary @- <<END
+    {"input":[{"role":"user","content":[
+      {"type":"video_url","video_url":{"url":"data:video/jpeg;base64,$(base64 -w0 frame-0.jpg),$(base64 -w0 frame-1.jpg)"}}
+    ]}]}
+    END
+
+Wrong parts get status 400 with `error.type` set to `invalid_request_error`. The message tells the caller what to send, and `error.param` gives the zero-based path, such as `input[0].content[1].input_audio.format`.
 
 ## Left out, and said so with status 400
 
@@ -26,13 +43,16 @@ One input gives one vector. It may mix kinds, and their order counts. The answer
 | Web addresses for media | hagel never calls out |
 | vLLM's `messages` without `input` | LiteLLM stops it on the way |
 | Bare `{"text", "image"}` as SGLang and Ollama take it | those two do not agree with each other either |
-| Sound over 30 seconds, more than 32 pictures as video | Google's code silently cuts the rest; its card says 327 seconds and 58 pictures |
+| Sound over 30 seconds | Shorten the sound |
+| Video | Send still pictures using `image_url` |
 
 ## The standard
 
 OpenAI's [/v1/embeddings](https://developers.openai.com/api/reference/resources/embeddings/methods/create) has five fields:
 `input`, `model`, `dimensions`, `encoding_format`, `user`. `input` is text or token numbers. There is no place for media.
-OpenAI's Python client does not check, so a caller can put objects in `input`. The types in an editor will complain.
+The [OpenAI Chat Completions types](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) have the same text and image forms and the same `input_audio` object for WAV. OpenAI lists WAV and MP3. hagel accepts WAV and FLAC. The published OpenAI chat types have no `video_url` part.
+
+vLLM publishes an embeddings request type with chat messages in `input`. Its multimodal examples show both WAV in `input_audio` and comma-separated base64 JPEG frames in `video_url`. [vLLM embeddings protocol](https://docs.vllm.ai/en/latest/api/vllm/entrypoints/pooling/embed/protocol/#vllm.entrypoints.pooling.embed.protocol.EmbeddingChatInputRequest), [vLLM multimodal inputs](https://docs.vllm.ai/en/latest/features/multimodal_inputs/).
 
 ## Who takes what
 
@@ -63,6 +83,30 @@ From its [card and files](https://huggingface.co/google/embeddinggemma-2/tree/f9
 
 hagel's text was held against the same files: tokens, window, mean, scaling, sizes and longest input agree. One difference is meant:
 `<eos>` and the like, written in a text, are read as letters, not as the model's own marks.
+
+## What fits in one call
+
+The body cap is 20,000,000 bytes. A file of `n` bytes contributes `4 × ceil(n / 3)` base64 bytes. JSON, URL prefixes, commas and text use the rest. The shared body cap leaves less than 15,000,000 file bytes in total, so a single large file can use almost the whole body. Measure the JSON body to know the exact byte count.
+
+| Kind | Limit | Example file bytes → base64 bytes | Media tokens at the limit |
+|---|---|---|---:|
+| Picture | 8 per call | 200,000 → 266,668 each | 2,240 |
+| Video | 32 JPEG frames per video | 250,000 → 333,336 each | 4,480 per video |
+| Sound | One WAV or FLAC, up to 30 seconds | 960,044 → 1,280,060 for 30 s of 16 kHz mono 16-bit PCM WAV with a 44-byte header | 750 |
+
+File sizes vary with encoding, source sample rate and channels. Thirty seconds decoded to mono at 16 kHz is at most 480,000 samples or 1,920,000 bytes of float32 samples. The sound reader checks duration when it reads the file. The parts reader checks counts and base64.
+
+| Example call | Base64 bytes before JSON | Media tokens before text and marks | Limit reached first |
+|---|---:|---:|---|
+| 8 pictures and 32 frames at 200,000 file bytes each, plus the WAV above | 11,946,780 | 7,470 | Media counts and duration. Up to 722 tokens remain for text and marks. |
+| 32 frames at 500,000 file bytes each | 21,333,376 | 4,480 | Body. Use smaller JPEGs or fewer frames. |
+| Two 32-frame videos at 100,000 file bytes per frame, at 140 tokens per frame | 8,533,504 | 8,960 | Tokens. Send fewer frames or split the call. |
+
+Hagel adds two marks per picture or sound and two per message. Allow room for all marks when working close to 8,192 tokens. The video examples show the planned limits.
+
+## Clients for pictures
+
+On 2026-12-30 the OpenAI Python client 3.76.1 and LiteLLM 1.116.0 passed two pictures and pictures between words, with default, float and base64 encoding. Vectors matched plain HTTP and refusals retained status 400 and hagel's message.
 
 ## Clients for text
 

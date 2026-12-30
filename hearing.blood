@@ -1,0 +1,294 @@
+namespace hagel
+
+const AUDIO_SIDE: u64 = 1024
+const AUDIO_WIDE: u64 = 4096
+const AUDIO_HEAD: u64 = 128
+const AUDIO_PAST: u64 = 12
+const AUDIO_LAYERS: u64 = 12
+const AUDIO_PROJECTION: u64 = 1536
+const AUDIO_TOKEN: u64 = 512
+const AUDIO_LIMIT: f32 = 10000000000.0f32
+
+fn audio_values(b: [u8], w: Tensor) -> Vec<f32> {
+    let v: Vec<f32> = Vec.with_capacity(w.k * w.m)
+    for i in 0..w.k * w.m { v.push(real(b, w.at + i * 4)) }
+    v
+}
+
+fn audio_clip(mut x: [f32], low: f32, high: f32) {
+    for i in 0..x.len() { x[i] = std.num.clamp(x[i], low, high) }
+}
+
+fn audio_bound(b: [u8], m: Model, name: str) -> f32 { real(b, m.tensors[m.find(name)].at) }
+
+fn audio_clipped(b: [u8], m: Model, name: str, mut x: [f32], n: u64, mut room: Room, mut y: [f32]) needs { std.tasks.Tasks } {
+    audio_clip(mut x, audio_bound(b, m, "$name.input_min"), audio_bound(b, m, "$name.input_max"))
+    times(b, m.tensors[m.find("$name.weight")], x, n, mut room, mut y)
+    audio_clip(mut y, audio_bound(b, m, "$name.output_min"), audio_bound(b, m, "$name.output_max"))
+}
+
+fn audio_context(q: u64, n: u64) -> (u64, u64) {
+    if q >= n { return (0, 0) }
+    // The mask excludes a key exactly AUDIO_PAST tokens back.
+    (if q >= AUDIO_PAST { q + 1 - AUDIO_PAST } else { 0 }, q + 1)
+}
+
+// The blocked relative shift at a real key is just its lag in the window.
+fn audio_relative_row(q: u64, k: u64) -> u64 { AUDIO_PAST - (q - k) }
+
+fn audio_positions() -> Vec<f32> {
+    let half = AUDIO_SIDE / 2
+    let step = -(10000.0f32.ln()) / (half - 1).to_f32()
+    let table: Vec<f32> = Vec.filled((AUDIO_PAST + 1) * AUDIO_SIDE, 0.0f32)
+    for i in 0..half {
+        let scale = (i.to_f32() * step).exp()
+        for row in 0..AUDIO_PAST + 1 {
+            let time = (AUDIO_PAST - row).to_f32() * scale
+            let at = row * AUDIO_SIDE + i
+            table[at] = time.sin()
+            table[at + half] = time.cos()
+        }
+    }
+    table
+}
+
+fn audio_softcap(score: f32) -> f32 { (score / 50.0f32).tanh() * 50.0f32 }
+
+fn audio_depthwise(x: [f32], weight: [f32], d: u64, mut y: [f32]) needs { std.tasks.Tasks } {
+    std.tasks.par_for_chunks_mut(mut y, 16 * d) { block, mut out =>
+        for t in 0..out.len() / d {
+            let time = block * 16 + t
+            let first = if time < 4 { 4 - time } else { 0 }
+            for c in 0..d {
+                let sum = 0.0f32
+                for tap in first..5 {
+                    sum = sum + x[(time + tap - 4) * d + c] * weight[c * 5 + tap]
+                }
+                out[t * d + c] = sum
+            }
+        }
+    }
+}
+
+/// A stride-two convolution, with one cell of padding and layer norm over the output channels.
+fn audio_subsample(x: [f32], bins: u64, channels: u64, weight: [f32], scale: [f32]) -> Vec<f32> needs { std.tasks.Tasks } {
+    let frames = x.len() / (bins * channels)
+    let (out_bins, out_channels) = ((bins + 1) / 2, scale.len())
+    let out: Vec<f32> = Vec.filled((frames + 1) / 2 * out_bins * out_channels, 0.0f32)
+    let kernel = channels * 9
+    std.tasks.par_for_chunks_mut(mut out, out_bins * out_channels) { t, mut row =>
+        let patch: Vec<f32> = Vec.filled(kernel, 0.0f32)
+        for f in 0..out_bins {
+            for c in 0..channels {
+                for dy in 0..3u64 {
+                    for dx in 0..3u64 {
+                        let (time, bin) = (t * 2 + dy, f * 2 + dx)
+                        patch[c * 9 + dy * 3 + dx] = if time > 0 && bin > 0 && time <= frames && bin <= bins {
+                            x[((time - 1) * bins + bin - 1) * channels + c]
+                        } else { 0.0f32 }
+                    }
+                }
+            }
+            let cell = f * out_channels
+            let mean = 0.0f32
+            for c in 0..out_channels {
+                let value = dot(weight[c * kernel..c * kernel + kernel], patch)
+                row[cell + c] = value
+                mean = mean + value
+            }
+            mean = mean / out_channels.to_f32()
+            let squares = 0.0f32
+            for c in 0..out_channels {
+                let v = row[cell + c] - mean
+                squares = squares + v * v
+            }
+            let strength = 1.0f32 / (squares / out_channels.to_f32() + 0.000001f32).sqrt()
+            for c in 0..out_channels {
+                row[cell + c] = std.num.max(0.0f32, (row[cell + c] - mean) * strength * scale[c])
+            }
+        }
+    }
+    out
+}
+
+fn audio_way_in(b: [u8], m: Model, spectrum: [f32], mut room: Room) -> Vec<f32> needs { std.tasks.Tasks } {
+    let first = audio_subsample(spectrum, SOUND_BANDS, 1,
+        audio_values(b, m.tensors[m.find("a.conv1d.0.weight")]),
+        numbers(b, m.tensors[m.find("a.conv1d.0.norm.weight")]))
+    let second = audio_subsample(first, SOUND_BANDS / 2, 128,
+        audio_values(b, m.tensors[m.find("a.conv1d.1.weight")]),
+        numbers(b, m.tensors[m.find("a.conv1d.1.norm.weight")]))
+    let n = second.len() / AUDIO_SIDE
+    let x: Vec<f32> = Vec.filled(second.len(), 0.0f32)
+    times(b, m.tensors[m.find("a.input_projection.weight")], second, n, mut room, mut x)
+    x
+}
+
+fn audio_norm(b: [u8], m: Model, name: str, mut x: [f32]) needs { std.tasks.Tasks } {
+    norm(mut x, AUDIO_SIDE, numbers(b, m.tensors[m.find("$name.weight")]))
+}
+
+fn audio_limited_norm(b: [u8], m: Model, name: str, mut x: [f32]) needs { std.tasks.Tasks } {
+    audio_clip(mut x, -AUDIO_LIMIT, AUDIO_LIMIT)
+    audio_norm(b, m, name, mut x)
+}
+
+fn audio_sigmoid(x: f32) -> f32 { 1.0f32 / (1.0f32 + (-x).exp()) }
+
+fn audio_silu(mut x: [f32]) needs { std.tasks.Tasks } {
+    std.tasks.par_for_chunks_mut(mut x, SHARE / 4) { _, mut some =>
+        for i in 0..some.len() { some[i] = some[i] * audio_sigmoid(some[i]) }
+    }
+}
+
+fn audio_feed(b: [u8], m: Model, block: str, suffix: str, mut x: [f32], mut room: Room) needs { std.tasks.Tasks } {
+    let n = x.len() / AUDIO_SIDE
+    let side: Vec<f32> = Vec.filled(x.len(), 0.0f32)
+    let wide: Vec<f32> = Vec.filled(n * AUDIO_WIDE, 0.0f32)
+    copy(mut side, x)
+    audio_limited_norm(b, m, "$block.ffn_norm$suffix", mut side)
+    audio_clipped(b, m, "$block.ffn_up$suffix", mut side, n, mut room, mut wide)
+    audio_silu(mut wide)
+    audio_clipped(b, m, "$block.ffn_down$suffix", mut wide, n, mut room, mut side)
+    audio_limited_norm(b, m, "$block.ffn_post_norm$suffix", mut side)
+    for i in 0..side.len() { side[i] = side[i] * 0.5f32 }
+    add(mut x, side)
+}
+
+fn audio_attend(q: [f32], k: [f32], v: [f32], rel: [f32], mut y: [f32]) needs { std.tasks.Tasks } {
+    let n = q.len() / AUDIO_SIDE
+    std.tasks.par_for_chunks_mut(mut y, 12 * AUDIO_SIDE) { block, mut out =>
+        for t in 0..out.len() / AUDIO_SIDE {
+            let query = block * 12 + t
+            let (first, end) = audio_context(query, n)
+            for h in 0..AUDIO_SIDE / AUDIO_HEAD {
+                let head = h * AUDIO_HEAD
+                let at = query * AUDIO_SIDE + head
+                let question = q[at..at + AUDIO_HEAD]
+                let score: [f32; 13] = [0.0f32; 13]
+                let high = -50.0f32
+                for key in first..end {
+                    let content = key * AUDIO_SIDE + head
+                    let place = audio_relative_row(query, key) * AUDIO_SIDE + head
+                    let value = audio_softcap(dot(question, k[content..content + AUDIO_HEAD]) + dot(question, rel[place..place + AUDIO_HEAD]))
+                    score[key - first] = value
+                    high = std.num.max(high, value)
+                }
+                let total = 0.0f32
+                for i in 0..end - first {
+                    score[i] = (score[i] - high).exp()
+                    total = total + score[i]
+                }
+                for d in 0..AUDIO_HEAD {
+                    let value = 0.0f32
+                    for key in first..end {
+                        value = value + score[key - first] * v[key * AUDIO_SIDE + head + d]
+                    }
+                    out[t * AUDIO_SIDE + head + d] = value / total
+                }
+            }
+        }
+    }
+}
+
+fn audio_attention(b: [u8], m: Model, block: str, positions: [f32], mut x: [f32], mut room: Room) needs { std.tasks.Tasks } {
+    let n = x.len() / AUDIO_SIDE
+    let side: Vec<f32> = Vec.filled(x.len(), 0.0f32)
+    let in_row: Vec<f32> = Vec.filled(x.len(), 0.0f32)
+    let q: Vec<f32> = Vec.filled(x.len(), 0.0f32)
+    let k: Vec<f32> = Vec.filled(x.len(), 0.0f32)
+    let v: Vec<f32> = Vec.filled(x.len(), 0.0f32)
+    copy(mut side, x)
+    audio_limited_norm(b, m, "$block.attn_pre_norm", mut side)
+    copy(mut in_row, side)
+    audio_clipped(b, m, "$block.attn_q", mut in_row, n, mut room, mut q)
+    copy(mut in_row, side)
+    audio_clipped(b, m, "$block.attn_k", mut in_row, n, mut room, mut k)
+    audio_clipped(b, m, "$block.attn_v", mut side, n, mut room, mut v)
+    let scale = numbers(b, m.tensors[m.find("$block.per_dim_scale.weight")])
+    let q_scale = 1.0f32 / (AUDIO_HEAD.to_f32().sqrt() * 2.0f32.ln())
+    let k_scale = 1.0f32.exp().log1p() / 2.0f32.ln()
+    // The GGUF already holds the softplus of each learned strength.
+    for d in 0..AUDIO_HEAD { scale[d] = q_scale * scale[d] }
+    for i in 0..q.len() {
+        q[i] = q[i] * scale[i % AUDIO_HEAD]
+        k[i] = k[i] * k_scale
+    }
+    let rel: Vec<f32> = Vec.filled(positions.len(), 0.0f32)
+    times(b, m.tensors[m.find("$block.attn_k_rel.weight")], positions, AUDIO_PAST + 1, mut room, mut rel)
+    audio_attend(q, k, v, rel, mut side)
+    audio_clipped(b, m, "$block.attn_out", mut side, n, mut room, mut q)
+    audio_limited_norm(b, m, "$block.attn_post_norm", mut q)
+    add(mut x, q)
+}
+
+fn audio_convolution(b: [u8], m: Model, block: str, mut x: [f32], mut room: Room) needs { std.tasks.Tasks } {
+    let n = x.len() / AUDIO_SIDE
+    let side: Vec<f32> = Vec.filled(x.len(), 0.0f32)
+    let gated: Vec<f32> = Vec.filled(x.len(), 0.0f32)
+    let pair: Vec<f32> = Vec.filled(2 * x.len(), 0.0f32)
+    copy(mut side, x)
+    audio_norm(b, m, "$block.conv_norm", mut side)
+    audio_clipped(b, m, "$block.conv_pw1", mut side, n, mut room, mut pair)
+    std.tasks.par_for_chunks_mut(mut gated, 16 * AUDIO_SIDE) { part, mut out =>
+        for i in 0..out.len() {
+            let at = (part * 16 + i / AUDIO_SIDE) * 2 * AUDIO_SIDE + i % AUDIO_SIDE
+            out[i] = pair[at] * audio_sigmoid(pair[at + AUDIO_SIDE])
+        }
+    }
+    let weight = audio_values(b, m.tensors[m.find("$block.conv_dw.weight")])
+    audio_depthwise(gated, weight, AUDIO_SIDE, mut side)
+    audio_limited_norm(b, m, "$block.norm_conv", mut side)
+    audio_silu(mut side)
+    audio_clipped(b, m, "$block.conv_pw2", mut side, n, mut room, mut gated)
+    add(mut x, gated)
+}
+
+fn audio_layer(b: [u8], m: Model, layer: u64, positions: [f32], mut x: [f32], mut room: Room) needs { std.tasks.Tasks } {
+    let block = "a.blk.$layer"
+    audio_feed(b, m, block, "", mut x, mut room)
+    audio_attention(b, m, block, positions, mut x, mut room)
+    audio_convolution(b, m, block, mut x, mut room)
+    audio_feed(b, m, block, "_1", mut x, mut room)
+    audio_limited_norm(b, m, "$block.ln2", mut x)
+}
+
+fn audio_encode(b: [u8], m: Model, spectrum: [f32], gone: || -> bool) -> Option<Vec<f32>> needs { std.tasks.Tasks } {
+    if !m.media || spectrum.len() == 0 || spectrum.len() % SOUND_BANDS != 0 { return .None }
+    for band in spectrum { if !band.is_finite() { return .None } }
+
+    let n = sound_rows(spectrum.len() / SOUND_BANDS)
+    // Even the shortest sound multiplies all 13 relative positions.
+    let room = Room.new(std.num.max(n, AUDIO_PAST + 1), AUDIO_WIDE)
+    let x = audio_way_in(b, m, spectrum, mut room)
+    let positions = audio_positions()
+    for layer in 0..AUDIO_LAYERS {
+        if gone() { return .None }
+        audio_layer(b, m, layer, positions, mut x, mut room)
+    }
+    .Some(x)
+}
+
+fn audio_tokens(b: [u8], m: Model, x: [f32]) -> Vec<f32> needs { std.tasks.Tasks } {
+    let n = x.len() / AUDIO_SIDE
+    let room = Room.new(n, AUDIO_PROJECTION)
+    let wide: Vec<f32> = Vec.filled(n * AUDIO_PROJECTION, 0.0f32)
+    times(b, m.tensors[m.find("a.pre_encode.out.weight")], x, n, mut room, mut wide)
+    let bias = numbers(b, m.tensors[m.find("a.pre_encode.out.bias")])
+    std.tasks.par_for_chunks_mut(mut wide, AUDIO_PROJECTION * 16) { _, mut part =>
+        for t in 0..part.len() / AUDIO_PROJECTION {
+            let at = t * AUDIO_PROJECTION
+            add(mut part[at..at + AUDIO_PROJECTION], bias)
+        }
+    }
+    norm(mut wide, AUDIO_PROJECTION, [])
+    let tokens: Vec<f32> = Vec.filled(n * AUDIO_TOKEN, 0.0f32)
+    times(b, m.tensors[m.find("mm.a.input_projection.weight")], wide, n, mut room, mut tokens)
+    tokens
+}
+
+/// The real sound tokens, 512 numbers each. Asks gone before each layer.
+fn listen(b: [u8], m: Model, spectrum: [f32], gone: || -> bool) -> Option<Vec<f32>> needs { std.tasks.Tasks } {
+    let .Some(x) = audio_encode(b, m, spectrum, gone) else { return .None }
+    .Some(audio_tokens(b, m, x))
+}

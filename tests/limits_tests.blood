@@ -767,9 +767,9 @@ test "by default an answer ends after 60 seconds, however it is read, and after 
     assert h.slow(61 * SECOND).len() == 0
 }
 
-test "by default a call waits 30 seconds, a long one 120, or 300 with pictures, and 64 have a place, and 16 more short ones" {
+test "by default a call waits 30 seconds, a long one 120, or 300 with media, and 64 have a place, and 16 more short ones" {
     let l = Limits {}
-    for (limit, kind) in [(30 * SECOND, QueueKind.Short), (120 * SECOND, QueueKind.Long), (300 * SECOND, QueueKind.Picture)] {
+    for (limit, kind) in [(30 * SECOND, QueueKind.Short), (120 * SECOND, QueueKind.Long), (300 * SECOND, QueueKind.Media)] {
         assert !l.too_long(limit - 1, kind)
         assert !l.too_long(limit, kind)
         assert l.too_long(limit + 1, kind)
@@ -779,10 +779,11 @@ test "by default a call waits 30 seconds, a long one 120, or 300 with pictures, 
     assert !h.is_full(79, false) && h.is_full(80, false)
 }
 
-fn check_picture_queue(held: std.sync.Mutex<Held>) needs { std.test.Asserts, std.sys.Clock, std.sys.Clock.TestControl, http.WorkerLane } fails { http.Rejected, std.json.Bad } {
+fn check_media_queue(held: std.sync.Mutex<Held>) needs { std.test.Asserts, std.sys.Clock, std.sys.Clock.TestControl, http.WorkerLane } fails { http.Rejected, std.json.Bad } {
     let picture = r#"{"input":[{"content":[{"type":"im\u0061ge_url","image_url":{"url":"data:image/png;base64,AA=="}}]}]}"#
+    let sound = r#"{"input":[{"content":[{"type":"input_audio","input_audio":{"data":"AA==","format":"wav"}}]}]}"#
     let text = r#"{"input":[{"content":[{"type":"text","text":"image_url"}]}]}"#
-    let calls = [picture.clone(), "${picture}${" ".repeat(70_000)}", text, r#"{"input":"a"}"#]
+    let calls = [picture, "${sound}${" ".repeat(70_000)}", text, r#"{"input":"a"}"#]
     provide { Queue(held, 0) } {
         for i in 0..calls.len() {
             let body = calls[i]
@@ -822,10 +823,10 @@ fn check_picture_queue(held: std.sync.Mutex<Held>) needs { std.test.Asserts, std
     }
 }
 
-test "picture queue deadlines keep bodies charged until refusal" {
+test "media queue deadlines keep bodies charged until refusal" {
     let held = std.sync.Mutex.new(Held { limits: Limits { all: 100_000, ..limits_for(true) } })
     defer { let _ = std.sync.Mutex.into_inner(move held) }
-    provide { std.sys.Clock.Test, http.WorkerLane.None } { check_picture_queue(held)? }
+    provide { std.sys.Clock.Test, http.WorkerLane.None } { check_media_queue(held)? }
 }
 
 test "one without a call gives way first, then one with an answer, then one with a call that arrives, and never one with a call" {
@@ -1014,15 +1015,10 @@ test "a connection's bytes in the kernel are few" {
 
 /// The most memory that can be needed when each ceiling is reached at once.
 fn all_full(l: Limits) -> u64 {
-    // Measured: hagel at rest, and its work on one text of so many tokens, which grows with them.
+    // Measured: hagel at rest. The work on one text grows with its tokens.
     let rest = 20_000_000u64
-    let longest = 269_000_000u64
-    // Pictures, each measured in a call of 20 MB, whose body is counted below. Alone, 25 million pixels of a progressive JPEG take
-    // 183 MB, and 12.5 million of a PNG with 16 bits a colour 167 MB. With as long a text as fits beside it, the text takes the most.
-    let picture = 268_000_000u64
-    let most = if l.pictures > 0 && picture > longest { picture } else { longest }
     // On 4 CPUs three long calls work, and one short one of 1 KB with a token for each byte.
-    let work = 3 * most + longest * LONG_CALL / MAX_TOKENS
+    let work = 3 * work_bytes(l) + TEXT_WORK_BYTES * LONG_CALL / MAX_TOKENS
     // Four bytes each, twice that while the list grows, and the last text can be all bytes.
     let numbers = 4 * 8 * (MAX_CALL_TOKENS + MAX_BYTES)
     let bodies = l.all + l.short + l.conns * PAGE

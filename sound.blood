@@ -1,0 +1,298 @@
+namespace hagel
+
+pub struct WrongSound { say: str }
+
+const SOUND_RATE: u32 = 16000
+const SOUND_HOP: u64 = 160
+const SOUND_WINDOW: u64 = 320
+const SOUND_FFT: u64 = 512
+const SOUND_BANDS: u64 = 128
+const SOUND_START: u32 = 256_000
+const SOUND_TOKEN: u32 = 258_881
+const SOUND_END: u32 = 258_883
+
+fn check_sound_rate(rate: u32) fails { WrongSound } {
+    if rate < 8000 || rate > 192000 {
+        fail WrongSound { say: "The sound sample rate must be between 8,000 and 192,000 Hz." }
+    }
+}
+
+fn sound_too_long(most_seconds: u64) -> WrongSound {
+    WrongSound { say: "The sound is longer than $most_seconds seconds." }
+}
+
+// The WAV decoder has no probe or size limit. Walk just the chunk sizes and the
+// fmt fields needed to bound its allocation, leaving format validation to audio.
+fn wav_length(file: [u8], most_seconds: u64) -> (u64, u32) fails { WrongSound } {
+    let riff = std.bytes.load_u32_le(file, 4)
+    let streamed = riff == std.u32.MAX
+    let end = if streamed { file.len() } else { 8 + riff.to_u64() }
+    let cut = "The WAV file is cut off."
+    if end > file.len() { fail WrongSound { say: cut.clone() } }
+    let at = 12u64
+    let rate = 0u32
+    let align = 0u64
+    let size = 0u64
+    let saw_format = false
+    let saw_data = false
+    while at < end {
+        if end - at < 8 { fail WrongSound { say: cut.clone() } }
+        let tag = file[at..at + 4]
+        let bytes = std.bytes.load_u32_le(file, at + 4).to_u64()
+        let body = at + 8
+        let left = end - body
+        if std.bytes.eq(tag, b"data") {
+            if streamed && bytes == std.u32.MAX_U64 && !saw_data {
+                saw_data = true
+                size = left
+                break
+            }
+            saw_data = true
+            size = bytes
+        }
+        let padded = bytes + bytes % 2
+        if padded > left { fail WrongSound { say: cut.clone() } }
+        if std.bytes.eq(tag, b"fmt ") {
+            if bytes < 16 { fail WrongSound { say: cut.clone() } }
+            saw_format = true
+            rate = std.bytes.load_u32_le(file, body + 4)
+            align = std.bytes.load_u16_le(file, body + 12).to_u64()
+        }
+        at = body + padded
+    }
+    if !saw_format || !saw_data || align == 0 {
+        fail WrongSound { say: "The WAV file has a missing or invalid format or data chunk." }
+    }
+    check_sound_rate(rate)?
+    if size == 0 { fail WrongSound { say: "The WAV file has no samples." } }
+    if size % align != 0 { fail WrongSound { say: cut.clone() } }
+    let frames = size / align
+    let hz = rate.to_u64()
+    // Compare the ceiling in seconds, without multiplying a caller-supplied limit.
+    if frames / hz + (if frames % hz == 0 { 0u64 } else { 1u64 }) > most_seconds {
+        fail sound_too_long(most_seconds)
+    }
+    (frames, rate)
+}
+
+fn wrong_flac(error: flac.Error, most_seconds: u64) -> WrongSound {
+    match error {
+        .OutputTooLarge => sound_too_long(most_seconds)
+        .Truncated => WrongSound { say: "The FLAC file is cut off or has no samples." }
+        .ChecksumMismatch => WrongSound { say: "The FLAC file has a bad checksum." }
+        .Unsupported => WrongSound { say: "The FLAC file uses an unsupported format." }
+        _ => WrongSound { say: "The FLAC file is invalid or cut off." }
+    }
+}
+
+fn read_flac_sound(file: [u8], most_seconds: u64) -> (Vec<f32>, u32) fails { WrongSound } {
+    let info = flac.probe(file) catch { error => fail wrong_flac(error, most_seconds) }
+    let rate = info.format.sample_rate
+    check_sound_rate(rate)?
+    let channels = info.format.channels.to_u64()
+    let bits = info.format.bits_per_sample.to_u64()
+    let width = (bits + 7) / 8
+    let stride = width * channels
+    let bytes_per_second = stride * rate.to_u64()
+    let limit = std.num.min(most_seconds, std.u64.MAX / bytes_per_second) * bytes_per_second
+    // The limit checks STREAMINFO before decoding, and each frame when the count is unknown.
+    let declared = info.samples_per_channel
+    if declared > limit / stride { fail sound_too_long(most_seconds) }
+    // Keep a small file from growing its PCM buffer by doubling.
+    let pcm: Vec<u8> = Vec.with_capacity(if declared == 0 {
+        std.num.min(limit, hagel.parts.MAX_SOUND_SECONDS * bytes_per_second)
+    } else { declared * stride })
+    let _ = flac.decode_into(file, limit, mut pcm) catch { error => fail wrong_flac(error, most_seconds) }
+    let count = pcm.len() / stride
+    let samples: Vec<f32> = Vec.with_capacity(count)
+    let scale = (1u64 << (bits - 1)).to_f64() * channels.to_f64()
+    for i in 0..count {
+        let sum = 0i64
+        for c in 0..channels {
+            let at = i * stride + c * width
+            let sample = match width {
+                1 => pcm[at].to_i8().to_i64()
+                2 => std.bytes.load_i16_le(pcm, at).to_i64()
+                3 => std.bytes.load_i24_le(pcm, at).to_i64()
+                _ => std.bytes.load_i32_le(pcm, at).to_i64()
+            }
+            sum += sample
+        }
+        samples.push((sum.to_f64() / scale).to_f32())
+    }
+    (samples, rate)
+}
+
+fn sound_magic(file: [u8], mark: [u8]) -> bool {
+    file.len() >= mark.len() && std.bytes.eq(file[0..mark.len()], mark)
+}
+
+fn is_wav(file: [u8]) -> bool {
+    file.len() >= 12 && sound_magic(file, b"RIFF") && std.bytes.eq(file[8..12], b"WAVE")
+}
+
+fn mono_length(frames: u64, rate: u32) -> u64 {
+    let hz = rate.to_u64()
+    (frames * SOUND_RATE.to_u64() + hz - 1) / hz
+}
+
+fn sound_frames(samples: u64) -> u64 {
+    if samples <= SOUND_HOP { 0 } else { (samples - 1) / SOUND_HOP }
+}
+
+fn sound_rows(frames: u64) -> u64 {
+    // Two stride-2 convolutions each round the number of frames up.
+    (frames + 3) / 4
+}
+
+/// The length the model will see. A FLAC without a sample count must be read to find it.
+fn sound_length(file: [u8], most_seconds: u64) -> Option<u64> fails { WrongSound } {
+    if is_wav(file) {
+        let (frames, rate) = wav_length(file, most_seconds)?
+        return .Some(mono_length(frames, rate))
+    }
+    if sound_magic(file, b"fLaC") {
+        let info = flac.probe(file) catch { error => fail wrong_flac(error, most_seconds) }
+        let rate = info.format.sample_rate
+        let frames = info.samples_per_channel
+        check_sound_rate(rate)?
+        let hz = rate.to_u64()
+        if (frames + hz - 1) / hz > most_seconds { fail sound_too_long(most_seconds) }
+        if frames > 0 { return .Some(mono_length(frames, rate)) }
+    }
+    .None
+}
+
+/// Read WAV or native FLAC, average channels and convert to 16,000 Hz.
+fn read_sound(file: [u8], most_seconds: u64) -> Vec<f32> fails { WrongSound } {
+    if file.len() == 0 { fail WrongSound { say: "The sound file is empty. Send WAV or FLAC." } }
+    let (samples, rate) = if sound_magic(file, b"fLaC") {
+        read_flac_sound(file, most_seconds)?
+    } else if is_wav(file) {
+        let _ = wav_length(file, most_seconds)?
+        let clip = audio.decode_wav_mono(file) catch {
+            audio.Error { detail } => fail WrongSound { say: "Cannot read WAV: ${detail}." }
+        }
+        (move clip.samples, clip.sample_rate)
+    } else {
+        if (file.len() < 12 && sound_magic(file, b"RIFF"))
+            || (file.len() < 4 && (sound_magic(b"RIFF", file) || sound_magic(b"fLaC", file))) {
+            fail WrongSound { say: "The sound header is cut off. Send WAV or FLAC." }
+        }
+        let kind = if sound_magic(file, b"ID3") || (file.len() >= 2 && file[0] == 255 && (file[1] & 230) == 226) {
+            "MP3"
+        } else if file.len() >= 8 && std.bytes.eq(file[4..8], b"ftyp") {
+            "M4A/MP4"
+        } else if sound_magic(file, b"OggS") {
+            "Ogg"
+        } else if sound_magic(file, [26u8, 69, 223, 163]) {
+            "WebM/Matroska"
+        } else {
+            fail WrongSound { say: "Unrecognized sound format. Send WAV or FLAC." }
+        }
+        fail WrongSound { say: "The file is $kind. Send WAV or FLAC." }
+    }
+    if rate != SOUND_RATE {
+        let length = mono_length(samples.len(), rate)
+        let out: Vec<f32> = Vec.filled(length, 0.0f32)
+        let resampler = audio.MonoResampler.new(rate, SOUND_RATE)
+        let counts = resampler.process(samples, mut out)
+        let written = counts.written + resampler.flush(mut out[counts.written..length])
+        out.truncate(written)
+        samples = move out
+    }
+    for i in 0..samples.len() { samples[i] = std.num.clamp(samples[i], -1.0f32, 1.0f32) }
+    samples
+}
+
+struct SoundBand {
+    first: u64
+    weights: Vec<f64>
+}
+
+fn sound_bands() -> Vec<SoundBand> {
+    let edges: Vec<f64> = Vec.with_capacity(SOUND_BANDS + 2)
+    // Equal HTK mel steps from 0 to 8,000 Hz, converted back to Hz.
+    for i in 0..SOUND_BANDS + 2 {
+        edges.push(700.0 * (std.f64.pow(1.0 + 8000.0 / 700.0, i.to_f64() / (SOUND_BANDS + 1).to_f64()) - 1.0))
+    }
+    let bands: Vec<SoundBand> = Vec.with_capacity(SOUND_BANDS)
+    let bin_hz = SOUND_RATE.to_f64() / SOUND_FFT.to_f64()
+    for band in 0..SOUND_BANDS {
+        let (left, middle, right) = (edges[band], edges[band + 1], edges[band + 2])
+        let first = (left / bin_hz).to_u64() + 1
+        let last = (right / bin_hz).to_u64()
+        let weights: Vec<f64> = Vec.new()
+        for bin in first..last + 1 {
+            let hz = bin.to_f64() * bin_hz
+            weights.push(std.num.max(0.0, std.num.min((hz - left) / (middle - left), (right - hz) / (right - middle))))
+        }
+        bands.push(SoundBand { first, weights })
+    }
+    bands
+}
+
+// Keep FFT rounding small near the mel floor. Input is already in bit-reversed order.
+fn sound_fft(mut re: [f64], mut im: [f64], cosines: [f64], sines: [f64]) {
+    let half = 1u64
+    while half < SOUND_FFT {
+        let width = 2 * half
+        let step = SOUND_FFT / width
+        let start = 0u64
+        while start < SOUND_FFT {
+            for j in 0..half {
+                let (a, b) = (start + j, start + j + half)
+                let (wr, wi) = (cosines[j * step], sines[j * step])
+                let r = wr * re[b] - wi * im[b]
+                let m = wr * im[b] + wi * re[b]
+                re[b] = re[a] - r
+                im[b] = im[a] - m
+                re[a] += r
+                im[a] += m
+            }
+            start += width
+        }
+        half = width
+    }
+}
+
+/// Gemma 4's unpadded log-mel features, frame by frame and low to high within each frame.
+fn spectrum(samples: [f32]) -> Vec<f32> {
+    let frames = sound_frames(samples.len())
+    if frames == 0 { return [] }
+    // Prepend 160 zeros. Each window needs 321 positions, even though the last
+    // sample only decides whether the frame is real. Batch right padding is masked out.
+    let window = audio.hann_window(SOUND_WINDOW)
+    let bands = sound_bands()
+    let reverse: Vec<u64> = Vec.filled(SOUND_FFT, 0u64)
+    for i in 1..SOUND_FFT { reverse[i] = reverse[i / 2] / 2 + i % 2 * (SOUND_FFT / 2) }
+    let cosines: Vec<f64> = Vec.with_capacity(SOUND_FFT / 2)
+    let sines: Vec<f64> = Vec.with_capacity(SOUND_FFT / 2)
+    for i in 0..SOUND_FFT / 2 {
+        let angle = -2.0 * std.f64.PI * i.to_f64() / SOUND_FFT.to_f64()
+        cosines.push(std.f64.cos(angle))
+        sines.push(std.f64.sin(angle))
+    }
+    let re: Vec<f64> = Vec.filled(SOUND_FFT, 0.0)
+    let im: Vec<f64> = Vec.filled(SOUND_FFT, 0.0)
+    let magnitude: Vec<f64> = Vec.filled(SOUND_FFT / 2 + 1, 0.0)
+    let out: Vec<f32> = Vec.with_capacity(frames * SOUND_BANDS)
+    for frame in 0..frames {
+        let at = frame * SOUND_HOP
+        for i in 0..SOUND_FFT {
+            im[i] = 0.0
+            let j = reverse[i]
+            re[i] = if j < SOUND_WINDOW && at + j >= SOUND_HOP {
+                (samples[at + j - SOUND_HOP] * window[j]).to_f64()
+            } else { 0.0 }
+        }
+        sound_fft(mut re, mut im, cosines, sines)
+        for i in 0..magnitude.len() { magnitude[i] = (re[i] * re[i] + im[i] * im[i]).sqrt() }
+        for band in bands {
+            let sum = 0.0
+            for i in 0..band.weights.len() { sum += band.weights[i] * magnitude[band.first + i] }
+            out.push(std.f64.ln(sum + 0.001).to_f32())
+        }
+    }
+    out
+}

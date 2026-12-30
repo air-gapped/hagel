@@ -4,7 +4,7 @@ One model, one file, one job. A hagel is a single program for Linux x86-64 with 
 
 *Hagel* is Swedish for hail: small, hard, and it comes in numbers.
 
-The first one is **EmbeddingGemma 2** in 8 bits, written in Blood: for text, or built for text and pictures.
+The first one is **EmbeddingGemma 2** in 8 bits, written in Blood. The media build takes text, pictures and sound.
 
 ## Use
 
@@ -19,7 +19,7 @@ The first one is **EmbeddingGemma 2** in 8 bits, written in Blood: for text, or 
 | `GET /v1/models` | the one model |
 | `GET /health`, `GET /metrics` | answer also while the model works |
 
-Audio, video and PDF get status 400, and so do pictures unless hagel is built for them. Another name than `embeddinggemma-2` in `model` gets status 404; no name is fine. There is no login. An input may hold 8,192 tokens and 131,072 bytes.
+Pictures and sound are available in `dist/hagel-media`. Video and PDF get status 400. Another name than `embeddinggemma-2` in `model` gets status 404. The model name is optional, and there is no login. An input may hold 8,192 tokens and 131,072 bytes of text.
 Token numbers must come from this model's own tokenizer; without its first (2) and last (1) token they get status 400. LangChain's `OpenAIEmbeddings` sends OpenAI's numbers unless told not to: set `model="embeddinggemma-2"` and `check_embedding_ctx_length=False`.
 Put the model's own task words first yourself: `task: search result | query: ` for a question, `title: none | text: ` for a document, or its title in place of `none`.
 Fields hagel does not know are ignored.
@@ -28,18 +28,18 @@ hagel would rather refuse than run out of memory:
 
 | Limit | The caller gets |
 |---|---|
-| 8 MB in one call, or 20 MB when built for pictures | 413, before the body is sent |
+| 8 MB in one call, or 20 MB in the media build | 413, before the body is sent |
 | 80 MB in all calls coming in, waiting and being worked on, and 16 MB more for calls under 64 KB | 503 with `Retry-After` |
 | 84 MB in all answers, from before the work begins until the last byte is read, and 16 MB more for answers under 64 KB | 503 with `Retry-After`, before any work |
 | 64 calls waiting or being worked on, and 16 more of at most 1 KB | 503 with `Retry-After` |
-| 30 seconds in the queue, 120 for long text calls, 300 for calls with pictures | 503 with the time waited and `Retry-After` |
+| 30 seconds in the queue, 120 for long text calls, 300 for calls with pictures or sound | 503 with the time waited and `Retry-After` |
 | 5 seconds without a byte; 30 seconds for the whole call to come | 408 |
 | 300,000 tokens in one call | 400, before any work |
 | 60 seconds to read the whole answer; 10 seconds without reading any of it. Its last 128 KB may take longer | the connection is closed |
 | 256 connections, more than three times what the 80 calls need | one gives way for each new one: first one with no call and no answer to read, then one with an answer, last one whose call still arrives or that has just come; of each the one that has been still the longest |
 
-Calls with more than 1 KB in the body leave one worker free, so that short ones need not wait for them. With one CPU there is only one worker, and this cannot help.
-When the caller hangs up, or only closes its sending side, hagel stops within the text or the picture, before the next layer of the model.
+Long calls leave one worker free when there is more than one CPU. Any body over 1 KB counts as long. In the media build, a body with a second opening brace also counts as long, including a brace in a text string.
+When the caller hangs up, or only closes its sending side, hagel stops before the next layer of the model.
 `/health` and `/metrics` are never refused for memory.
 Behind a proxy that keeps connections open: hagel holds at most 256, with 80 calls at a time. It closes an idle one after 30 seconds, or sooner when more than 224 are open, but never one whose call waits or is worked on. Let the proxy close its own idle ones before that, and try again on a closed one.
 Known limits: with more than 224 open connections a proxy has to reconnect now and then. And some 250 callers who never finish their calls can get slow uploads of others cut off; quick calls and `/health` still get through.
@@ -58,9 +58,25 @@ Start `dist/hagel-media`. From the checkout, this prints `768`, the length of on
 - PNG, JPEG, WebP or GIF (its first picture), in the call itself: hagel fetches nothing from the web. A picture is turned upright by its EXIF mark.
 - One message per call, with up to 8 pictures and words in any order.
 - A picture may hold 25,000,000 pixels, or 12,500,000 with 16 bits a colour, and no side over 65,535. It costs up to 282 of the 8,192 tokens; `usage` counts them.
-- Large or small, a picture takes about 6 seconds with four CPUs of an Intel Core Ultra 9 285H. It needs up to 200 MB while it is worked on, its call included.
+- Large or small, a picture takes about 6 seconds with four CPUs of an Intel Core Ultra 9 285H. A large picture can use up to 250 MB while it is worked on, its call included.
 - On four CPUs hagel works on three picture calls at once and gets through 8 to 12 pictures a minute. Allow 300 seconds of silence in the queue plus time for the work in your client and proxy. Shutdown can cut the wait short.
 - A call with a picture always counts as long. Hagel adds no task words.
+
+### Sound
+
+Start `dist/hagel-media` and set `sound` to a local WAV file. The supplied reference clip works from the checkout.
+
+    sound=tests/sound/first.wav
+    curl -fsS http://127.0.0.1:8080/v1/embeddings --json @- <<END
+    {"input":[{"role":"user","content":[
+      {"type":"input_audio","input_audio":{"data":"$(base64 -w0 "$sound")","format":"wav"}}
+    ]}]}
+    END
+
+- One WAV or FLAC up to 30 seconds per message. For FLAC, set `format` to `flac`. Sample rates from 8 to 192 kHz are converted to 16 kHz mono.
+- Sound, words and pictures can share one message in caller order. Sound costs up to 750 tokens and two boundary marks, all counted in `usage` and the 8,192-token limit.
+- A call with sound counts as long and can wait up to 300 seconds for a worker.
+- Ten seconds of 16 kHz mono WAV took a median of 3.59 seconds on four performance cores of an Intel Core Ultra 9 285H in a native release build, measured over loopback HTTP.
 
 | Setting | Default |
 |---|---|
@@ -97,10 +113,10 @@ Each builds on the first. All pods pass the Pod Security level `restricted`: no 
 ## Build
 
 Needs Blood 0.0.26, clang and a folder with musl. The model file (309,855,456 bytes) comes from
-[ggml-org/embeddinggemma-2-GGUF](https://huggingface.co/ggml-org/embeddinggemma-2-GGUF) and goes in `models/`; `build.sh` checks its sum. For pictures, put `mmproj-embeddinggemma-2-Q8_0.gguf` (554,821,056 bytes) from the same place there too; `blood test` needs both.
+[ggml-org/embeddinggemma-2-GGUF](https://huggingface.co/ggml-org/embeddinggemma-2-GGUF) and goes in `models/`. `build.sh` checks its sum. For pictures and sound, put `mmproj-embeddinggemma-2-Q8_0.gguf` (554,821,056 bytes) from the same place there too. `blood test` needs both.
 
     BLOOD_MUSL_SYSROOT=/path/to/musl ./build.sh            # the program: dist/hagel
-    BLOOD_MUSL_SYSROOT=/path/to/musl ./build.sh media      # text and pictures: dist/hagel-media
+    BLOOD_MUSL_SYSROOT=/path/to/musl ./build.sh media      # text, pictures and sound: dist/hagel-media
     BLOOD_MUSL_SYSROOT=/path/to/musl ./image.sh [REGISTRY] # the program and its image, with podman
     blood test --release
 
@@ -130,6 +146,8 @@ It works on as many requests at a time as it has CPUs, so one large container an
 | `gemma.blood` | the model itself, layer by layer |
 | `pictures.blood` | a picture in a request: its kind, size and way up |
 | `vision.blood` | the model's part that sees: a picture to tokens |
+| `parts.blood` | the ordered parts of a media message |
+| `sound.blood`, `hearing.blood` | reading WAV and FLAC, and turning sound into tokens |
 | `serve.blood`, `main.blood` | HTTP, and the start |
 | `limits.blood` | how much comes in at a time, and the queue |
 | `log.blood` | the lines of JSON |

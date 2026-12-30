@@ -1,0 +1,320 @@
+namespace hagel
+
+fn parts_of(text: str) -> Vec<hagel.parts.Part> fails { Wrong } { hagel.parts.read_parts(std.json.Cursor.new(text))? }
+
+fn read_picture(url: [u8], at: u64) -> Picture fails { Wrong } {
+    picture_file(hagel.parts.picture_bytes(url, "input")?, at)?
+}
+
+fn refused_part(text: str, at: str, advice: str) needs { std.test.Asserts } {
+    let r = try parts_of(text)
+    let .Some(w) = Result.err(move r) else {
+        assert false
+        return
+    }
+    assert w.param == at
+    assert w.say.contains(advice)
+    assert !w.say.contains("caller-secret")
+    let reply = refuse(400, w)
+    assert reply.status == 400
+    assert reply.body is .Text(body) && body.contains("invalid_request_error") && !body.contains("caller-secret")
+}
+
+fn test_audio(format: str, data: str) -> str {
+    "{\"type\":\"input_audio\",\"input_audio\":{\"data\":\"$data\",\"format\":\"$format\"}}"
+}
+
+fn test_video(url: str) -> str { "{\"type\":\"video_url\",\"video_url\":{\"url\":\"$url\"}}" }
+
+const TEST_PICTURE: str = r#"{"type":"image_url","image_url":{"url":"data:image/png;base64,iVBORw=="}}"#
+const TEST_VIDEO_URL: str = "data:video/jpeg;base64,"
+
+test "parts read a message string and unescape its text" {
+    let p = parts_of(r#""a \u00e5 boat""#)?
+    assert p.len() == 1
+    assert p[0] is .Text(s) && s == "a å boat"
+}
+
+test "parts keep all kinds and frames in caller order without opening files" {
+    let audio = test_audio("wav", "UklGRg==")
+    let video = test_video("${TEST_VIDEO_URL}/9gB,/9gC")
+    let input = message([text_part("first"), TEST_PICTURE, audio, video, text_part("last")])
+    let content = std.json.Cursor.new(input).field("input")?.index(0)?.field("content")?
+    let p = hagel.parts.read_parts(content)?
+    assert p.len() == 5
+    assert p[0] is .Text(s) && s == "first"
+    assert p[1] is .Picture(b) && b.len() == 4 && b[0] == 137 && b[3] == 71
+    assert p[2] is .Sound(b) && b.len() == 4 && b[0] == 82 && b[3] == 70
+    assert p[3] is .Video(f) && f.len() == 2 && f[0].len() == 3 && f[1].len() == 3 && f[0][2] == 1 && f[1][2] == 2
+    assert p[4] is .Text(s) && s == "last"
+}
+
+test "parts accept FLAC and the existing case-insensitive picture envelope" {
+    let audio = test_audio("flac", "ZkxhQw==")
+    let p = parts_of("[$audio,{\"type\":\"image_url\",\"image_url\":{\"url\":\"DATA:image/jpeg;BASE64,\\/9g=\",\"detail\":\"low\"}}]")?
+    assert p.len() == 2
+    assert p[0] is .Sound(b) && b.len() == 4 && b[0] == 102 && b[3] == 67
+    assert p[1] is .Picture(b) && b.len() == 2 && b[0] == 255 && b[1] == 216
+}
+
+test "parts reject external addresses and full video files with sending instructions" {
+    refused_part("[{\"type\":\"image_url\",\"image_url\":{\"url\":\"https://caller-secret/x.png\"}}]", "input[0].content[0].image_url.url", "fetches nothing")
+    refused_part("[${test_video("file:///caller-secret/x.mp4")}]", "input[0].content[0].video_url.url", "fetches nothing")
+    for mime in ["video/mp4", "video/webm"] {
+        refused_part("[${test_video("data:$mime;base64,caller-secret")}]", "input[0].content[0].video_url.url", "send comma-separated base64 JPEG frames")
+    }
+    refused_part("[{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png,caller-secret\"}}]", "input[0].content[0].image_url.url", "data:image/png;base64,")
+}
+
+test "parts refuse full video files labelled as JPEG frames" {
+    let mp4 = std.enc.base64_str(b"\x00\x00\x00\x18ftypmp42", .Standard)
+    let webm = std.enc.base64_str(b"\x1a\x45\xdf\xa3", .Standard)
+    for file in [mp4, webm] {
+        refused_part("[${test_video("$TEST_VIDEO_URL$file")}]", "input[0].content[0].video_url.url", "send comma-separated base64 JPEG frames")
+    }
+}
+
+test "parts refuse unsupported audio formats before decoding audio data" {
+    for format in ["mp3", "caller-secret"] {
+        refused_part("[${test_audio(format, "caller-secret")}]", "input[0].content[0].input_audio.format", "input_audio.format must be wav or flac")
+    }
+}
+
+test "parts refuse broken and empty base64 in each medium" {
+    for bad in ["caller-secret", "A", "A===", ""] {
+        refused_part("[{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,$bad\"}}]", "input[0].content[0].image_url.url", "base64")
+        refused_part("[${test_audio("wav", bad)}]", "input[0].content[0].input_audio.data", "base64")
+        refused_part("[${test_video("$TEST_VIDEO_URL$bad")}]", "input[0].content[0].video_url.url", "base64 JPEG frame")
+    }
+    for bad_list in [",/9g=", "/9g=,", "/9g=,,/9g=", "/9g=,caller-secret"] {
+        refused_part("[${test_video("$TEST_VIDEO_URL$bad_list")}]", "input[0].content[0].video_url.url", "base64 JPEG frame")
+    }
+}
+
+test "parts refuse unknown types and malformed shapes at their fields" {
+    refused_part(r#"[{"type":"text","text":"caller-secret"},{"type":"caller-secret"}]"#, "input[0].content[1].type", "text, image_url, input_audio or video_url")
+    refused_part(r#"{"type":"caller-secret"}"#, "input[0].content", "string or a list of parts")
+    refused_part(r#"["caller-secret"]"#, "input[0].content[0]", "object")
+    refused_part(r#"[{"type":{"caller-secret":1}}]"#, "input[0].content[0].type", "string")
+    refused_part(r#"[{"type":"text","text":["caller-secret"]}]"#, "input[0].content[0].text", "string")
+    refused_part(r#"[{"type":"text"}]"#, "input[0].content[0].text", "string")
+    refused_part(r#"[{"type":"image_url","image_url":"caller-secret"}]"#, "input[0].content[0].image_url", "object")
+    refused_part(r#"[{"type":"image_url","image_url":{}}]"#, "input[0].content[0].image_url.url", "string")
+    refused_part(r#"[{"type":"input_audio","input_audio":null}]"#, "input[0].content[0].input_audio", "object")
+    refused_part(r#"[{"type":"input_audio","input_audio":{"data":"caller-secret"}}]"#, "input[0].content[0].input_audio.format", "string")
+    refused_part(r#"[{"type":"input_audio","input_audio":{"format":"wav","data":false}}]"#, "input[0].content[0].input_audio.data", "string")
+    refused_part(r#"[{"type":"video_url","video_url":{"url":["caller-secret"]}}]"#, "input[0].content[0].video_url.url", "string")
+}
+
+test "parts refuse empty lists and deep or broken JSON without repeating it" {
+    refused_part("[]", "input[0].content", "at least one part")
+    refused_part("[${"[".repeat(10_000)}\"caller-secret\"${"]".repeat(10_000)}]", "input[0].content[0]", "valid JSON")
+    refused_part(r#"[{"type":"text","text":"a"},{"type":"text","text":"caller-secret"#, "input[0].content[1]", "valid JSON")
+}
+
+test "parts take eight pictures and refuse a ninth" {
+    let eight = "$TEST_PICTURE${",$TEST_PICTURE".repeat(7)}"
+    assert parts_of("[$eight]")?.len() == 8
+    refused_part("[$eight,$TEST_PICTURE]", "input[0].content[8]", "at most 8 pictures")
+}
+
+test "parts take 32 frames per video and refuse a 33rd" {
+    let frames = "${TEST_VIDEO_URL}/9g=${",/9g=".repeat(31)}"
+    let p = parts_of("[${test_video(frames)}]")?
+    assert p.len() == 1
+    assert p[0] is .Video(f) && f.len() == 32
+    refused_part("[${test_video("$frames,/9g=")}]", "input[0].content[0].video_url.url", "at most 32 JPEG frames")
+}
+
+test "parts take one sound and refuse the next even in another format" {
+    let wav = test_audio("wav", "UklGRg==")
+    let flac = test_audio("flac", "ZkxhQw==")
+    assert parts_of("[$wav]")?.len() == 1
+    refused_part("[$wav,$flac]", "input[0].content[1]", "one sound")
+}
+
+test "parts read 100,000 parts iteratively" {
+    let first = text_part("first")
+    let middle = ",${text_part("middle")}".repeat(99_998)
+    let last = text_part("last")
+    let p = parts_of("[$first$middle,$last]")?
+    assert p.len() == 100_000
+    assert p[0] is .Text(s) && s == "first"
+    assert p[50_000] is .Text(s) && s == "middle"
+    assert p[99_999] is .Text(s) && s == "last"
+}
+
+/// Starts the same router and worker as a media build on an unused loopback port.
+fn media_test_host(started: std.sync.Channel<http.ServerHandle>) needs { std.sys.Host, std.os.Libc, Sockets, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded, metrics.Error } {
+    defer started.close()
+    let temp = std.r#test.TempDir.with_prefix("hagel-media-http")?
+    defer std.r#test.TempDir.close_quiet(move temp)
+    let path = temp.join("media.gguf")?
+    let m = {
+        let (b, model) = both()?
+        std.sys.Fs.write(path, b)?
+        move model
+    }
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
+    defer std.sys.close_quiet(move fd)
+    let maps = open_maps(fd, 1)?
+    let t = open_tokens(model_bytes(maps[0]), m)
+    let free = std.sync.Mutex.new(move maps)
+    defer close_maps(std.sync.Mutex.into_inner(move free))
+    let limits = limits_for(true)
+    let pool = open_pool(1, limits)?
+    defer pool.release()
+    let meters = Meters.new(1)?
+    defer Meters.close(move meters)
+    let held = std.sync.Mutex.new(Held { limits: limits.clone() })
+    defer { let _ = std.sync.Mutex.into_inner(move held) }
+    let signals = std.sys.Signals.open([.Term])?
+    defer signals.close() ?? ()
+    let (server, handle) = http.BoundServer.bind(server_config(limits, http.LOOPBACK, 0))?
+    match move started.send(move handle) {
+        .Ok(_) => ()
+        .Err(.Full { item }) => item.release()
+        .Err(.Closed { item }) => item.release()
+    }
+    provide { http.SseHub.None, http.PipeLane.None } { answer_calls(move server, signals, pool, free, m, t, meters, held, 1)? }
+}
+
+fn media_reply(body: str) -> str needs { std.sys.Host, std.os.Libc, Sockets, std.tasks.Tasks, std.test.Asserts } {
+    let started = std.sync.Channel.new<http.ServerHandle>(1)
+    defer started.close_drain({ move handle => handle.release() })
+    let request = "${head_of(body.len())}$body"
+    let response = ""
+    scope {
+        let caller = fork { talk(started, { port => ask(port, request) ?? "the server cannot be reached" }) }
+        let served = try {
+            media_test_host(started)?
+            true
+        } catch {
+            _ => {
+                std.sys.Stdio.eprintln("the media test server failed")
+                false
+            }
+        }
+        response = std.tasks.Task.join_ok(move caller)
+        assert served
+    }
+    response
+}
+
+fn post_media(parts: Vec<str>) -> Reply needs { std.sys.Host, std.os.Libc, Sockets, std.tasks.Tasks, std.test.Asserts } fails { std.NotFound, std.json.Bad } {
+    let response = media_reply(message(parts))
+    assert response.starts_with("HTTP/1.1 200 ")
+    let at = response.find("\r\n\r\n")? + 4
+    let reply = std.json.decode<Reply>(response[at..])?
+    assert reply.data.len() == 1
+    let v = reply.data[0].embedding
+    assert v.len() == 768
+    let length = dot(v, v)
+    assert length > 0.99f32 && length < 1.01f32
+    reply
+}
+
+@derive(std.Json)
+struct SoundAnswer {
+    name: str
+    file: str
+    before: str
+    after: str
+    prompt_tokens: u64
+    embedding: Vec<f32>
+    full: Vec<f32>
+}
+
+@derive(std.Json)
+struct SoundRows {
+    count: u64
+    rows: Vec<Vec<f32>>
+}
+
+@derive(std.Json)
+struct SoundAnswers {
+    calls: Vec<SoundAnswer>
+    first_ids: Vec<u32>
+    first_tokens: SoundRows
+    noise_tokens: SoundRows
+}
+
+// Google's float32 code with both Q8 GGUFs loaded, plus full-weight vectors for five cases.
+fn sound_answers() -> SoundAnswers needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    std.json.decode<SoundAnswers>(std.sys.Fs.read_text("tests/sound.json")?)?
+}
+
+fn sound_part(file: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let format = if file.ends_with(".wav") { "wav" } else { "flac" }
+    test_audio(format, std.enc.base64_str(std.sys.Fs.read(file)?, .Standard))
+}
+
+const SOUND_COSINE: f32 = 0.9995f32
+
+fn sound_cosine(label: str, got: [f32], want: [f32]) -> f32 needs { std.sys.Stdio, std.test.Asserts } {
+    assert got.len() == want.len() && want.len() > 0
+    let cosine = dot(got, want) / (dot(got, got) * dot(want, want)).sqrt()
+    std.sys.Stdio.eprintln("$label cosine $cosine")
+    assert cosine.is_finite()
+    cosine
+}
+
+@timeout(ms: 180000)
+test "HTTP sound embeddings match Google with the same weights" {
+    provide { std.sys.Host, std.os.Libc, Sockets, std.tasks.PoolTasks } {
+        let answers = sound_answers()?
+        assert answers.calls.len() == 7
+        let least = 1.0f32
+        for want in answers.calls {
+            let parts: Vec<str> = []
+            if want.before.len() > 0 { parts.push(text_part(want.before)) }
+            parts.push(sound_part("tests/sound/${want.file}")?)
+            if want.after.len() > 0 { parts.push(text_part(want.after)) }
+            let reply = post_media(parts)?
+            assert reply.usage.prompt_tokens == want.prompt_tokens
+            let got = reply.data[0].embedding
+            least = std.num.min(least, sound_cosine("${want.name} Q8", got, want.embedding))
+            if want.name != "noise" && want.name != "r16000c1b24flac" {
+                least = std.num.min(least, sound_cosine("${want.name} full", got, want.full))
+            }
+        }
+        assert least >= SOUND_COSINE
+    }
+}
+
+test "HTTP refuses a cut-off sound with its field and a reason" {
+    provide { std.sys.Host, std.os.Libc, Sockets, std.tasks.PoolTasks } {
+        let reply = media_reply(message([test_audio("wav", "UklGRg==")]))
+        assert reply.starts_with("HTTP/1.1 400 ")
+        assert reply.contains("invalid_request_error")
+        assert reply.contains("input[0].content[0].input_audio.data")
+        assert reply.contains("cut off")
+    }
+}
+
+test "sound slots match Google's row before the model runs" {
+    provide { std.sys.Host } {
+        let (b, m) = both()?
+        let t = open_tokens(b, m)
+        let want = sound_answers()?.first_ids
+        let part = sound_part("tests/sound/first.wav")?
+        let order = read_order(b, m, t, std.bytes.of_str(message([part.clone()])), { => false })?
+        assert order.ids.len() == 1 && order.ids[0] == want
+        assert order.texts() == 0 && order.tokens == want.len()
+        let label = std.bytes.of_str(message([text_part("boat ".repeat(8192)), part]))
+        let refusal = try { let _ = read_order(b, m, t, label, { => false })?; "" } catch {
+            Wrong { say, .. } => say
+            std.json.Bad { .. } => "bad JSON"
+        }
+        assert refusal.contains("longer than 8192 tokens")
+    }
+}
+
+@skip("enable when the video layers and HTTP wiring are ready")
+@timeout(ms: 180000)
+test "HTTP embeds JPEG frames as one video" {
+    provide { std.sys.Host, std.os.Libc, Sockets, std.tasks.PoolTasks } {
+        let frame = std.enc.base64_str(std.sys.Fs.read("tests/pictures/big.jpg")?, .Standard)
+        assert post_media([test_video("$TEST_VIDEO_URL$frame,$frame")])?.usage.prompt_tokens > 2
+    }
+}

@@ -138,7 +138,10 @@ fn times_step(b: [u8], w: Tensor, x: [f32], n: u64, mut room: Room, mut y: [f32]
         } else {
             let row: Vec<f32> = Vec.filled(k, 0.0f32)
             for r in 0..rows {
-                for i in 0..k { row[i] = std.f32.from_bits(le(b, w.at + ((part * PART + r) * k + i) * 2, 2).to_u32() << 16) }
+                for i in 0..k {
+                    let at = (part * PART + r) * k + i
+                    row[i] = if w.kind == 0 { real(b, w.at + at * 4) } else { std.f32.from_bits(le(b, w.at + at * 2, 2).to_u32() << 16) }
+                }
                 for t in 0..n { out[r * four + t] = dot(row, x[t * k..t * k + k]) }
             }
         }
