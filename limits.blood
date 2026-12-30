@@ -25,6 +25,8 @@ struct Limits {
     wait_ns: u64 = 30_000_000_000
     /// The same for a long call.
     long_wait_ns: u64 = 120_000_000_000
+    /// The same for a call with pictures.
+    picture_wait_ns: u64 = 300_000_000_000
     /// Calls waiting or being worked on.
     queue: u64 = 64
     /// As many places more, for short calls only.
@@ -35,7 +37,7 @@ struct Limits {
     leave_ns: u64 = 3_000_000_000
 }
 
-/// With pictures only a call's body differs: it may be larger, and four of the largest fit.
+/// With pictures the body may be larger, and four of the largest fit.
 fn limits_for(media: bool) -> Limits { if media { Limits { body: 20_000_000, pictures: MAX_PICTURES } } else { Limits {} } }
 
 // Each connection also has bytes in the kernel, which count in a container's memory. Left alone they grow to some MB.
@@ -122,7 +124,10 @@ struct Caller { fd: i32, conn: http.ConnId, gone: bool = false }
 @derive(Copy)
 struct Answer { conn: http.ConnId, fd: i32, bytes: u64, made: bool = false, end_ns: u64 = 0, moved_ns: u64 = 0 }
 
-struct Waiting { conn: http.ConnId, meta: http.RequestMeta, req: http.Request, body: http.CompletedBody }
+@derive(Copy)
+enum QueueKind { Short, Long, Picture }
+
+struct Waiting { conn: http.ConnId, meta: http.RequestMeta, req: http.Request, body: http.CompletedBody, kind: QueueKind }
 
 fn weight(bytes: u64) -> u64 { if bytes > PAGE { bytes } else { PAGE } }
 
@@ -155,19 +160,26 @@ fn Held.queue(mut h: Held, move one: Waiting) {
 /// The next call to work on: long ones only while another worker is left for short ones.
 fn Held.next(mut h: Held, workers: u64) -> Option<Waiting> {
     let room = h.long == 0 || h.long + 1 < workers
-    let i = h.waiting.find_index({ w => room || !is_long(h.limits, w.req.body_bytes()) })?
-    if is_long(h.limits, h.waiting[i].req.body_bytes()) { h.long += 1 }
+    let i = h.waiting.find_index({ w => room || w.kind is .Short })?
+    if !(h.waiting[i].kind is .Short) { h.long += 1 }
     h.waiting.try_remove(i)
 }
 
 /// Are all places taken? Of those that work, the pool says how many.
 fn Held.is_full(h: Held, working: u64, long: bool) -> bool { h.waiting.len() + working >= h.limits.queue + if long { 0 } else { h.limits.short_queue } }
 
-fn Limits.too_long(l: Limits, waited_ns: u64, long: bool) -> bool { waited_ns > if long { l.long_wait_ns } else { l.wait_ns } }
+fn Limits.too_long(l: Limits, waited_ns: u64, kind: QueueKind) -> bool {
+    let wait_ns = match kind {
+        .Short => l.wait_ns
+        .Long => l.long_wait_ns
+        .Picture => l.picture_wait_ns
+    }
+    waited_ns > wait_ns
+}
 
 /// A waiting call whose caller is gone, or that has waited too long.
 fn Held.give_up(mut h: Held, now: u64) -> Option<Waiting> {
-    let i = h.waiting.find_index({ w => h.is_gone(w.meta.conn_id) || h.limits.too_long(std.u64.saturating_sub(now, w.meta.start_ns), is_long(h.limits, w.req.body_bytes())) })?
+    let i = h.waiting.find_index({ w => h.is_gone(w.meta.conn_id) || h.limits.too_long(std.u64.saturating_sub(now, w.meta.start_ns), w.kind) })?
     h.waiting.try_remove(i)
 }
 
@@ -371,9 +383,10 @@ layer SeenOut(held: std.sync.Mutex<Held>): http.Ticker needs { std.sys.Net, std.
 /// The queue. A call goes to the pool only when a worker is free for it, so that one that has waited too long can be
 /// refused while all workers are busy, and its memory let go.
 layer Queue(held: std.sync.Mutex<Held>, workers: u64): http.WorkerLane needs { http.WorkerLane, std.sys.Clock } {
-    fn try_submit(reactor_id: u64, conn: http.ConnId, meta: http.RequestMeta, move req: http.Request, move body: http.CompletedBody) -> Result<(), (http.Overloaded, http.Request)> {
+    fn try_submit(_reactor_id: u64, conn: http.ConnId, meta: http.RequestMeta, move req: http.Request, move body: http.CompletedBody) -> Result<(), (http.Overloaded, http.Request)> {
         let working = http.WorkerLane.in_flight()
-        let long = held.with({ mut h => is_long(h.limits, req.body_bytes()) })
+        let limits = held.with({ mut h => h.limits.clone() })
+        let long = is_long(limits, req.body_bytes())
         if held.with({ mut h => h.is_full(working, long) }) {
             // Said here, http would answer in its own words.
             held.with({ mut h =>
@@ -385,9 +398,11 @@ layer Queue(held: std.sync.Mutex<Held>, workers: u64): http.WorkerLane needs { h
         let from_now = meta
         // The wait begins when the whole call has come.
         from_now.start_ns = std.sys.Clock.now()
-        let one = Waiting { conn, meta: from_now, req: move req, body: move body }
+        let kind: QueueKind = if !long { .Short } else if limits.pictures > 0 && (try has_picture(req.body_bytes())).ok() == .Some(true) {
+            .Picture
+        } else { .Long }
+        let one = Waiting { conn, meta: from_now, req: move req, body: move body, kind }
         held.with({ mut h => h.queue(move one) })
-        start_waiting(held, workers, reactor_id)
         .Ok(())
     }
 
@@ -404,13 +419,14 @@ layer Queue(held: std.sync.Mutex<Held>, workers: u64): http.WorkerLane needs { h
                 h.done(conn, bytes)
                 gone
             })
-            out.push(http.OffloadResult { conn, value: if gone { http.Outcome.Abort } else { http.Outcome.Reply(overloaded()) } })
+            out.push(http.OffloadResult { conn, value: if gone { http.Outcome.Abort } else { http.Outcome.Reply(wait_expired(std.u64.saturating_sub(now, one.meta.start_ns))) } })
             n += 1
         }
         for conn in held.with({ mut h => std.mem.replace(mut h.turned_away, []) }) {
             out.push(http.OffloadResult { conn, value: http.Outcome.Reply(overloaded()) })
             n += 1
         }
+        // Start work only after removing calls whose wait has expired.
         start_waiting(held, workers, reactor_id)
         n
     }

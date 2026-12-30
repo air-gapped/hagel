@@ -767,13 +767,65 @@ test "by default an answer ends after 60 seconds, however it is read, and after 
     assert h.slow(61 * SECOND).len() == 0
 }
 
-test "by default a call waits 30 seconds, a long one 120, and 64 have a place, and 16 more short ones" {
+test "by default a call waits 30 seconds, a long one 120, or 300 with pictures, and 64 have a place, and 16 more short ones" {
     let l = Limits {}
-    assert !l.too_long(30 * SECOND, false) && l.too_long(30 * SECOND + 1, false)
-    assert !l.too_long(120 * SECOND, true) && l.too_long(120 * SECOND + 1, true)
+    for (limit, kind) in [(30 * SECOND, QueueKind.Short), (120 * SECOND, QueueKind.Long), (300 * SECOND, QueueKind.Picture)] {
+        assert !l.too_long(limit - 1, kind)
+        assert !l.too_long(limit, kind)
+        assert l.too_long(limit + 1, kind)
+    }
     let h = Held { limits: l }
     assert !h.is_full(63, true) && h.is_full(64, true)
     assert !h.is_full(79, false) && h.is_full(80, false)
+}
+
+fn check_picture_queue(held: std.sync.Mutex<Held>) needs { std.test.Asserts, std.sys.Clock, std.sys.Clock.TestControl, http.WorkerLane } fails { http.Rejected, std.json.Bad } {
+    let picture = r#"{"input":[{"content":[{"type":"im\u0061ge_url","image_url":{"url":"data:image/png;base64,AA=="}}]}]}"#
+    let text = r#"{"input":[{"content":[{"type":"text","text":"image_url"}]}]}"#
+    let calls = [picture.clone(), "${picture}${" ".repeat(70_000)}", text, r#"{"input":"a"}"#]
+    provide { Queue(held, 0) } {
+        for i in 0..calls.len() {
+            let body = calls[i]
+            let head = head_of(body.len())
+            let rx = std.bytes.Bytes.new()
+            rx.push_str(head)
+            rx.push_str(body)
+            let parsed = http.parse_head(rx.view_of(), head.len())?
+            let req = http.Request { head: parsed, body_span: std.bytes.Span { off: head.len().to_u32(), len: body.len().to_u32() }, rx: move rx }
+            let conn = conn(i)
+            assert held.with({ mut h => h.take(i.to_i32(), req.rx.len()) })
+            assert http.WorkerLane.try_submit(1, conn, http.RequestMeta { conn_id: conn }, move req, .Buffered).is_ok()
+        }
+        let replies: Vec<http.OffloadResult<http.Outcome>> = []
+        std.sys.Clock.Test.advance(std.time.Duration { ns: 31_000_000_000 })
+        assert http.WorkerLane.drain_into(1, mut replies) == 1
+        assert replies[0].conn.slot == 3
+        replies.clear()
+        std.sys.Clock.Test.advance(std.time.Duration { ns: 90_000_000_000 })
+        assert http.WorkerLane.drain_into(1, mut replies) == 1
+        assert replies[0].conn.slot == 2
+        assert !held.with({ mut h => h.take(9, 70_000) })
+        replies.clear()
+        std.sys.Clock.Test.advance(std.time.Duration { ns: 178_000_000_000 })
+        assert http.WorkerLane.drain_into(1, mut replies) == 0
+        assert !held.with({ mut h => h.take(9, 70_000) })
+        std.sys.Clock.Test.advance(std.time.Duration { ns: 2_000_000_000 })
+        assert http.WorkerLane.drain_into(1, mut replies) == 2
+        for reply in replies {
+            let http.Outcome.Reply(r) = reply.value else { assert false; return }
+            assert r.status == 503
+            let http.Body.Text(body) = r.body else { assert false; return }
+            assert r.headers.contains("Retry-After: 1\r\n")
+            assert std.json.decode<Problems>(body)?.error.message.contains("301000 ms")
+        }
+        assert held.with({ mut h => h.take(9, 70_000) })
+    }
+}
+
+test "picture queue deadlines keep bodies charged until refusal" {
+    let held = std.sync.Mutex.new(Held { limits: Limits { all: 100_000, ..limits_for(true) } })
+    defer { let _ = std.sync.Mutex.into_inner(move held) }
+    provide { std.sys.Clock.Test, http.WorkerLane.None } { check_picture_queue(held)? }
 }
 
 test "one without a call gives way first, then one with an answer, then one with a call that arrives, and never one with a call" {

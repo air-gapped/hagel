@@ -32,7 +32,7 @@ hagel would rather refuse than run out of memory:
 | 80 MB in all calls coming in, waiting and being worked on, and 16 MB more for calls under 64 KB | 503 with `Retry-After` |
 | 84 MB in all answers, from before the work begins until the last byte is read, and 16 MB more for answers under 64 KB | 503 with `Retry-After`, before any work |
 | 64 calls waiting or being worked on, and 16 more of at most 1 KB | 503 with `Retry-After` |
-| 30 seconds in the queue, and 120 for a call of more than 1 KB | 503 with `Retry-After` |
+| 30 seconds in the queue, 120 for long text calls, 300 for calls with pictures | 503 with the time waited and `Retry-After` |
 | 5 seconds without a byte; 30 seconds for the whole call to come | 408 |
 | 300,000 tokens in one call | 400, before any work |
 | 60 seconds to read the whole answer; 10 seconds without reading any of it. Its last 128 KB may take longer | the connection is closed |
@@ -46,21 +46,21 @@ Known limits: with more than 224 open connections a proxy has to reconnect now a
 
 ### Pictures
 
-With `dist/hagel-media`, a picture, or words and pictures in any order, give one embedding:
+Start `dist/hagel-media`. From the checkout, this prints `768`, the length of one embedding. Set `picture` to your PNG.
 
-    curl http://127.0.0.1:8080/v1/embeddings -d @- <<END
+    picture=tests/pictures/exact.png
+    curl -fsS http://127.0.0.1:8080/v1/embeddings --json @- <<END | jq '.data[0].embedding | length'
     {"input": [{"role": "user", "content": [
       {"type": "text", "text": "a red boat"},
-      {"type": "image_url", "image_url": {"url": "data:image/png;base64,$(base64 -w0 boat.png)"}}]}]}
+      {"type": "image_url", "image_url": {"url": "data:image/png;base64,$(base64 -w0 "$picture")"}}]}]}
     END
 
 - PNG, JPEG, WebP or GIF (its first picture), in the call itself: hagel fetches nothing from the web. A picture is turned upright by its EXIF mark.
-- One such message a call, with at most 8 pictures, and no other input beside it.
+- One message per call, with up to 8 pictures and words in any order.
 - A picture may hold 25,000,000 pixels, or 12,500,000 with 16 bits a colour, and no side over 65,535. It costs up to 282 of the 8,192 tokens; `usage` counts them.
 - Large or small, a picture takes about 6 seconds with four CPUs of an Intel Core Ultra 9 285H. It needs up to 200 MB while it is worked on, its call included.
-- How many at once? On those four CPUs hagel works on three such calls at a time and gets through 8 to 12 pictures a minute, however they are shared out. A call that has waited 120 seconds for its turn gets 503. So of calls that come together, about 24 pictures are answered: 24 of 40 callers with one picture each, but only 3 of 4 callers with 8 each. On a computer busy with other work it was 18 of 40.
-- A call with a picture always counts as a long one, however small.
-- hagel adds no task words.
+- On four CPUs hagel works on three picture calls at once and gets through 8 to 12 pictures a minute. Allow 300 seconds of silence in the queue plus time for the work in your client and proxy. Shutdown can cut the wait short.
+- A call with a picture always counts as long. Hagel adds no task words.
 
 | Setting | Default |
 |---|---|

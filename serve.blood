@@ -38,6 +38,10 @@ fn refuse(status: u16, w: Wrong) -> http.Response {
 
 fn overloaded() -> http.Response { refuse(503, wrong("hagel has as much to do as it can hold: try again in a second", "input")).with_header("Retry-After", "1") }
 
+fn wait_expired(ns: u64) -> http.Response {
+    refuse(503, wrong("the call waited ${ns / 1_000_000} ms in the queue: try again in a second", "input")).with_header("Retry-After", "1")
+}
+
 fn too_large(most: u64) -> http.Response { refuse(413, wrong("a call may hold $most bytes: send less in one call", "input")) }
 
 /// The same answer, for a caller http has not heard to the end.
@@ -53,6 +57,21 @@ struct Order { ids: Vec<Vec<u32>>, pictures: Vec<Picture>, size: u64, base64: bo
 fn wrong(say: str, param: str) -> Wrong { Wrong { say: say.clone(), param: param.clone() } }
 
 fn Model.takes(m: Model) -> str { if m.media { TEXT_AND_PICTURES } else { ONLY_TEXT } }
+
+/// Looks at the first input's parts without decoding any picture data.
+fn has_picture(body: [u8]) -> bool fails { std.json.Bad } {
+    let input = std.json.Cursor.new(body).field("input")?
+    if !(input.kind()? is .Array) { return false }
+    let .Some(message) = input.next_elem()? else { return false }
+    if !(message.kind()? is .Object) { return false }
+    let parts = message.field("content")?
+    while parts.next_elem()? is .Some(part) {
+        let kind = part.field("type")?
+        // A JSON escape takes at most six bytes for each letter in image_url.
+        if kind.as_str_raw()?.len() <= 6 * "image_url".len() && kind.as_str()? == "image_url" { return true }
+    }
+    false
+}
 
 /// Checks one input as soon as its numbers are made, so that a call holds little more than MAX_CALL_TOKENS of them.
 fn Order.add(mut o: Order, move list: Vec<u32>, gone: || -> bool) fails { Wrong } {
