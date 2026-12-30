@@ -61,13 +61,13 @@ test "video parts sample forty frames uniformly, keeping both ends" {
 }
 
 test "video rows match Google before the model runs" {
-    provide { std.sys.Host } {
+    provide { VideoDecoder, std.tasks.PoolTasks, std.sys.Host } {
         let cases = video_cases()?
         let (b, m) = both()?
         let t = open_tokens(b, m)
         for v in cases {
             let body = std.bytes.of_str(message(video_parts(v)?))
-            let order = read_order(b, m, t, body, { => false })?
+            let order = read_order(b, m, t, body, { => false }, "", { _ => true })?
             let ids = video_row(v, v.files.len())
             assert order.ids.len() == 1 && order.ids[0] == ids
             assert order.tokens == ids.len()
@@ -81,9 +81,11 @@ test "video rows match Google before the model runs" {
         }
         let frame = frame_text(cases[0].files[0])?
         let long = test_video("$TEST_VIDEO_URL$frame${",$frame".repeat(39)}")
-        let order = read_order(b, m, t, message([long.clone()]), { => false })?
+        let order = read_order(b, m, t, message([long.clone()]), { => false }, "", { _ => true })?
         assert order.ids[0] == video_row(cases[0], 32)
-        let refusal = try { let _ = read_order(b, m, t, message([long.clone(), long]), { => false })?; "" } catch {
+        let refusal = try { let _ = read_order(b, m, t, message([long.clone(), long]), { => false }, "", { _ => true })?; "" } catch {
+            NoRoom {} => "no room"
+            hagel.NoMedia { say, .. } => say
             hagel.Wrong { say, .. } => say
             std.json.Bad { .. } => "bad JSON"
         }
@@ -92,7 +94,7 @@ test "video rows match Google before the model runs" {
 }
 
 test "HTTP refuses differently sized JPEG frames in one video" {
-    provide { std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
+    provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
         let joined = "$TEST_VIDEO_URL${frame_text("first-frame-0.jpg")?},${frame_text("tiny-frame-0.jpg")?}"
         let reply = media_reply(message([test_video(joined)]))
         assert reply.starts_with("HTTP/1.1 400 ")
@@ -102,7 +104,7 @@ test "HTTP refuses differently sized JPEG frames in one video" {
 }
 
 fn check_video_cases(multiple: bool)
-    needs { std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.Tasks, std.test.Asserts }
+    needs { Decoder, LocalHost, hagel.LocalIO, hagel.Media, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.Tasks, std.test.Asserts }
     fails { std.sys.IoError, std.NotFound, std.Malformed, std.json.Bad } {
     let least = 1.0f32
     for v in video_cases()? {
@@ -120,16 +122,16 @@ fn check_video_cases(multiple: bool)
 
 @timeout(ms: 180000)
 test "HTTP embeds single-frame videos at the expected sizes" {
-    provide { std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } { check_video_cases(false)? }
+    provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } { check_video_cases(false)? }
 }
 
 @timeout(ms: 180000)
 test "HTTP embeds multiple JPEG frames as one video" {
-    provide { std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } { check_video_cases(true)? }
+    provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } { check_video_cases(true)? }
 }
 
 test "video frames do not spend the still-picture allowance" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { VideoDecoder, std.sys.Host, std.tasks.PoolTasks } {
         let (b, m) = both()?
         let t = open_tokens(b, m)
         let still = picture_part(std.sys.Fs.read("embeddinggemma-2/tests/pictures/small.png")?)
@@ -142,12 +144,12 @@ test "video frames do not spend the still-picture allowance" {
 }
 
 test "video stops between vision layers when the caller hangs up" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { VideoDecoder, std.sys.Host, std.tasks.PoolTasks } {
         let (b, m) = both()?
         let t = open_tokens(b, m)
         let frame = frame_text("tiny-frame-0.jpg")?
         let request = message([test_video("$TEST_VIDEO_URL$frame,$frame")])
-        let order = read_order(b, m, t, request, { => false })?
+        let order = read_order(b, m, t, request, { => false }, "", { _ => true })?
         let asked = 0u64
         let result = embed_mixed(b, m, order.ids[0], std.mem.replace(mut order.pictures, []), .None, { =>
             asked += 1

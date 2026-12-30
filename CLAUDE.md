@@ -4,7 +4,7 @@ Small self-contained programs, each with one model inside, that spend spare CPU 
 
 - Goal: many small containers in a cluster, scaled out and in. More models later: other embedders, speech to text, rerank.
 - Speak the APIs people already use: OpenAI's `/v1/embeddings` and `/v1/audio/transcriptions`; rerank as Cohere and Jina.
-- Nothing beside the one file: no libraries, no downloads at start, no calls out.
+- Start and work without internet. Every outgoing TLS connection must verify certificates and accept a mounted CA bundle by environment variable (prefer `SSL_CERT_FILE`).
 - Tests and fixtures are in `embeddinggemma-2/tests/`. Run Blood from the workspace root so the test paths resolve.
 - A commit runs the quick tests. Before a branch is joined, run all with `BLOOD_JOBS=3 blood test --release`, also when git only moves `main` forward, since no hook runs then.
 - Three test jobs leave the slow-reader tests enough processor time to finish within 30 seconds while sound and video tests run.

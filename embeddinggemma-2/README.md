@@ -48,6 +48,25 @@ When hagel is told to stop, it takes no new calls and gives the ones it has 20 s
 Behind a proxy that keeps connections open, hagel closes an idle one after 30 seconds. It may close one sooner above 224 open connections. Let the proxy close its own idle ones before that and try again on a closed one.
 Above 224 open connections, a proxy has to reconnect now and then. Some 250 callers who never finish a call can get slow uploads of others cut off. Quick calls and `/health` still get through.
 
+## Media addresses
+
+Set `HAGEL_MEDIA_HOSTS` to allow exact network hosts. For example, `store.example` allows HTTPS,
+while `http://store.example` allows HTTP. **TLS is unaudited.** See [media by address](../docs/media.md)
+for certificates, signed URLs and limits.
+
+Addresses are off by default. To allow local files, start the media server with
+`HAGEL_MEDIA_PATH=/media`. Only ordinary files below that directory can be read.
+Use an absolute, percent-encoded name. A link must stay inside the directory.
+Anything mounted inside it can be read too.
+
+    {"type":"image_url","image_url":{"url":"file:///media/a%20boat.jpg"}}
+    {"type":"audio_url","audio_url":{"url":"file:///media/bird.flac"}}
+    {"type":"video_url","video_url":{"url":"file:///media/holiday.mov"}}
+
+Pictures and WAV or FLAC files can be up to 15 MB each. Films need `HAGEL_FFMPEG`
+and can use any format supported by that decoder in the folder. HTTP and HTTPS films
+need an indexed H.264 or H.265 MP4 or MOV. See [reading pieces](video.md#reading-pieces).
+
 ## Pictures
 
 From the checkout, this prints `768`, the length of one embedding. Set `picture` to your PNG.
@@ -59,7 +78,7 @@ From the checkout, this prints `768`, the length of one embedding. Set `picture`
       {"type": "image_url", "image_url": {"url": "data:image/png;base64,$(base64 -w0 "$picture")"}}]}]}
     END
 
-- Send a PNG, JPEG, WebP or GIF in the call. Hagel uses the first picture of a GIF. It fetches nothing from the web and turns a picture upright by its EXIF mark.
+- Send a PNG, JPEG, WebP or GIF in the call. Hagel uses the first picture of a GIF. It turns a picture upright by its EXIF mark.
 - One message per call, with up to 8 pictures and words in any order.
 - A picture may hold 25,000,000 pixels, or 12,500,000 with 16 bits a colour, and no side over 65,535. It costs up to 282 of the 8,192 tokens. `usage` counts them.
 - Large or small, a picture takes about 6 seconds with four CPUs of an Intel Core Ultra 9 285H, and about 22 with four CPUs of a busy server from 2017, whose processor does AVX2 in two halves. A large picture can use up to 250 MB while it is worked on, its call included.
@@ -85,21 +104,24 @@ Set `sound` to a local WAV file. The supplied reference clip works from the chec
 
 ## Video
 
-From the checkout, send two JPEG frames in playback order.
+Whole films are off by default. The ordinary image has no ffmpeg. Start the media build with
+`HAGEL_FFMPEG=/full/path/to/ffmpeg dist/hagel-media`. Use a static build (`/ffmpeg` in the video image).
 
-    frame1=embeddinggemma-2/tests/video/three-frame-0.jpg
-    frame2=embeddinggemma-2/tests/video/three-frame-1.jpg
-    curl -fsS http://127.0.0.1:8080/v1/embeddings --json @- <<END
-    {"input":[{"role":"user","content":[
-      {"type":"video_url","video_url":{"url":"data:video/jpeg;base64,$(base64 -w0 "$frame1"),$(base64 -w0 "$frame2")"}}
-    ]}]}
-    END
+    {"type":"video_url","video_url":{"url":"data:video/x-msvideo;base64,…"}}
 
-- Extract JPEG frames at the desired rate before sending. Hagel keeps up to 32 frames per video and samples longer lists uniformly, keeping both ends. Two videos of 32 frames each can share a call within the body and token limits. The retained frames in each video part must have the same size after EXIF orientation. The picture size limits apply to each frame.
-- Each retained frame uses up to 140 tokens plus two marks. The 8,192-token limit and `usage` include them. Video frames have their own count alongside the eight still pictures.
-- A call with video counts as long.
+The small build takes H.264 and H.265 in MOV and MP4. The full build also takes AVI, MTS, MKV, WMV
+and other camera formats. Hagel samples once per second,
+keeps up to 32 evenly spaced samples and ignores audio. A film may last 30 minutes and hold 108,000
+frames of up to 4096×2304 pixels in area. The body limit is 20,000,000 bytes. Give a four-CPU pod
+2700 MiB. See [video limits and selection](video.md#sending-a-film).
 
-See [media over HTTP](media-over-http.md) for client support and what fits in a call, and [video](video.md) for how video frames are processed.
+To choose the frames yourself, send JPEGs in playback order, all the same size after turning upright.
+This always works without ffmpeg. Longer lists are sampled uniformly down to 32, keeping both ends.
+
+    {"type":"video_url","video_url":{"url":"data:video/jpeg;base64,FRAME1,FRAME2"}}
+
+Each retained frame uses up to 140 tokens plus two marks within the 8,192-token limit.
+Frames count separately from still pictures. See [media over HTTP](media-over-http.md) for client support.
 
 ## Log and metrics
 

@@ -1,0 +1,66 @@
+namespace hagel
+
+@repr(C) @derive(Copy)
+pub struct DiskFile { pub fd: i32 = -1, pub size: u64 = 0, sec: i64 = 0, ns: i64 = 0 }
+
+pub shareable service LocalIO {
+    fn close(fd: i32);
+    fn open(dir: i32, path: [u8], mut file: DiskFile) -> i32;
+    fn read(file: DiskFile, at: u64, mut into: [u8]) -> i32;
+}
+
+struct LocalEntry { id: u64, file: DiskFile, param: str }
+struct Directory { files: Vec<LocalEntry> = [], used: u64 = 0, local: u64 = 0 }
+
+fn unavailable(param: str) -> NoMedia { NoMedia { status: 400, say: "cannot read this media file", param: param.clone() } }
+
+fn close_local(move state: std.sync.Mutex<Directory>, held: std.sync.Mutex<Held>) needs { LocalIO } {
+    let dir = std.sync.Mutex.into_inner(move state)
+    held.with({ mut h => h.total -= dir.local })
+    for entry in dir.files { LocalIO.close(entry.file.fd) }
+}
+
+pub layer Local(root: str, folder: i32, held: std.sync.Mutex<Held>): Media needs { LocalIO, Media } {
+    let state: std.sync.Mutex<Directory> = std.sync.Mutex.new(Directory {})
+    defer close_local(move state, held)
+
+    fn open(address: str, param: str, gone: || -> bool) -> Opened fails { NoMedia } {
+        if !address.starts_with("file:") { return Media.open(address, param, gone)? }
+        if folder < 0 || gone() || !address.starts_with("file:///") || address.contains("?") || address.contains("#") { fail unavailable(param) }
+        let path = ""
+        std.enc.push_percent_decode(mut path, address[7..]) catch { _ => fail unavailable(param) }
+        let prefix = if root.ends_with("/") { root.clone() } else { "$root/" }
+        if !path.starts_with(prefix) { fail unavailable(param) }
+        let file = DiskFile {}
+        if LocalIO.open(folder, path[prefix.len()..], mut file) != 0 { fail unavailable(param) }
+        let id = std.sync.next_unique_id()
+        state.with({ mut s => s.files.push(LocalEntry { id, file, param: param.clone() }) })
+        Opened { id, size: file.size, disk: file }
+    }
+    fn read(one: Opened, from: u64, mut into: [u8], gone: || -> bool) fails { NoMedia } {
+        let n = into.len()
+        let (room, found) = state.with({ mut s =>
+            let room = n <= 64 * 1024 * 1024 - s.used
+            if room { s.used += n }
+            (room, s.files.find_index({ e => e.id == one.id }).map({ move i => s.files[i].clone() }))
+        })
+        if !room { fail NoMedia { status: 400, say: "more than 64 MB of media in one call", param: "input" } }
+        let .Some(entry) = found else { return Media.read(one, from, mut into, gone)? }
+        state.with({ mut s => try charge(held, mut s.local, n, entry.param) })?
+        if gone() || LocalIO.read(entry.file, from, mut into) != 0 { fail unavailable(entry.param) }
+    }
+    fn close(one: Opened) {
+        let fd = state.with({ mut s =>
+            let .Some(i) = s.files.find_index({ e => e.id == one.id }) else { return Option<LocalEntry>.None }
+            s.files.try_remove(i)
+        })
+        if fd is .Some(entry) { LocalIO.close(entry.file.fd) } else { Media.close(one) }
+    }
+}
+
+pub layer Offline: Media {
+    fn open(_address: str, param: str, _gone: || -> bool) -> Opened fails { NoMedia } { fail unavailable(param) }
+    fn read(_one: Opened, _from: u64, mut _into: [u8], _gone: || -> bool) fails { NoMedia } { fail unavailable("input") }
+    fn close(_one: Opened) {}
+}
+pub fn Call.media_budget(c: Call) -> view std.sync.Mutex<Held> from { c } { c.held }

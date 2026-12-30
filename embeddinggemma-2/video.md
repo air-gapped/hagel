@@ -61,6 +61,54 @@
   with total frame count, source FPS and duration. With timestamps off, the model gets frame order via text positions
   and gets no elapsed time. The frame counts just split the batch back into videos. (V:321–376, P:265–295, M:528–540,887–933)
 
+## Sending a film
+
+Set `HAGEL_FFMPEG` to the absolute path of a static ffmpeg at startup (`/ffmpeg` in the video image).
+The ordinary image has none. With it unset, send JPEG frames instead.
+
+    video=embeddinggemma-2/tests/video/short.mp4
+    curl -fsS http://127.0.0.1:8080/v1/embeddings --json @- <<END
+    {"input":[{"content":[
+      {"type":"video_url","video_url":{"url":"data:video/mp4;base64,$(base64 -w0 "$video")"}}
+    ]}]}
+    END
+
+- Use any `data:video/…;base64,` type except `jpeg`, which means separate frames. The bytes determine
+  the format. Hagel uses the first video stream and ignores sound. Other parts can go before or after.
+- Hagel reads the sample table directly for ordinary H.264 and H.265 MP4 and MOV.
+  For inline and local films with an unreadable index, multiple edits or fragments, it asks
+  ffmpeg to list packets by stream copy. Limit refusals are final. Over HTTP or HTTPS the
+  index must be readable directly.
+- Other codecs and containers such as AVI, MTS, MKV and WMV need the larger static
+  ffmpeg. Hagel sorts packets by presentation
+  time, drops discard packets and rejects missing or duplicate times or a missing final duration.
+  Rate is packet count over the span from first display to last end. Some cameras store one
+  packet per field. Each selected timestamp must yield a whole picture, even after a missed seek.
+- Allow 1,800 seconds, 108,000 packets and 9,437,184 pixels per frame (4096×2304 in either orientation).
+  The list has a 16 MiB ceiling. The 20,000,000-byte body and 8,192-token input limits still apply.
+  Before decoding, hagel sums the pixels from each preceding key frame through its pick across all films
+  and refuses more than 20 billion. A missed seek costs another full pass.
+- At most two film calls can wait or decode, fewer with one or two workers. Further calls get 503 with `Retry-After`.
+  A stalled network share can hold the decoder until it responds.
+- One child runs at a time with 400 MB, 15 CPU seconds and 30 seconds elapsed. Waiting, listing and
+  decoding share 90 seconds per call. Give a four-CPU pod 2700 MiB. Insufficient room or a busy
+  decoder at the end of the wait gives 503 with `Retry-After`. The start line reports Landlock and
+  cgroup v2 memory accounting. Without a readable cgroup limit only the child's own ceiling applies.
+
+## Reading pieces
+
+With [addresses enabled](README.md#media-addresses), an indexed MP4 or MOV may be larger than
+the call. Hagel reads the box headers and the index (up to 32 MiB), even at the end of the file.
+Over HTTP or HTTPS it reads from the preceding key frame through 30 samples past each pick.
+At a key frame it includes the previous group too. It joins gaps of up to 64 KiB. Unread regions stay empty in a sparse memory file. On a decoder error
+hagel can read 90 more samples once. Reads share a 64 MiB allowance per call. The frame,
+duration and work limits still apply.
+
+For `file://`, the decoder always reads the pinned file directly, with a fresh read-only
+handle for each pass. Hagel checks size and change time before and after the frames.
+Listing scans the entire file. Decoder reads are outside the 64 MiB
+budget. The 90-second deadline and the same packet, pixel and duration limits apply.
+
 ## Sending frames to hagel
 
 - Send JPEGs in playback order with `data:video/jpeg;base64,`. The caller chooses the frame rate. For more than 32 frames, hagel retains indices `i * (n - 1) / 31` for `i` from 0 to 31. Every retained frame in a video must have the same oriented size.

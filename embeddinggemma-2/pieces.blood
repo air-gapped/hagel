@@ -1,0 +1,152 @@
+namespace embeddinggemma_2
+
+shareable extern service LocalHost {
+    fn pin(fd: i32, locked: i32) -> i32 = "hagel_video_pin"
+    fn sparse(size: u64) -> i32 = "hagel_video_sparse"
+    fn put(fd: i32, at: u64, bytes: [u8]) -> i32 = "hagel_video_put"
+    fn close(fd: i32) = "hagel_video_close"
+    fn folder(path: [u8]) -> i32 = "hagel_video_folder"
+    fn open(dir: i32, path: [u8], mut file: hagel.DiskFile) -> i32 = "hagel_video_local"
+    fn read(file: hagel.DiskFile, at: u64, mut into: [u8]) -> i32 = "hagel_video_piece"
+}
+layer LocalIO: hagel.LocalIO needs { LocalHost } {
+    fn close(fd: i32) { LocalHost.close(fd) }
+    fn open(dir: i32, path: [u8], mut file: hagel.DiskFile) -> i32 { LocalHost.open(dir, path, mut file) }
+    fn read(file: hagel.DiskFile, at: u64, mut into: [u8]) -> i32 { LocalHost.read(file, at, mut into) }
+}
+
+@derive(Copy)
+struct Span { start: u64, end: u64 }
+
+struct Plan {
+    ranges: bool = false,
+    data: Vec<Span> = [], samples: Vec<Span> = [], times: Vec<i64> = [],
+    more: Vec<Vec<Span>> = [], wanted: Vec<bool> = []
+}
+
+// The table names bytes in decode order. The sampler works in presentation order.
+fn Plan.pick(mut p: Plan, key: i64, target: i64) fails { std.Malformed } {
+    let a = p.times.find_index({ t => t == key }) ?? fail std.Malformed { at: 0 }
+    let b = p.times.find_index({ t => t == target }) ?? fail std.Malformed { at: 0 }
+    if b < a { fail std.Malformed { at: b } }
+    let end = std.num.min(b + 31, p.times.len())
+    for i in a..end { p.wanted[i] = true }
+    let extra: Vec<Span> = []
+    for i in end..std.num.min(end + 90, p.times.len()) { extra.push(p.samples[i]) }
+    p.more.push(move extra)
+}
+
+// The memory file holds whole pages. Read them whole, so that the allowance counts what is held.
+fn pages(start: u64, end: u64, size: u64) -> Span { Span { start: start - start % 4096, end: std.num.min(size, (end + 4095) / 4096 * 4096) } }
+
+fn put(fd: i32, at: u64, bytes: [u8], param: str) needs { LocalHost } fails { hagel.Wrong } {
+    if LocalHost.put(fd, at, bytes) != 0 { fail hagel.wrong("cannot fill the video in memory", param) }
+}
+
+fn fill_pieces(one: hagel.Opened, fd: i32, move parts: Vec<Span>, param: str, gone: || -> bool) needs { LocalHost, hagel.Media } fails { hagel.NoMedia, hagel.Wrong } {
+    parts.sort_by_key({ s => s.start })
+    let i = 0u64
+    while i < parts.len() {
+        let span = parts[i]
+        i += 1
+        while i < parts.len() && parts[i].start <= span.end + 65536 {
+            span.end = std.num.max(span.end, parts[i].end)
+            i += 1
+        }
+        span = pages(span.start, span.end, one.size)
+        let buf = Vec.filled(std.num.min(span.end - span.start, 1024 * 1024), 0u8)
+        while span.start < span.end {
+            let n = std.num.min(buf.len(), span.end - span.start)
+            hagel.Media.read(one, span.start, mut buf[..n], gone)?
+            put(fd, span.start, buf[..n], param)?
+            span.start += n
+        }
+    }
+}
+
+fn sparse_index(mut c: Child, one: hagel.Opened, param: str, gone: || -> bool, prior: u64 = 0) -> Movie needs { Decoder, LocalHost, hagel.Media } fails { hagel.NoMedia, hagel.Wrong } {
+    if one.disk.fd >= 0 {
+        c.input = LocalHost.pin(one.disk.fd, c.landlock)
+        if c.input < 0 { fail hagel.wrong("cannot open this film. Use a non-executable file", param) }
+    }
+    let v = indexed_pieces(mut c, one, param, gone, prior) catch {
+        NeedList { reason, native } => {
+            if one.disk.fd < 0 {
+                if native { fail hagel.wrong(reason, param) }
+                fail hagel.wrong("only indexed H.264 or H.265 MP4 or MOV can be read over HTTP. Use file:// or send this film inline", param)
+            }
+            list_frames(mut c, param, gone, reason, native)?
+        }
+        _ => ?
+    }
+    v.disk = one.disk
+    v
+}
+
+fn indexed_pieces(mut c: Child, one: hagel.Opened, param: str, gone: || -> bool, prior: u64) -> Movie needs { LocalHost, hagel.Media } fails { hagel.NoMedia, hagel.Wrong, NeedList } {
+    let bad = "send a complete indexed MP4 or MOV with H.264 or H.265"
+    if one.size < 8 { fail unsupported(bad) }
+    if one.size > std.i64.MAX.to_u64() { fail hagel.wrong(bad, param) }
+    let n = if one.disk.fd < 0 { 65536u64 } else { 16u64 }
+    let head = Vec.filled(std.num.min(n, one.size), 0u8)
+    hagel.Media.read(one, 0, mut head, gone)?
+    let kind = head[4..8]
+    if kind != b"ftyp" && kind != b"moov" && kind != b"mdat" && kind != b"free" && kind != b"wide" && kind != b"skip" {
+        fail NeedList { reason: "ffmpeg cannot list this film" }
+    }
+    let plan = Plan { ranges: one.disk.fd < 0 }
+    if plan.ranges {
+        c.input = LocalHost.sparse(one.size)
+        if c.input < 0 { fail hagel.wrong("cannot open the video in memory", param) }
+        put(c.input, 0, head, param)?
+    }
+    let (at, count) = (0u64, 0u64)
+    let index: Vec<u8> = []
+    while at < one.size {
+        let left = one.size - at
+        if left < 8 { fail unsupported(bad) }
+        if count >= 1024 { fail hagel.wrong(bad, param) }
+        count += 1
+        let header = Vec.filled(std.num.min(16u64, left), 0u8)
+        if at + header.len() <= head.len() {
+            for j in 0..header.len() { header[j] = head[at + j] }
+        } else if plan.ranges {
+            let span = pages(at, at + header.len(), one.size)
+            let page = Vec.filled(span.end - span.start, 0u8)
+            hagel.Media.read(one, span.start, mut page, gone)?
+            put(c.input, span.start, page, param)?
+            for j in 0..header.len() { header[j] = page[at - span.start + j] }
+        } else { hagel.Media.read(one, at, mut header, gone)? }
+        let n = number(header, 0, 4, true)
+        let h = if n == 1 { 16u64 } else { 8u64 }
+        if left < h { fail unsupported(bad) }
+        if n == 1 { n = number(header, 8, 8, true) } else if n == 0 { n = left }
+        if header[4..8] == b"moof" { fail NeedList { reason: "ffmpeg cannot list this fragmented film" } }
+        if n < h || n > left { fail unsupported(bad) }
+        if header[4..8] == b"mdat" { plan.data.push(Span { start: at + h, end: at + n }) }
+        if header[4..8] == b"moov" {
+            if !index.is_empty() || n > 32 * 1024 * 1024 { fail hagel.wrong("send one MP4 index of at most 32 MB", param) }
+            index = Vec.filled(n, 0u8)
+            let known = std.num.min(n, std.u64.saturating_sub(head.len(), at))
+            for j in 0..known { index[j] = head[at + j] }
+            if known < n {
+                hagel.Media.read(one, at + known, mut index[known..], gone)?
+                if plan.ranges { put(c.input, at + known, index[known..], param)? }
+            }
+        }
+        at += n
+    }
+    if plan.data.is_empty() || index.is_empty() { fail unsupported(bad) }
+    let v = read_index(index, param, mut plan)?
+    if !plan.ranges { return v }
+    let _ = v.check_work(param, prior)?
+    let parts: Vec<Span> = []
+    for i in 0..plan.samples.len() {
+        let span = plan.samples[i]
+        if plan.wanted[i] && span.end > head.len() { parts.push(Span { start: std.num.max(head.len(), span.start), end: span.end }) }
+    }
+    fill_pieces(one, c.input, move parts, param, gone)?
+    v.source = .Some(one)
+    v.more = move plan.more
+    v
+}

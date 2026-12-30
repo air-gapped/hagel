@@ -1,0 +1,44 @@
+namespace embeddinggemma_2
+
+const LIST_HEAD: str = "#tb 0: 1/5\n#dimensions 0: 64x48\n#codec_id 0: mjpeg\n"
+
+test "film list sorts B frames, counts discard work and skips discarded frames" {
+    let v = frame_list("${LIST_HEAD}0,-3,-1,1,1, 0x0, F=0x5\n0,-2,7,5,1, 0x0, F=0x0\n0,0,2,5,1, 0x0, F=0x0\n", "url")?
+    assert v.frames == 2 && v.seconds == 2.0 && v.rate == 1.0
+    assert v.picks == [0u64, 1] && v.pts == [2i64, 7] && v.seek_us == [0u64, 0]
+    assert v.work == 5 && v.codec == "mjpeg"
+}
+
+test "film list refuses missing and overflowing numbers and broken lines" {
+    for row in ["", "0,0,N/A,1,1, 0x0\n", "0,0,1,0,1, 0x0\n", "0,0,1,1,1, 0x0", "0,0,1,1,1, 0x0, F=0xg\n", "0,0,9223372036854775808,1,1, 0x0\n", "0,0,1,1,1, 0x0\n0,1,1,1,1, 0x0\n"] {
+        assert (try frame_list("$LIST_HEAD$row", "url")).ok() is .None
+    }
+}
+
+test "film parts accept any video kind with ffmpeg" {
+    for kind in ["mp4", "quicktime", "x-msvideo", "mp2t", "3gpp", "dv", "x-ms-wmv", "x-matroska"] {
+        let part = test_video("data:video/$kind;base64,AAAA")
+        assert embeddinggemma_2.parts.read_parts(std.json.Cursor.new("[$part]"), true)?[0] is .Film(file) && file.len() == 3
+    }
+}
+
+fn frame_list(bytes: [u8], param: str) -> Movie fails { hagel.Wrong } {
+    let f = FrameList {}
+    f.lines(bytes, param)?
+    f.movie(param)?
+}
+
+test "film list enforces server dimensions, frames and duration" {
+    let row = "0,0,0,1,1, 0x0\n"
+    for (list, word) in [("${LIST_HEAD}#dimensions 0: 4097x2304\n$row", "pixels"), ("${LIST_HEAD}0,0,0,9001,1, 0x0\n", "seconds"), ("$LIST_HEAD${row.repeat(MAX_FRAMES + 1)}", "frames")] {
+        let r = try frame_list(list, "url")
+        assert Result.err(move r) is .Some(w) && w.say.contains(word)
+    }
+}
+
+test "film list refuses a changed header, a huge checksum or a missing codec" {
+    let row = "0,0,0,1,1, 0x0\n"
+    for list in ["$LIST_HEAD$row#tb 0: 1/10\n", "${LIST_HEAD}0,0,0,1,1, 0x100000000\n", "#tb 0: 1/5\n#dimensions 0: 1x1\n$row"] {
+        assert (try frame_list(list, "url")).ok() is .None
+    }
+}

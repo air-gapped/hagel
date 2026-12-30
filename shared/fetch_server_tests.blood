@@ -1,0 +1,169 @@
+namespace hagel
+
+@derive(Copy)
+enum Trial { Cases, Forty, Walk }
+
+fn with_origins(trial: Trial) needs { std.sys.Host, std.tasks.Tasks, tls.Tls, std.test.Asserts }
+    fails { NoMedia, std.sys.IoError, std.Malformed, tls.CertWriteError } {
+    // These keys belong only to the loopback fixture.
+    let validity = tls.CertValidity {
+        not_before: std.time.Timestamp { ns: 1_600_000_000_000_000_000 }
+        not_after: std.time.Timestamp { ns: 4_000_000_000_000_000_000 }
+    }
+    let root = tls.cert_ca_p256(tls.CertAuthority { common_name: "test", key: [1; 32], serial: [1; 16], validity })?
+    let leaf = tls.cert_leaf_p256("127.0.0.1", validity, root, [1; 32], [2; 32], [2; 16])?
+    let ports = std.sync.Channel.new<(u16, u16)>(1)
+    defer ports.release()
+    let held = fetch_held()
+    let slots = std.sync.Mutex.new(0u64)
+    defer { let _ = std.sync.Mutex.into_inner(move held); let _ = std.sync.Mutex.into_inner(move slots) }
+    scope {
+        let task = fork { serve_origins(ports, leaf) ?? () }
+        defer std.tasks.Task.cancel(move task)
+        let .Ok(pair) = ports.recv_timeout(5_000_000_000) else { assert false; return }
+        let plain = "http://127.0.0.1:${pair.0}"
+        let secure = "127.0.0.1:${pair.1}"
+        let (settings, other) = provide { std.sys.Env.Test, std.sys.TlsRoots.Test, std.sys.MemFs() } {
+            std.sys.Env.Test.set("HAGEL_MEDIA_HOSTS", "$plain,$secure")
+            std.sys.TlsRoots.Test.set_pem(tls.cert_pem(root))
+            assert FetchSettings.env().roots.len() == 1
+            std.sys.Fs.write("/root.pem", tls.cert_pem(root))?
+            let wrong = tls.cert_ca_p256(tls.CertAuthority { common_name: "other", key: [4; 32], serial: [4; 16], validity })?
+            std.sys.Fs.write("/wrong.pem", tls.cert_pem(wrong))?
+            std.sys.Env.Test.set("SSL_CERT_FILE", "/wrong.pem")
+            let other = FetchSettings.env()
+            assert other.roots.len() == 1
+            std.sys.TlsRoots.Test.set_pem(b"")
+            std.sys.Env.Test.set("SSL_CERT_FILE", "/root.pem")
+            assert FetchSettings.env().roots.len() == 1
+            std.sys.Env.Test.set("SSL_CERT_FILE", "/missing.pem")
+            std.sys.Env.Test.set("HAGEL_MEDIA_CA", "/root.pem")
+            (FetchSettings.env(), move other)
+        }
+        match trial {
+            .Cases => cases(plain, "https://$secure", settings, other, held, slots)?
+            .Forty => forty(plain, settings, held, slots)
+            .Walk => walk_object(plain, settings, held, slots)?
+        }
+    }
+}
+
+fn serve_origins(ports: std.sync.Channel<(u16, u16)>, leaf: Vec<u8>)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { std.sys.IoError, tls.ServerConfigError, tls.Error } {
+    let a = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move a)
+    let b = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move b)
+    let id = tls.ServerIdentity { chain: [leaf.clone()], key: tls.ServerKey.p256([2; 32])? }
+    let server = tls.Tls.open_server(tls.ServerConfig { identities: [id], fallback: .Some(0), alpn: ["http/1.1"] })?
+    defer tls.Tls.close_server(move server)
+    let poll = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut poll) ?? ()
+    let events: Vec<std.sys.PollEvent> = []
+    let read = std.sys.Interest.of(.Readable)
+    std.sys.Poll.register_fd(mut poll, a.borrow(), std.sys.Token { raw: 1 }, read)?
+    std.sys.Poll.register_fd(mut poll, b.borrow(), std.sys.Token { raw: 2 }, read)?
+    let port = std.sys.Net.local_port(a)?
+    let _ = ports.send((port, std.sys.Net.local_port(b)?))
+    while !std.tasks.scope_cancelled() {
+        let _ = std.sys.Poll.wait(mut poll, mut events, .Some(20_000_000))?
+        // Some trials deliberately hang up during handshake, headers or body.
+        for e in events {
+            if e.token.raw == 1 { serve_piece(a, server, port, false) ?? () }
+            else { serve_piece(b, server, port, true) ?? () }
+        }
+    }
+}
+
+fn serve_piece(listener: std.os.Fd, server: tls.Server, port: u16, secure: bool)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls }
+    fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed } {
+    let end = std.sys.Clock.now() + 4_000_000_000
+    let host = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
+    let fd = std.sys.Net.accept_nonblocking(listener)?
+    let sock = if secure {
+        http.Socket.handshake(tls.io.Handshake.server_manual(server, move fd, [3; 32])?, end)?
+    } else { http.Socket.from_fd(move fd)? }
+    defer sock.close_before(end)
+    let line = sock.read_line_str(4096, end)? ?? return
+    let words = line.split(" ")
+    if words.len() != 3 || words[0] != "GET" { return }
+    let headers = http.ClientHeaders.new()
+    loop {
+        let field = sock.read_line_str(4096, end)? ?? return
+        if field == "" { break }
+        let pair = field.split_once(":") ?? return
+        headers.append(pair.before, pair.after.trim()) ?? return
+    }
+    if headers.get("Host") != .Some(host) || headers.get("Accept-Encoding") != .Some("identity")
+        || headers.contains("Cookie") || headers.contains("Authorization") { return }
+    let range = headers.get("Range") ?? return
+    if !range.starts_with("bytes=") { return }
+    let ends = range[6..].split_once("-") ?? return
+    let first = std.num.parse_u64(ends.before) ?? return
+    let last = std.num.parse_u64(ends.after) ?? return
+    let tag = headers.get("If-Match") ?? ""
+    if (first != 0 || tag != "") && tag != "\"v1\"" { return }
+    send_piece(mut sock, end, port, words[1], first, last, tag != "")?
+}
+
+fn send_piece(mut sock: http.Socket, end: u64, port: u16, path: str, first: u64, last: u64, later: bool)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { std.sys.IoError, tls.Error } {
+    let head = "HTTP/1.1 "
+    if path.starts_with("/hop") || path.starts_with("/wait") {
+        if path.starts_with("/wait") { std.sys.Clock.sleep(std.time.Duration { ns: 250_000_000 }) }
+        let n = std.num.parse_u64(path[path.len() - 1..]) ?? return
+        let to = if n > 1 { "${path[..path.len() - 1]}${n - 1}" } else { "/whole" }
+        sock.write_all("${head}302 Hop\r\nSet-Cookie: private=yes\r\nLocation: $to\r\n\r\n", end)?
+        return
+    }
+    if path == "/overflow" {
+        sock.write_all("${head}200 OK\r\n\r\n", end)?
+        let block = std.bytes.Bytes.zeroed(65536)
+        for _ in 0..321 { sock.write_all(block, end)? }
+        return
+    }
+    if path == "/idle" || path == "/drip" {
+        sock.write_all("${head}200 OK\r\nContent-Length: 5\r\n\r\n", end)?
+        if path == "/idle" { std.sys.Clock.sleep(std.time.Duration { ns: 1_350_000_000 }); return }
+        for _ in 0..5 {
+            sock.write_all("a", end)?
+            std.sys.Clock.sleep(std.time.Duration { ns: 1_000_000_000 })
+        }
+        return
+    }
+    if path == "/busy" { std.sys.Clock.sleep(std.time.Duration { ns: 250_000_000 }) }
+    let answer = match path {
+        "/whole" | "/busy" => "200 OK\r\nContent-Length: 4\r\n\r\nabcd"
+        "/chunks" => "200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nab\r\n2\r\ncd\r\n0\r\n\r\n"
+        "/cut" => "200 OK\r\nContent-Length: 5\r\n\r\nabcd"
+        "/longer" => "200 OK\r\nContent-Length: 2\r\n\r\nabcd"
+        "/large" => "200 OK\r\nContent-Length: 22020096\r\n\r\n"
+        "/redirect" => "302 Found\r\nLocation: /secret\r\n\r\n"
+        "/secret" => "404 Not Found\r\nContent-Length: 0\r\n\r\n"
+        "/away?secret" => "307 Away\r\nLocation: http://not-listed.invalid/?secret\r\n\r\n"
+        "/down" => "301 Down\r\nLocation: http://127.0.0.1:$port/whole\r\n\r\n"
+        "/error?secret" => "403 No\r\n\r\nsecret"
+        "/encoded" => "200 OK\r\nContent-Encoding: gzip\r\n\r\n"
+        "/change" if later => "412 Changed\r\n\r\n"
+        "/lost" if later => "200 OK\r\n\r\n"
+        _ => ""
+    }
+    if answer != "" { sock.write_all("$head$answer", end)?; return }
+    if path.starts_with("/signed") && path != "/signed?key=a%2Fb&x=1+x" { return }
+    if last < first || last >= 2_147_483_648 { return }
+    let size = if path == "/huge" { std.u64.MAX } else if later && path == "/size" { 2_147_483_649u64 } else { 2_147_483_648u64 }
+    let tag = if later && path == "/tag" { "\"v2\"" } else if path == "/weak" { "W/\"v1\"" } else { "\"v1\"" }
+    let extra = if path == "/duplicate" { "Etag: \"v2\"\r\n" } else { "" }
+    let len = last - first + if path == "/lie" { 2 } else { 1 }
+    let start = if path == "/offset" { first + 1 } else { first }
+    sock.write_all("${head}206 Part\r\nETag: $tag\r\n${extra}Content-Range: bytes $start-$last/$size\r\nContent-Length: $len\r\n\r\n", end)?
+    let at = first
+    let block = std.bytes.Bytes.with_capacity(65536)
+    while at <= last {
+        block.clear()
+        block.resize(std.num.min<u64>(65536, last - at + 1), (at % 251).to_u8())
+        sock.write_all(block, end)?
+        at += block.len()
+    }
+}
