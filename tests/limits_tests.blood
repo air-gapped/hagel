@@ -1,0 +1,296 @@
+namespace hagel
+
+// A real server on a port of its own, with limits low enough to reach. The caller runs beside it and gives back what went wrong.
+
+fn host(limits: Limits, started: std.sync.Channel<http.ServerHandle>) needs { std.sys.Host, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded, metrics.Error } {
+    defer started.close()
+    let fd = std.sys.Fs.open(MODEL, std.sys.OpenHow.Read)?
+    defer std.sys.close_quiet(move fd)
+    let maps = open_maps(fd, 2)?
+    let m = open_model(model_bytes(maps[0]))
+    let t = open_tokens(model_bytes(maps[0]), m)
+    let free = std.sync.Mutex.new(move maps)
+    defer close_maps(std.sync.Mutex.into_inner(move free))
+    let pool = open_pool(2, limits)?
+    defer pool.release()
+    let meters = Meters.new(2)?
+    defer Meters.close(move meters)
+    let held = std.sync.Mutex.new(Held { limits })
+    defer { let _ = std.sync.Mutex.into_inner(move held) }
+    let signals = std.sys.Signals.open([.Term])?
+    defer signals.close() ?? ()
+    let (server, handle) = http.BoundServer.bind(server_config(limits, http.LOOPBACK, 0))?
+    match move started.send(move handle) {
+        .Ok(_) => ()
+        .Err(.Full { item }) => item.release()
+        .Err(.Closed { item }) => item.release()
+    }
+    provide { http.SseHub.None, http.PipeLane.None } { answer_calls(move server, signals, pool, free, m, t, meters, held, 2)? }
+}
+
+/// Runs the caller's part once the server stands, and stops the server after it.
+fn talk(started: std.sync.Channel<http.ServerHandle>, part: |u16| -> str) -> str {
+    let handle = started.recv() catch { std.sync.ChannelClosed { .. } => return "the server did not start" }
+    defer { handle.shutdown(); handle.release() }
+    part(handle.port())
+}
+
+fn dial(port: u16) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+}
+
+/// What the server says until it closes.
+fn answer_on(fd: std.os.Fd) -> str needs { std.sys.Net } {
+    let got = std.bytes.Bytes.new()
+    while (std.sys.Net.recv_upto(fd, mut got, 65536) ?? 0) > 0 {}
+    got.to_str() ?? ""
+}
+
+fn say(fd: std.os.Fd, words: str) needs { std.sys.Net } { std.sys.Net.send(fd, std.bytes.of_str(words)) ?? () }
+
+fn ask(port: u16, words: str) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = dial(port)?
+    defer std.sys.Net.close_quiet(move fd)
+    say(fd, words)
+    answer_on(fd)
+}
+
+fn head_of(size: u64) -> str { "POST /v1/embeddings HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: $size\r\n\r\n" }
+
+/// A right call of so many bytes: hagel passes over the field x.
+fn long_body(size: u64) -> str {
+    let out = "{\"input\":\"a\",\"x\":\""
+    let fill = std.text.from_utf8(Vec.filled(size - out.len() - 2, 97u8)) ?? ""
+    out.push(fill)
+    out.push("\"}")
+    out
+}
+
+fn short_call() -> str { "${head_of(13)}{\"input\":\"a\"}" }
+
+fn get(path: str) -> str { "GET $path HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n" }
+
+fn pause(ms: i64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.Duration { ns: ms * 1_000_000 }) }
+
+fn is_fine(answer: str) -> bool { answer.starts_with("HTTP/1.1 200 ") }
+
+fn refused(times: u64) -> str { "hagel_requests_total{path=\"/v1/embeddings\",status=\"503\"} $times\n" }
+
+fn is_full(answer: str) -> bool { answer.starts_with("HTTP/1.1 503 ") && answer.contains("\r\nRetry-After: 1\r\n") }
+
+fn fill_up(port: u16) -> str needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let body = long_body(700_000)
+    let first = dial(port)?
+    defer std.sys.Net.close_quiet(move first)
+    say(first, head_of(700_000))
+    say(first, body[0..600_000])
+    pause(500)
+    for head in [head_of(700_000), "POST /v1/embeddings HTTP/1.1\r\nHost: x\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\naae60\r\n"] {
+        let more = dial(port)?
+        defer std.sys.Net.close_quiet(move more)
+        say(more, head)
+        say(more, body[0..600_000])
+        pause(200)
+        // One that is still sending can finish, and then reads the answer.
+        try { std.sys.Net.send(more, body[600_000..])? } catch { std.sys.IoError { .. } => return "a refused caller was cut off" }
+        if !is_full(answer_on(more)) { return "a body above the ceiling was not refused: $head" }
+    }
+    let rest = dial(port)?
+    say(rest, head_of(700_000))
+    say(rest, body[0..399_000])
+    pause(200)
+    let health = ask(port, get("/health")) ?? ""
+    let text = ask(port, short_call()) ?? ""
+    std.sys.Net.close_quiet(move rest)
+    if !is_fine(health) { return "/health was locked out" }
+    if !is_fine(text) { return "a short call was locked out" }
+    pause(200)
+    say(first, body[600_000..])
+    if !is_fine(answer_on(first)) { return "the first call was harmed" }
+    for _ in 0..3 { if !is_fine(ask(port, "${head_of(900_000)}${long_body(900_000)}")?) { return "the room was not given back" } }
+    if !ask(port, get("/metrics"))?.contains(refused(2)) { return "the metrics do not show the two" }
+    ""
+}
+
+test "all bodies together have a ceiling, and short calls are answered below it" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let limits = Limits { all: 1_000_000, stop_ms: 20_000 }
+        let started = std.sync.Channel.new<http.ServerHandle>(1)
+        defer started.close_drain({ move handle => handle.release() })
+        scope {
+            let caller = fork {
+                talk(started, { port => fill_up(port) ?? "the server cannot be reached" })
+            }
+            host(limits, started) ?? ()
+            assert std.tasks.Task.join_ok(move caller) == ""
+        }
+    }
+}
+
+fn begin_many(port: u16) -> str needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let open: Vec<i32> = Vec.new()
+    for _ in 0..30 {
+        let fd = dial(port)?
+        say(fd, "GET /health HTTP/1.1\r\nA: ")
+        open.push(std.os.into_raw(move fd))
+    }
+    pause(500)
+    if !is_full(ask(port, get("/health"))?) { return "small beginnings are not counted" }
+    for fd in open { std.sys.Net.close_quiet(std.os.from_raw(fd)) }
+    pause(500)
+    if is_fine(ask(port, get("/health"))?) { "" } else { "their room was not given back" }
+}
+
+test "many small beginnings count too" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let limits = Limits { all: 40_000, short: 40_000, stop_ms: 20_000 }
+        let started = std.sync.Channel.new<http.ServerHandle>(1)
+        defer started.close_drain({ move handle => handle.release() })
+        scope {
+            let caller = fork {
+                talk(started, { port => begin_many(port) ?? "the server cannot be reached" })
+            }
+            host(limits, started) ?? ()
+            assert std.tasks.Task.join_ok(move caller) == ""
+        }
+    }
+}
+
+fn send_badly(port: u16) -> str needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    if !ask(port, head_of(8_000_001))?.starts_with("HTTP/1.1 413 ") { return "a body too long was not refused at its head" }
+    let start = std.sys.Clock.now()
+    if !ask(port, "${head_of(1000)}{")?.starts_with("HTTP/1.1 408 ") { return "a body that stopped was not given up" }
+    if std.sys.Clock.now() - start > 1_500_000_000 { return "a body that stopped was given up too late" }
+    let slow = dial(port)?
+    defer std.sys.Net.close_quiet(move slow)
+    say(slow, head_of(1000))
+    for _ in 0..25 { say(slow, " "); pause(100) }
+    let ended = std.sys.Clock.now()
+    if answer_on(slow).starts_with("HTTP/1.1 408 ") && std.sys.Clock.now() - ended < 300_000_000 { "" } else { "a body that drips was not given up" }
+}
+
+test "a body too long, one that stops and one that drips are given up" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let limits = Limits { stop_ms: 500, call_ms: 2_000 }
+        let started = std.sync.Channel.new<http.ServerHandle>(1)
+        defer started.close_drain({ move handle => handle.release() })
+        scope {
+            let caller = fork {
+                talk(started, { port => send_badly(port) ?? "the server cannot be reached" })
+            }
+            host(limits, started) ?? ()
+            assert std.tasks.Task.join_ok(move caller) == ""
+        }
+    }
+}
+
+/// The call takes 800 ms to come.
+fn call_slowly(port: u16) -> str needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let fd = dial(port)?
+    defer std.sys.Net.close_quiet(move fd)
+    say(fd, head_of(13))
+    say(fd, "{\"input\"")
+    pause(800)
+    say(fd, ":\"a\"}")
+    if !is_fine(answer_on(fd)) { return "the call was refused" }
+    if ask(port, get("/metrics"))?.contains("hagel_queue_seconds_bucket{le=\"0.3\"} 1\n") { "" } else { "the time the call took to come was counted as waiting" }
+}
+
+test "the time a call takes to come is not waiting" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let limits = Limits { wait_ns: 400_000_000 }
+        let started = std.sync.Channel.new<http.ServerHandle>(1)
+        defer started.close_drain({ move handle => handle.release() })
+        scope {
+            let caller = fork {
+                talk(started, { port => call_slowly(port) ?? "the server cannot be reached" })
+            }
+            host(limits, started) ?? ()
+            assert std.tasks.Task.join_ok(move caller) == ""
+        }
+    }
+}
+
+fn long_text() -> str { "{\"input\":\"${"word ".repeat(1000)}\"}" }
+
+/// Both workers get a long text; a short call then finds none free.
+fn wait_in_vain(port: u16) -> str needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let long = long_text()
+    let one = dial(port)?
+    defer std.sys.Net.close_quiet(move one)
+    let two = dial(port)?
+    defer std.sys.Net.close_quiet(move two)
+    say(one, "${head_of(long.len())}$long")
+    say(two, "${head_of(long.len())}$long")
+    pause(300)
+    let start = std.sys.Clock.now()
+    if !is_full(ask(port, short_call())?) { return "the call was not refused" }
+    if std.sys.Clock.now() - start > 1_000_000_000 { return "the call was refused only when a worker was free" }
+    if !ask(port, get("/metrics"))?.contains(refused(1)) { return "the metrics do not show it once" }
+    if !is_fine(answer_on(one)) || !is_fine(answer_on(two)) { return "a call being worked on was harmed" }
+    if is_fine(ask(port, short_call())?) { "" } else { "a call with a free worker was refused" }
+}
+
+test "a call that has waited too long is refused while the workers are busy" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let limits = Limits { wait_ns: 200_000_000 }
+        let started = std.sync.Channel.new<http.ServerHandle>(1)
+        defer started.close_drain({ move handle => handle.release() })
+        scope {
+            let caller = fork {
+                talk(started, { port => wait_in_vain(port) ?? "the server cannot be reached" })
+            }
+            host(limits, started) ?? ()
+            assert std.tasks.Task.join_ok(move caller) == ""
+        }
+    }
+}
+
+test "a call is refused at once when the queue is full" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let limits = Limits { queue: 2 }
+        let started = std.sync.Channel.new<http.ServerHandle>(1)
+        defer started.close_drain({ move handle => handle.release() })
+        scope {
+            let caller = fork {
+                talk(started, { port => wait_in_vain(port) ?? "the server cannot be reached" })
+            }
+            host(limits, started) ?? ()
+            assert std.tasks.Task.join_ok(move caller) == ""
+        }
+    }
+}
+
+/// Whole bodies that wait behind two long texts.
+fn wait_with_much(port: u16) -> str needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let long = long_text()
+    let one = dial(port)?
+    defer std.sys.Net.close_quiet(move one)
+    let two = dial(port)?
+    defer std.sys.Net.close_quiet(move two)
+    say(one, "${head_of(long.len())}$long")
+    say(two, "${head_of(long.len())}$long")
+    pause(300)
+    let much = "${head_of(700_000)}${long_body(700_000)}"
+    let waiting = dial(port)?
+    defer std.sys.Net.close_quiet(move waiting)
+    say(waiting, much)
+    pause(300)
+    if !is_full(ask(port, much)?) { return "a body that waits is not counted" }
+    if is_fine(answer_on(waiting)) { "" } else { "the call that waited was harmed" }
+}
+
+test "bodies that wait are counted too" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let limits = Limits { all: 1_000_000 }
+        let started = std.sync.Channel.new<http.ServerHandle>(1)
+        defer started.close_drain({ move handle => handle.release() })
+        scope {
+            let caller = fork {
+                talk(started, { port => wait_with_much(port) ?? "the server cannot be reached" })
+            }
+            host(limits, started) ?? ()
+            assert std.tasks.Task.join_ok(move caller) == ""
+        }
+    }
+}

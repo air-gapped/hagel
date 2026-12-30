@@ -1,8 +1,9 @@
 namespace hagel
 
-/// The model lies last in this program file, with its length in the eight bytes after it.
+/// The model lies last in this program file, with its length in the eight bytes after it. A bare model file, as in the tests, is taken whole.
 fn model_bytes(map: std.ReadMap) -> [u8] from { map } {
     let whole = map.view_of()
+    if has_model(whole) { return whole }
     let end = whole.len() - 8
     let size = le(whole, end, 8)
     if size > end { whole[0..0] } else { whole[end - size..end] }
@@ -46,7 +47,7 @@ fn print(b: [u8], m: Model, t: Tokens, texts: [str]) needs { std.sys.Stdio, std.
 
 /// `hagel` serves; `hagel TEXT...` prints the embeddings and ends.
 pub fn main() fails { std.sys.IoError } {
-    provide { std.sys.Host, std.tasks.PoolTasks, http.SseHub.None, http.Ticker.None, http.PipeLane.None } {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.SseHub.None, http.PipeLane.None } {
         let fd = std.sys.Fs.open("/proc/self/exe", std.sys.OpenHow.Read)?
         defer std.sys.close_quiet(move fd)
         let maps = open_maps(fd, std.tasks.Tasks.width())?

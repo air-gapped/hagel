@@ -24,6 +24,15 @@ Token numbers must come from this model's own tokenizer; without its first (2) a
 Put the model's own task words first yourself: `task: search result | query: ` for a question, `title: none | text: ` for a document, or its title in place of `none`.
 Fields hagel does not know are ignored.
 
+hagel would rather refuse than run out of memory:
+
+| Limit | The caller gets |
+|---|---|
+| 8 MB in one call | 413, before the body is sent |
+| 128 MB in all calls coming in, waiting and being worked on, and 32 MB more for calls under 64 KB | 503 with `Retry-After` |
+| 64 calls waiting or being worked on; 30 seconds in the queue | 503 with `Retry-After` |
+| 5 seconds without a byte; 30 seconds for the whole call to come | 408 |
+
 | Setting | Default |
 |---|---|
 | `HAGEL_LISTEN` | `127.0.0.1` (the container sets `0.0.0.0`) |
@@ -37,7 +46,7 @@ A request's line holds status, times, and the number of texts and tokens. It nev
 
     {"time":"…","level":"info","msg":"request","request_id":3,"method":"POST","path":"/v1/embeddings","status":200,"ms":28.7,"wait_ms":0.9,"texts":2,"tokens":10,"longest":5,"dimensions":256,"encoding":"float"}
 
-`ms` is the whole time in hagel, `wait_ms` the part spent in the queue. `trace_id` is there when the caller sent a `traceparent`.
+`ms` is the time from when the whole call has come to its answer, `wait_ms` the part of it spent in the queue. `trace_id` is there when the caller sent a `traceparent`.
 
 ## Metrics
 
@@ -90,6 +99,7 @@ It works on as many requests at a time as it has CPUs, so one large container an
 | `maths.blood` | the sums |
 | `gemma.blood` | the model itself, layer by layer |
 | `serve.blood`, `main.blood` | HTTP, and the start |
+| `limits.blood` | how much comes in at a time, and the queue |
 | `log.blood` | the lines of JSON |
 | `cpu.c` | says so, before all else, when the CPU lacks AVX2 |
 | `meters.blood` | the metrics |

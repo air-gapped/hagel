@@ -31,7 +31,7 @@ fn Meters.new(threads: u64) -> Meters fails { metrics.Error } {
         requests: all.counter_vec("hagel_requests_total", "Requests answered, without /health and /metrics", ["path", "status"])?
         tokens: all.counter("hagel_tokens_total", "Tokens worked on")?
         texts: all.counter("hagel_texts_total", "Texts worked on")?
-        whole: all.histogram("hagel_request_seconds", "Time from a request's head to its answer", LONG)?
+        whole: all.histogram("hagel_request_seconds", "Time from when the whole request has come to its answer", LONG)?
         queue: all.histogram("hagel_queue_seconds", "The part of it spent waiting", LONG)?
         working: all.gauge("hagel_requests_running", "Requests being worked on")?
         waiting: all.gauge("hagel_requests_waiting", "Requests waiting their turn")?
