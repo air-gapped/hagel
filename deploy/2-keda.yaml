@@ -12,13 +12,13 @@ spec:
   scaleTargetRef: { name: hagel }
   # Never 0: the queue is inside hagel, so with no pod nobody would count it.
   minReplicaCount: 1
-  maxReplicaCount: 8
+  maxReplicaCount: 4
   pollingInterval: 5
   advanced:
-    # Requests waiting and at work, about three to a pod.
+    # Requests waiting and at work, about eight to a pod: twice its CPUs.
     scalingModifiers:
       formula: waiting + running
-      target: "3"
+      target: "8"
       metricType: AverageValue
     horizontalPodAutoscalerConfig:
       behavior:
@@ -39,7 +39,7 @@ spec:
         valueLocation: hagel_requests_waiting
         aggregateFromKubeServiceEndpoints: "true"
         aggregationType: sum
-        targetValue: "3"
+        targetValue: "8"
     - type: metrics-api
       name: running
       metadata:
@@ -48,4 +48,4 @@ spec:
         valueLocation: hagel_requests_running
         aggregateFromKubeServiceEndpoints: "true"
         aggregationType: sum
-        targetValue: "3"
+        targetValue: "8"

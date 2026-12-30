@@ -117,10 +117,9 @@ fn embed(b: [u8], m: Model, ids: [u32]) -> Vec<f32> needs { std.tasks.Tasks } {
         }
     }
     let room = Room.new(n)
-    let extra: Vec<f32> = Vec.filled(n * LAYERS * 512, 0.0f32)
-    times(b, m.tensors[m.find("per_layer_model_proj.weight")], x, n, mut room, mut extra)
-    for i in 0..extra.len() { extra[i] = extra[i] / root }
-    norm(mut extra, 512, numbers(b, m.tensors[m.find("per_layer_proj_norm.weight")]))
+    let start = x.clone()
+    let extra: Vec<f32> = Vec.filled(n * 512, 0.0f32)
+    let extra_norm = numbers(b, m.tensors[m.find("per_layer_proj_norm.weight")])
     let h: Vec<f32> = Vec.filled(n * 512, 0.0f32)
     let k: Vec<f32> = Vec.filled(n * 512, 0.0f32)
     let v: Vec<f32> = Vec.filled(n * 512, 0.0f32)
@@ -155,7 +154,10 @@ fn embed(b: [u8], m: Model, ids: [u32]) -> Vec<f32> needs { std.tasks.Tasks } {
         norm(mut h, 512, m.layer_numbers(b, l, "post_ffw_norm"))
         add(mut x, h)
         times(b, m.layer(l, "inp_gate"), x, n, mut room, mut h)
-        for t in 0..n { gelu_times(mut h[t * 512..t * 512 + 512], extra[(t * LAYERS + l) * 512..(t * LAYERS + l) * 512 + 512]) }
+        times(b, m.tensors[m.find("per_layer_model_proj.weight")].rows(l * 512, 512), start, n, mut room, mut extra)
+        for i in 0..extra.len() { extra[i] = extra[i] / root }
+        norm(mut extra, 512, extra_norm)
+        for t in 0..n { gelu_times(mut h[t * 512..t * 512 + 512], extra[t * 512..t * 512 + 512]) }
         times(b, m.layer(l, "proj"), h, n, mut room, mut k)
         norm(mut k, 512, m.layer_numbers(b, l, "post_norm"))
         add(mut x, k)

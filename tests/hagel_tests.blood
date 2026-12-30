@@ -79,6 +79,19 @@ test "a bad request is refused and never stops the program" {
     }
 }
 
+test "images, audio and video are refused with a clear message" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let b = std.sys.Fs.read(MODEL)?
+        let m = open_model(b)
+        let t = open_tokens(b, m)
+        for input in [r#"[{"type":"image_url","image_url":{"url":"data:image/png;base64,AA"}}]"#, r#"{"type":"input_audio"}"#, r#""data:image/png;base64,AA""#, r#"["a","data:audio/wav;base64,AA"]"#, r#""data:video/mp4;base64,AA""#] {
+            let facts = Facts {}
+            assert answer(b, m, t, std.bytes.of_str("{\"input\":$input}"), mut facts).status == 400
+            assert facts.wrong == ONLY_TEXT
+        }
+    }
+}
+
 test "the version in the log is the package's" {
     provide { std.sys.Host } { assert std.sys.Fs.read_text("package.blood")?.contains("version: \"$VERSION\"") }
 }

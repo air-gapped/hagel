@@ -3,6 +3,11 @@ namespace hagel
 /// The model file (GGUF): where each tensor and each piece of text lies in it.
 struct Tensor { name: str, at: u64, kind: u32, k: u64, m: u64 }
 
+/// Some of its rows, as a tensor of its own.
+fn Tensor.rows(t: Tensor, first: u64, count: u64) -> Tensor {
+    Tensor { name: t.name.clone(), at: t.at + first * if t.kind == 8 { t.k / 32 * BLOCK } else { t.k * 2 }, kind: t.kind, k: t.k, m: count }
+}
+
 struct Model { tensors: Vec<Tensor>, pieces: Vec<u64>, merges: Vec<u64> }
 
 @derive(Copy)

@@ -2,7 +2,7 @@
 #
 #   kubectl apply -n NAMESPACE -f 1-hagel.yaml
 #
-# The CPU must have AVX2, as nearly every server since 2015 has. Without it the pod stops at once with "SIGILL".
+# The CPU must have AVX2, as nearly every server since 2015 has. Without it the pod stops at once and its log says so.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -30,10 +30,11 @@ spec:
           ports:
             - { name: http, containerPort: 8080 }
           resources:
-            # One CPU a pod is on purpose: four such pods answered 92 short questions a second, one pod with four CPUs 54.
-            # A pod works on one request at a time, so give it more CPU when each long text must be fast.
-            requests: { cpu: "1", memory: 400Mi }
-            limits: { cpu: "1", memory: 600Mi }
+            # A pod works on as many requests at a time as it has CPUs, so one with 8 answers twice as many as one with 4.
+            # Few large pods or many small ones: choose what suits the nodes. A lower CPU request borrows idle CPU.
+            # Memory limit: 300Mi for each CPU, and 300Mi more.
+            requests: { cpu: "4", memory: 500Mi }
+            limits: { cpu: "4", memory: 1500Mi }
           readinessProbe:
             httpGet: { path: /health, port: http }
             periodSeconds: 2

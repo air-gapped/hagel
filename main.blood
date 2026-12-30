@@ -8,6 +8,24 @@ fn model_bytes(map: std.ReadMap) -> [u8] from { map } {
     if size > end { whole[0..0] } else { whole[end - size..end] }
 }
 
+/// The model file mapped once for each request that can be worked on at a time; the memory is the same for them all.
+fn open_maps(fd: std.os.Fd, n: u64) -> Vec<std.ReadMap> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let maps: Vec<std.ReadMap> = Vec.new_linear<std.ReadMap>()
+    errdefer close_maps(move maps)
+    for _ in 0..n { maps.push_linear(std.sys.Fs.mmap_ro_fd(fd)?) }
+    maps
+}
+
+fn close_maps(move maps: Vec<std.ReadMap>) { for map in move maps { let _ = (try std.ReadMap.close(move map)).ok() } }
+
+/// Lends a mapping that nobody else uses meanwhile. There are as many as there are workers.
+fn lend<R>(free: std.sync.Mutex<Vec<std.ReadMap>>, f: |std.ReadMap| -> R) -> R fails { std.NotFound } {
+    let .Some(map) = free.with({ mut v => (try v.pop_linear()).ok() }) else { fail std.NotFound {} }
+    let r = f(map)
+    free.with({ mut v => v.push_linear(move map) })
+    r
+}
+
 fn has_model(b: [u8]) -> bool { b.len() > 24 && b[0..4] == std.bytes.of_str("GGUF") }
 
 /// One line of JSON per text: the time, the token numbers and the embedding.
@@ -31,17 +49,17 @@ pub fn main() fails { std.sys.IoError } {
     provide { std.sys.Host, std.tasks.PoolTasks, http.SseHub.None, http.Ticker.None, http.PipeLane.None } {
         let fd = std.sys.Fs.open("/proc/self/exe", std.sys.OpenHow.Read)?
         defer std.sys.close_quiet(move fd)
-        let gate = std.sync.Mutex.new(std.sys.Fs.mmap_ro_fd(fd)?)
-        defer { let _ = (try std.ReadMap.close(std.sync.Mutex.into_inner(move gate))).ok() }
-        if !gate.with({ map => has_model(model_bytes(map)) }) {
+        let maps = open_maps(fd, std.tasks.Tasks.width())?
+        if !has_model(model_bytes(maps[0])) {
             log_error("no model in this file; build with ./build.sh")
             std.sys.Process.exit(2)
         }
-        let model = gate.with({ map => open_model(model_bytes(map)) })
-        let tokens = gate.with({ map => open_tokens(model_bytes(map), model) })
+        let model = open_model(model_bytes(maps[0]))
+        let tokens = open_tokens(model_bytes(maps[0]), model)
         let texts = std.os.args()
         if texts.len() == 0 {
-            let code = serve(gate, model, tokens) catch {
+            let free = std.sync.Mutex.new(move maps)
+            let code = serve(free, model, tokens) catch {
                 std.sys.IoError { kind, path } => {
                     log_error("cannot serve: ${std.sys.IoError { kind, path: path.clone() }}")
                     1u8
@@ -51,8 +69,11 @@ pub fn main() fails { std.sys.IoError } {
                     1u8
                 }
             }
+            close_maps(std.sync.Mutex.into_inner(move free))
             std.sys.Process.exit(code)
+        } else {
+            print(model_bytes(maps[0]), model, tokens, texts)
+            close_maps(move maps)
         }
-        gate.with({ map => print(model_bytes(map), model, tokens, texts) })
     }
 }

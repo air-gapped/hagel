@@ -19,7 +19,7 @@ The first one is **EmbeddingGemma 2** in 8 bits (text only), written in Blood.
 | `GET /v1/models` | the one model |
 | `GET /health`, `GET /metrics` | answer also while the model works |
 
-`model` in a request is not checked. There is no login. An input may hold 8,192 tokens and 131,072 bytes.
+Text only: images, audio and video get status 400. `model` in a request is not checked. There is no login. An input may hold 8,192 tokens and 131,072 bytes.
 Put the model's own task words first yourself, for example `task: search result | query: `.
 
 | Setting | Default |
@@ -67,16 +67,15 @@ Before you commit: `sh scripts/hooks.sh install LIST`, where LIST is your own fi
 
 ## Measured
 
-2026-12-29, on an Intel Core Ultra 9 285H, a question of 12 tokens, two to eight requests at a time:
+2026-12-30, on an Intel Core Ultra 9 285H, a question of 12 tokens, eight requests at a time:
 
-| | requests a second |
+| One container with | requests a second |
 |---|---|
-| one container, 1 CPU | 25 |
-| one container, 2 CPU | 39 |
-| one container, 4 CPU | 54 |
-| four containers, 1 CPU each | 92 |
+| 1 CPU | 19 |
+| 2 CPU | 33 |
+| 4 CPU | 64 |
 
-So more small ones beat one big one. A text of 1,000 tokens took 1.1 seconds on six fast cores.
+It works on as many requests at a time as it has CPUs, so one large container answers about as much as many small ones, and a lone long text gets all the CPUs. Memory: 280 MB for the longest text, 8,192 tokens, and 1,040 MB for four of them at once.
 
 ## Files
 
@@ -88,6 +87,7 @@ So more small ones beat one big one. A text of 1,000 tokens took 1.1 seconds on 
 | `gemma.blood` | the model itself, layer by layer |
 | `serve.blood`, `main.blood` | HTTP, and the start |
 | `log.blood` | the lines of JSON |
+| `cpu.c` | says so, before all else, when the CPU lacks AVX2 |
 | `meters.blood` | the metrics |
 
 ## Thanks
