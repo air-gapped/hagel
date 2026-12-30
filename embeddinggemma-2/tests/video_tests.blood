@@ -85,6 +85,7 @@ test "video rows match Google before the model runs" {
         assert order.ids[0] == video_row(cases[0], 32)
         let refusal = try { let _ = read_order(b, m, t, message([long.clone(), long]), { => false }, "", { _ => true })?; "" } catch {
             NoRoom {} => "no room"
+            hagel.NoMedia { say, .. } => say
             hagel.Wrong { say, .. } => say
             std.json.Bad { .. } => "bad JSON"
         }
@@ -103,7 +104,7 @@ test "HTTP refuses differently sized JPEG frames in one video" {
 }
 
 fn check_video_cases(multiple: bool)
-    needs { Decoder, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.Tasks, std.test.Asserts }
+    needs { Decoder, LocalHost, hagel.LocalIO, hagel.Media, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.Tasks, std.test.Asserts }
     fails { std.sys.IoError, std.NotFound, std.Malformed, std.json.Bad } {
     let least = 1.0f32
     for v in video_cases()? {

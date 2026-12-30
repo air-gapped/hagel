@@ -75,10 +75,12 @@ The ordinary image has none. With it unset, send JPEG frames instead.
 
 - Use any `data:video/…;base64,` type except `jpeg`, which means separate frames. The bytes determine
   the format. Hagel uses the first video stream and ignores sound. Other parts can go before or after.
-- Hagel reads the sample table directly for ordinary H.264 and H.265 MP4 and MOV. A top-level
-  `moof` indicates fragments. For several edits or a speed change, re-encode the film first.
-- Other codecs, fragments and containers such as AVI, MTS, MKV and WMV need the larger static
-  ffmpeg with framecrc and PPM. It lists packets by stream copy. Hagel sorts by presentation
+- Hagel reads the sample table directly for ordinary H.264 and H.265 MP4 and MOV.
+  For inline and local films with an unreadable index, multiple edits or fragments, it asks
+  ffmpeg to list packets by stream copy. Limit refusals are final. Over HTTP or HTTPS the
+  index must be readable directly.
+- Other codecs and containers such as AVI, MTS, MKV and WMV need the larger static
+  ffmpeg. Hagel sorts packets by presentation
   time, drops discard packets and rejects missing or duplicate times or a missing final duration.
   Rate is packet count over the span from first display to last end. Some cameras store one
   packet per field. Each selected timestamp must yield a whole picture, even after a missed seek.
@@ -90,6 +92,20 @@ The ordinary image has none. With it unset, send JPEG frames instead.
   decoding share 90 seconds per call. Give a four-CPU pod 2700 MiB. Insufficient room or a busy
   decoder at the end of the wait gives 503 with `Retry-After`. The start line reports Landlock and
   cgroup v2 memory accounting. Without a readable cgroup limit only the child's own ceiling applies.
+
+## Reading pieces
+
+With [addresses enabled](README.md#media-addresses), an indexed MP4 or MOV may be larger than
+the call. Hagel reads the box headers and the index (up to 32 MiB), even at the end of the file.
+Over HTTP or HTTPS it reads from the preceding key frame through 30 samples past each pick.
+At a key frame it includes the previous group too. It joins gaps of up to 64 KiB. Unread regions stay empty in a sparse memory file. On a decoder error
+hagel can read 90 more samples once. Reads share a 64 MiB allowance per call. The frame,
+duration and work limits still apply.
+
+For `file://`, the decoder always reads the pinned file directly, with a fresh read-only
+handle for each pass. Hagel checks size and change time before and after the frames.
+Listing scans the entire file. Decoder reads are outside the 64 MiB
+budget. The 90-second deadline and the same packet, pixel and duration limits apply.
 
 ## Sending frames to hagel
 

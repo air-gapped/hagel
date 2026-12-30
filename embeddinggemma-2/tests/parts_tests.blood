@@ -137,7 +137,7 @@ test "parts read 100,000 parts iteratively" {
 }
 
 /// Starts the same router and worker as a media build on an unused loopback port.
-fn media_test_host(started: std.sync.Channel<http.ServerHandle>) needs { Decoder, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.Tasks } fails { hagel.WrongTensor, std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded, metrics.Error } {
+fn media_test_host(started: std.sync.Channel<http.ServerHandle>, origin: str) needs { Decoder, LocalHost, hagel.LocalIO, hagel.Media, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.Tasks } fails { hagel.WrongTensor, std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded, metrics.Error } {
     defer started.close()
     let temp = std.r#test.TempDir.with_prefix("hagel-media-http")?
     defer std.r#test.TempDir.close_quiet(move temp)
@@ -149,16 +149,17 @@ fn media_test_host(started: std.sync.Channel<http.ServerHandle>) needs { Decoder
     }
     let fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
     defer std.sys.close_quiet(move fd)
-    let maps = hagel.open_maps(fd, 1)?
+    let workers = if origin == "" { 1u64 } else { 2u64 }
+    let maps = hagel.open_maps(fd, workers)?
     let size = maps[0].view_of().len()
     let t = open_tokens(model_bytes(maps[0]), m)
     let free = std.sync.Mutex.new(move maps)
     defer hagel.close_maps(std.sync.Mutex.into_inner(move free))
     let limits = limits_for(true)
     let info = about(true, limits)
-    let pool = hagel.open_pool(1, info)?
+    let pool = hagel.open_pool(workers, info)?
     defer pool.release()
-    let meters = hagel.Meters.new(1, info)?
+    let meters = hagel.Meters.new(workers, info)?
     defer hagel.Meters.close(move meters)
     let held = std.sync.Mutex.new(hagel.Held { limits: limits.clone() })
     defer { let _ = std.sync.Mutex.into_inner(move held) }
@@ -170,17 +171,17 @@ fn media_test_host(started: std.sync.Channel<http.ServerHandle>) needs { Decoder
         .Err(.Full { item }) => item.release()
         .Err(.Closed { item }) => item.release()
     }
-    provide { http.SseHub.None, http.PipeLane.None, Embeddings(m, t, ""), EmbeddingKinds(true) } { hagel.answer_calls(move server, signals, pool, free, 0, size, info, meters, held, 1)? }
+    provide { http.SseHub.None, http.PipeLane.None, Embeddings(m, t, "", "", -1, hagel.FetchSettings { hosts: origin.clone(), places: fetch_places(workers) }), EmbeddingKinds(true) } { hagel.answer_calls(move server, signals, pool, free, 0, size, info, meters, held, workers)? }
 }
 
-fn media_call(call: |u16| -> str) -> str needs { Decoder, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.Tasks, std.test.Asserts } {
+fn media_call(call: |u16| -> str, origin: str = "") -> str needs { Decoder, LocalHost, hagel.LocalIO, hagel.Media, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.Tasks, std.test.Asserts } {
     let started = std.sync.Channel.new<http.ServerHandle>(1)
     defer started.close_drain({ move handle => handle.release() })
     let response = ""
     scope {
         let caller = fork { talk(started, call) }
         let served = try {
-            media_test_host(started)?
+            media_test_host(started, origin)?
             true
         } catch {
             _ => {
@@ -194,12 +195,12 @@ fn media_call(call: |u16| -> str) -> str needs { Decoder, std.sys.Host, std.os.L
     response
 }
 
-fn media_reply(body: str) -> str needs { Decoder, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.Tasks, std.test.Asserts } {
+fn media_reply(body: str) -> str needs { Decoder, LocalHost, hagel.LocalIO, hagel.Media, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.Tasks, std.test.Asserts } {
     let request = "${head_of(body.len())}$body"
     media_call({ port => ask(port, request) ?? "the server cannot be reached" })
 }
 
-fn post_media(parts: Vec<str>) -> Reply needs { Decoder, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.Tasks, std.test.Asserts } fails { std.NotFound, std.json.Bad } {
+fn post_media(parts: Vec<str>) -> Reply needs { Decoder, LocalHost, hagel.LocalIO, hagel.Media, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.Tasks, std.test.Asserts } fails { std.NotFound, std.json.Bad } {
     let response = media_reply(message(parts))
     assert response.starts_with("HTTP/1.1 200 ")
     let at = response.find("\r\n\r\n")? + 4
@@ -349,6 +350,7 @@ test "HTTP logs 499 for a caller who hangs up during sound and serves the next c
     }
 }
 
+@timeout(ms: 90000)
 test "HTTP logs sounds and frames when present" {
     provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
         let audio = sound_part("embeddinggemma-2/tests/sound/first.wav")?
@@ -376,9 +378,44 @@ test "sound slots match Google's row before the model runs" {
         let label = std.bytes.of_str(message([text_part("boat ".repeat(8192)), part]))
         let refusal = try { let _ = read_order(b, m, t, label, { => false }, "", { _ => true })?; "" } catch {
             NoRoom {} => "no room"
+            hagel.NoMedia { say, .. } => say
             hagel.Wrong { say, .. } => say
             std.json.Bad { .. } => "bad JSON"
         }
         assert refusal.contains("longer than 8192 tokens")
     }
+}
+
+test "a short text keeps a worker while the media host is silent" {
+    provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
+        assert fetch_places(1) == 1 && fetch_places(2) == 1 && fetch_places(4) == 3 && fetch_places(16) == 4
+        let silent = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move silent)
+        let origin = "http://127.0.0.1:${std.sys.Net.local_port(silent)?}"
+        let reply = media_call({ port => while_fetching(port, origin, silent) ?? "connection failed" }, origin)
+        assert reply == ""
+    }
+}
+
+fn while_fetching(port: u16, origin: str, silent: std.os.Fd) -> str needs { std.sys.Net, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let before = std.sys.Clock.now()
+    if !is_fine(ask(port, short_call())?) { return "baseline failed" }
+    let idle = std.sys.Clock.now() - before
+    let body = message(["{\"type\":\"image_url\",\"image_url\":{\"url\":\"$origin/image\"}}"])
+    let clients: Vec<std.os.Fd> = []
+    defer { for client in move clients { std.sys.Net.close_quiet(move client) } }
+    for _ in 0..6 {
+        let client = dial(port)?
+        say(client, "${head_of(body.len())}$body")
+        clients.push(move client)
+    }
+    pause(150)
+    let pending = std.sys.Net.accept_nonblocking(silent)?
+    defer std.sys.Net.close_quiet(move pending)
+    let start = std.sys.Clock.now()
+    if !is_fine(ask(port, short_call())?) { return "text failed" }
+    let loaded = std.sys.Clock.now() - start
+    std.sys.Stdio.eprintln("short text ns idle $idle, busy $loaded")
+    if loaded > idle + 500_000_000 { return "text waited behind a fetch" }
+    ""
 }

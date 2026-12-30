@@ -1,7 +1,7 @@
 namespace embeddinggemma_2
 
 fn mp4(file: [u8], param: str) -> Movie fails { hagel.Wrong } {
-    native_index(file, param) catch { NeedList { reason } => fail hagel.wrong(reason, param), _ => ? }
+    native_index(file, param) catch { NeedList { reason, .. } => fail hagel.wrong(reason, param), _ => ? }
 }
 
 test "MP4 is off by default and tells how to turn it on" {
@@ -36,17 +36,17 @@ test "MP4 caps the seconds before looking up frame numbers and can repeat frames
     assert sample_frames(3, 10.0, 0.3) == [0u64]
 }
 
-fn read_frames(path: str, file: [u8], v: Movie, param: str, gone: || -> bool, keep: |move Vec<u8>| -> Vec<u8>) -> Vec<Vec<u8>> needs { Decoder, std.tasks.Tasks } fails { hagel.Wrong } {
+fn read_frames(path: str, file: [u8], v: Movie, param: str, gone: || -> bool, keep: |move Vec<u8>| -> Vec<u8>) -> Vec<Vec<u8>> needs { Decoder, LocalHost, hagel.Media, std.tasks.Tasks } fails { hagel.Wrong } {
     let c = Child {}
     if Decoder.open(mut c, path, std.tasks.Tasks.width()) != 0 { fail hagel.wrong("cannot open decoder", param) }
     defer Decoder.stop(mut c)
     if Decoder.file(mut c, file) != 0 { fail hagel.wrong("cannot open the film", param) }
     let work = v.check_work(param)?
-    let (_, frames) = collect_frames(mut c, v, param, gone, mut work, { move rgb, _, _ => keep(move rgb) })?
+    let (_, frames) = collect_frames(mut c, v, param, gone, mut work, { move rgb, _, _ => keep(move rgb) }) catch { hagel.NoMedia { say, param: field, .. } => fail hagel.wrong(say, field), _ => ? }
     frames
 }
 
-fn decode_mp4(path: str, file: [u8], v: Movie, param: str, gone: || -> bool) -> Vec<Vec<u8>> needs { Decoder, std.tasks.Tasks } fails { hagel.Wrong } {
+fn decode_mp4(path: str, file: [u8], v: Movie, param: str, gone: || -> bool) -> Vec<Vec<u8>> needs { Decoder, LocalHost, hagel.Media, std.tasks.Tasks } fails { hagel.Wrong } {
     read_frames(path, file, v, param, gone, { move rgb => move rgb })?
 }
 
@@ -264,11 +264,11 @@ layer FailedDecoder(starts: std.sync.Mutex<u64>, code: i32): Decoder {
     fn stop(mut _c: Child) {}
 }
 
-fn check_failed_decoder(starts: std.sync.Mutex<u64>, b: [u8], m: hagel.Model, t: Tokens, body: str) needs { std.tasks.Tasks, std.test.Asserts } {
+fn check_failed_decoder(starts: std.sync.Mutex<u64>, b: [u8], m: hagel.Model, t: Tokens, body: str) needs { LocalHost, std.tasks.Tasks, std.test.Asserts } {
     let facts = Facts {}
     // No memory free, or other callers' films took all the time.
     for code in [-2i32, -3] {
-        provide { FailedDecoder(starts, code) } {
+        provide { FailedDecoder(starts, code), hagel.Offline } {
             let r = answer(b, m, t, body, mut facts, { _ => true }, { => false }, "/ffmpeg")
             assert r.status == 503 && r.headers.contains("Retry-After: 1")
             facts = Facts {}
@@ -276,7 +276,7 @@ fn check_failed_decoder(starts: std.sync.Mutex<u64>, b: [u8], m: hagel.Model, t:
         }
     }
     assert starts.with({ mut n => n }) == 0
-    provide { FailedDecoder(starts, 0) } {
+    provide { FailedDecoder(starts, 0), hagel.Offline } {
         facts = Facts {}
         assert answer(b, m, t, body, mut facts, { _ => true }, { => false }, "/ffmpeg").status == 400
         assert facts.wrong.contains("could not decode")
@@ -284,7 +284,7 @@ fn check_failed_decoder(starts: std.sync.Mutex<u64>, b: [u8], m: hagel.Model, t:
 }
 
 test "MP4 returns 503 without room and stops at the first decoder error" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { LocalHost, std.sys.Host, std.tasks.PoolTasks } {
         let (b, m) = both()?
         let t = open_tokens(b, m)
         let bytes = std.sys.Fs.read("embeddinggemma-2/tests/video/short.mp4")?
@@ -457,5 +457,120 @@ test "MP4 ffmpeg reads a phone's MOV like the same film in MP4" {
         }
         let r = try mp4(std.sys.Fs.read("known/mov/fragments.mp4")?, "url")
         assert Result.err(move r) is .Some(err) && err.say.contains("fragments")
+    }
+}
+
+// tiny-frame-0.jpg at 5 fps in one chunk. QuickTime wrote signed offsets
+// (-109, -3, -5, -4, then -3 ms) even in version zero. The edit starts at zero.
+test "camera regression signed offsets in version zero precede the edit" {
+    provide { std.sys.Host } {
+        let v = mp4(std.sys.Fs.read("embeddinggemma-2/tests/video/signed-v0.mp4")?, "url")?
+        assert v.frames == 2138 && v.seconds == 427.6 && v.rate == 5.0
+        assert v.picks == [0u64, 65, 135, 205, 270, 340, 410, 480, 545, 615, 685, 755, 820, 890, 960, 1030,
+                          1095, 1165, 1235, 1305, 1370, 1440, 1510, 1580, 1645, 1715, 1785, 1855, 1920, 1990, 2060, 2130]
+    }
+}
+
+// One frame from tiny-frame-0.jpg per film. A clap box requests 703 or
+// 48 columns. Only the codec should crop (the AVC frame is 50 rows high).
+test "camera regression clean aperture in DV MOV" {
+    provide { VideoDecoder, std.sys.Host } {
+        let path = installed("known/kinds/ffmpeg-all")
+        if path.len() == 0 { std.sys.Stdio.eprintln("SKIP DV clean aperture: missing camera ffmpeg"); return }
+        full_picture(path, "clap-dv.mov", 720, 576)?
+    }
+}
+
+test "camera regression clean aperture in H264 MP4" {
+    provide { VideoDecoder, std.sys.Host } {
+        let path = test_ffmpeg()
+        if path.len() == 0 { std.sys.Stdio.eprintln("SKIP AVC clean aperture: missing ffmpeg"); return }
+        full_picture(path, "clap-h264.mp4", 64, 50)?
+    }
+}
+
+fn full_picture(path: str, name: str, w: u32, h: u32) needs { Decoder, LocalHost, hagel.Media, std.sys.Fs, std.test.Asserts } fails { hagel.Wrong, hagel.NoMedia, std.sys.IoError } {
+    let c = Child {}
+    assert open_when_free(mut c, path) == 0
+    defer Decoder.stop(mut c)
+    let file = std.sys.Fs.read("embeddinggemma-2/tests/video/$name")?
+    assert Decoder.file(mut c, file) == 0
+    let v = film_index(mut c, file, "url", { => false })?
+    let work = v.check_work("url")?
+    let (size, frames) = collect_frames(mut c, v, "url", { => false }, mut work, { move rgb, _, _ => move rgb })?
+    assert size == (w, h) && frames.len() == 1 && frames[0].len() == w.to_u64() * h.to_u64() * 3
+}
+
+// three-frame-0..2.jpg at two frames per second, each held for one second.
+// The two edits omit the middle second. Hash the RGB from sequential decoding.
+test "index fallback keeps the selected colours for two edits and stz2" {
+    provide { VideoDecoder, std.sys.Host } {
+        let path = std.sys.Env.var("HAGEL_FFMPEG") ?? installed("known/kinds/ffmpeg-all")
+        if path.len() == 0 { std.sys.Stdio.eprintln("SKIP index fallback: missing ffmpeg"); return }
+        let first = "52ef140d5da6fdb5a92fe4e0fb302a16d115e54e7d44a8babf376e03fcae8eca"
+        let middle = "0d09e26195abdee711ae633b8fa6dfae736297af22a3475a29f17af2d8afa2b1"
+        let last = "1b59c4db9853928a9f719d91fd2dc9be820e46524cda4ee302bea9ae16b8c642"
+        for name in ["two-edits", "compact"] {
+            let c = Child {}
+            assert open_when_free(mut c, path) == 0
+            defer Decoder.stop(mut c)
+            let file = std.sys.Fs.read("embeddinggemma-2/tests/video/$name.mp4")?
+            assert Decoder.file(mut c, file) == 0
+            let v = film_index(mut c, file, "url", { => false })?
+            let work = v.check_work("url")?
+            let (_, frames) = collect_frames(mut c, v, "url", { => false }, mut work, { move rgb, _, _ => move rgb })?
+            let hashes = frames.map({ rgb => std.enc.hex_32(std.crypto.sha256(rgb)) })
+            if name == "compact" {
+                assert v.picks == [0u64, 2, 4] && hashes == [first.clone(), middle.clone(), last.clone()]
+            } else {
+                assert v.picks == [0u64, 2] && hashes == [first.clone(), last.clone()]
+            }
+        }
+    }
+}
+
+test "index fallback preserves the native reason and never starts on a frame limit" {
+    provide { std.sys.Host, EndedDecoder(0) } {
+        let c = Child {}
+        let file = std.sys.Fs.read("embeddinggemma-2/tests/video/short.mp4")?
+        let cut = try film_index(mut c, file[..40], "url", { => false })
+        assert Result.err(move cut) is .Some(e) && e.say == "the MP4 index is broken or cut short"
+        let at = box_at(file, "stsz") + 16
+        add_be32(mut file, at, MAX_FRAMES)
+        let starts = std.sync.Mutex.new(0u64)
+        no_list_on_limit(starts, file)
+        assert std.sync.Mutex.into_inner(move starts) == 0
+    }
+}
+
+fn no_list_on_limit(starts: std.sync.Mutex<u64>, file: [u8]) needs { std.test.Asserts } {
+    provide { FailedDecoder(starts, 0) } {
+        let c = Child {}
+        let over = try film_index(mut c, file, "url", { => false })
+        assert Result.err(move over) is .Some(e) && e.say.contains("$MAX_FRAMES frames")
+    }
+}
+
+// 50 fps, signed offsets, a key every ten frames and a 131073-byte gap
+// between chunks. The first visible frame is 88 ticks after the edit start.
+test "shifted edit seeks the selected key pictures" {
+    provide { VideoDecoder, std.sys.Host } {
+        let path = test_ffmpeg()
+        if path.len() == 0 { std.sys.Stdio.eprintln("SKIP shifted edit: missing ffmpeg"); return }
+        let c = Child {}
+        assert open_when_free(mut c, path) == 0
+        defer Decoder.stop(mut c)
+        let file = std.sys.Fs.read("embeddinggemma-2/tests/video/shifted.mp4")?
+        assert Decoder.file(mut c, file) == 0
+        let v = mp4(file, "url")?
+        assert v.picks == [0u64, 50, 100]
+        let work = v.check_work("url")?
+        let (_, frames) = collect_frames(mut c, v, "url", { => false }, mut work, { move rgb, _, _ => move rgb })?
+        // The same colours as frames 0, 50 and 100 from sequential decoding.
+        assert frames.map({ rgb => std.enc.hex_32(std.crypto.sha256(rgb)) }) == [
+            "bd8e2f71f2d518f0bc1e63da024139fcbbcb5ea83519a5a4f43ea61da4de273a",
+            "13eb006247d2c03a76de1bf063e3e3ba0de279d8271b164c7b281417919c8860",
+            "ecddb2cc3101e3a66950848ceaedfc21522a01fb65d037d0409972668c2353b2"
+        ]
     }
 }

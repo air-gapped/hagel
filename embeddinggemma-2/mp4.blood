@@ -5,7 +5,7 @@ const MAX_SECONDS: u64 = 1800
 const MAX_FRAMES: u64 = 108_000
 const MAX_DECODE_PIXELS: u64 = 20_000_000_000
 
-struct Movie { size: (u32, u32), turn: u64, codec: str, work: u64, seek_us: Vec<u64>, pts: Vec<i64> = [], packets: u64 = 0, frames: u64, rate: f64, seconds: f64, picks: Vec<u64> }
+struct Movie { absolute: bool = false, disk: hagel.DiskFile = hagel.DiskFile {}, source: Option<hagel.Opened> = .None, more: Vec<Vec<Span>> = [], size: (u32, u32), turn: u64, codec: str, work: u64, seek_us: Vec<u64>, pts: Vec<i64> = [], packets: u64 = 0, frames: u64, rate: f64, seconds: f64, picks: Vec<u64> }
 
 /// Google's sample_frames at one per second. Take the linspace through the seconds,
 /// including its last point, before multiplying by the (possibly fractional) rate.
@@ -74,7 +74,7 @@ priv fn rotation(track: [u8]) -> u64 fails { std.Malformed } {
 }
 
 /// Sample sizes and chunk addresses must describe bytes in this file.
-priv fn check_samples(table: [u8], file: [u8], n: u64) fails { std.Malformed } {
+priv fn check_samples(table: [u8], file: [u8], n: u64, mut plan: Plan) fails { std.Malformed } {
     let sizes = child_box(table, b"stsz")?
     let fixed = be(sizes, 4)?
     let _ = entries(sizes, if fixed == 0 { 4 } else { 0 }, 12)?
@@ -85,6 +85,7 @@ priv fn check_samples(table: [u8], file: [u8], n: u64) fails { std.Malformed } {
     let runs = child_box(table, b"stsc")?
     let count = entries(runs, 12)?
     let (start, stop) = (0u64, 0u64)
+    let segment = 0u64
     let sample = 0u64
     let chunk = 1u64
     for i in 0..count {
@@ -95,6 +96,13 @@ priv fn check_samples(table: [u8], file: [u8], n: u64) fails { std.Malformed } {
         while chunk < end {
             let pos = be(offsets, 8 + (chunk - 1) * width, width)?
             while pos >= stop {
+                if !plan.data.is_empty() {
+                    if segment == plan.data.len() { fail std.Malformed { at: pos } }
+                    start = plan.data[segment].start
+                    stop = plan.data[segment].end
+                    segment += 1
+                    continue
+                }
                 let data = boxes(file, b"mdat", mut stop)?
                 if data.len() == 0 { fail std.Malformed { at: pos } }
                 start = stop - data.len()
@@ -103,6 +111,7 @@ priv fn check_samples(table: [u8], file: [u8], n: u64) fails { std.Malformed } {
             for _ in 0..per {
                 let size = if fixed > 0 { fixed } else { be(sizes, 12 + sample * 4)? }
                 if size == 0 || size > stop - pos { fail std.Malformed { at } }
+                if plan.ranges { plan.samples.push(Span { start: pos, end: pos + size }) }
                 pos += size
                 sample += 1
             }
@@ -113,14 +122,14 @@ priv fn check_samples(table: [u8], file: [u8], n: u64) fails { std.Malformed } {
 }
 
 /// Decode times plus composition offsets give presentation times, including B frames.
-priv fn timeline(table: [u8], n: u64) -> (Vec<i64>, Vec<i64>, i64) fails { std.Malformed } {
+priv fn timeline(table: [u8], n: u64, mut plan: Plan) -> (Vec<i64>, Vec<i64>, i64) fails { std.Malformed } {
     let times: Vec<i64> = []
     let clock = 0i64
     for name in [b"stts", b"ctts"] {
         let runs = child_box(table, name)?
         let offsets = name == b"ctts"
         if offsets && runs.len() == 0 { break }
-        let signed = version(runs)? == 1
+        let _ = version(runs)?
         let (last, end) = (std.i64.MIN, clock)
         let index = 0u64
         for i in 0..entries(runs, 8)? {
@@ -131,7 +140,8 @@ priv fn timeline(table: [u8], n: u64) -> (Vec<i64>, Vec<i64>, i64) fails { std.M
                 if offsets {
                     let until = if index + 1 == n { clock } else { times[index + 1] }
                     let length = until - times[index]
-                    times[index] += if signed { delta.to_i32().to_i64() } else { delta.to_i64() }
+                    // QuickTime also writes negative offsets in version zero.
+                    times[index] += delta.to_i32().to_i64()
                     if times[index] > last { last = times[index]; end = last + length }
                 } else {
                     times.push(clock)
@@ -158,6 +168,7 @@ priv fn timeline(table: [u8], n: u64) -> (Vec<i64>, Vec<i64>, i64) fails { std.M
         }
         keys.sort()
     }
+    if plan.ranges { plan.times = times.clone(); plan.wanted = Vec.filled(n, false) }
     times.sort()
     // TorchCodec measures from the first presentation to the end of the last.
     // In a variable-rate track the sum of decode deltas can be shorter.
@@ -165,9 +176,19 @@ priv fn timeline(table: [u8], n: u64) -> (Vec<i64>, Vec<i64>, i64) fails { std.M
     (move times, move keys, duration)
 }
 
-struct NeedList { reason: str }
+// Native index errors survive a failed listing and are returned directly for remote films.
+struct NeedList { reason: str, native: bool = false }
 
-priv fn index_movie(file: [u8], param: str) -> Movie fails { std.Malformed, hagel.Wrong, NeedList } {
+fn unsupported(reason: str) -> NeedList { NeedList { reason: reason.clone(), native: true } }
+
+fn read_index(file: [u8], param: str, mut plan: Plan) -> Movie fails { hagel.Wrong, NeedList } {
+    index_movie(file, param, mut plan) catch {
+        std.Malformed { .. } => fail unsupported("the MP4 index is broken or cut short")
+        _ => ?
+    }
+}
+
+priv fn index_movie(file: [u8], param: str, mut plan: Plan) -> Movie fails { std.Malformed, hagel.Wrong, NeedList } {
     let movie = child_box(file, b"moov")?
     let movie_scale = scale(child_box(movie, b"mvhd")?)?
     let cursor = 0u64
@@ -196,7 +217,7 @@ priv fn index_movie(file: [u8], param: str) -> Movie fails { std.Malformed, hage
             let raw = be(edits, at + width, width)?
             let start = if width == 4 { raw.to_i32().to_i64() } else { raw.to_i64() }
             if start == -1 { continue }
-            if edit >= 0 || start < 0 || be(edits, at + width * 2)? != 65536 { fail hagel.wrong("an MP4 with several edits or a changed speed is not supported. Encode it anew with ffmpeg -i in.mp4 out.mp4", param) }
+            if edit >= 0 || start < 0 || be(edits, at + width * 2)? != 65536 { fail unsupported("an MP4 with several edits or a changed speed is not supported. Encode it anew with ffmpeg -i in.mp4 out.mp4") }
             edit = start
             length = span
         }
@@ -220,8 +241,8 @@ priv fn index_movie(file: [u8], param: str) -> Movie fails { std.Malformed, hage
         let n = be(child_box(table, b"stsz")?, 8)?
         if n == 0 { fail std.Malformed { at: 8 } }
         if n > MAX_FRAMES { fail hagel.wrong("an MP4 may hold at most $MAX_FRAMES frames", param) }
-        check_samples(table, file, n)?
-        let (times, keys, duration) = timeline(table, n)?
+        check_samples(table, file, n, mut plan)?
+        let (times, keys, duration) = timeline(table, n, mut plan)?
         if duration > (MAX_SECONDS * ticks).to_i64() { fail hagel.wrong(too_long, param) }
         let first = 0u64
         let frames = n
@@ -236,25 +257,35 @@ priv fn index_movie(file: [u8], param: str) -> Movie fails { std.Malformed, hage
         if frames == 0 || seconds <= 0.0 { fail std.Malformed { at: 0 } }
         let rate = frames.to_f64() / seconds
         let picks = sample_frames(frames, rate, seconds)
+        // A cut between samples can leave a negative first packet after FFmpeg
+        // rebases the edit. Seek on the original media clock in that case.
+        let absolute = edit >= 0 && (first > 0 || times[first] != edit)
         let seek_us: Vec<u64> = []
         let work = 0u64
-        let (key, at, sync) = (0u64, 0u64, 0u64)
+        let (key, at, sync, previous) = (0u64, 0u64, 0u64, 0u64)
         for i in 0..picks.len() {
             let target = first + picks[i]
-            let elapsed = times[target] - times[first]
+            let elapsed = if absolute { times[target] } else { times[target] - times[first] }
             seek_us.push((elapsed.to_f64() * 1_000_000.0 / ticks.to_f64()).to_u64())
-            if i > 0 && picks[i] == picks[i - 1] { continue }
+            if i > 0 && picks[i] == picks[i - 1] { if plan.ranges { plan.more.push([]) }; continue }
             // With no stss every frame is a key frame.
-            if keys.is_empty() { work += 1; continue }
-            while at <= target {
-                while key < keys.len() && keys[key] <= times[at] { sync = at; key += 1 }
-                at += 1
+            if keys.is_empty() {
+                sync = target
+                previous = std.u64.saturating_sub(target, 1)
+            } else {
+                while at <= target {
+                    while key < keys.len() && keys[key] <= times[at] { previous = sync; sync = at; key += 1 }
+                    at += 1
+                }
             }
-            work += target - sync + 1
+            // Even a seek exactly on a key may start decoding one group earlier.
+            let start = if times[target] - times[sync] <= (ticks / 1_000_000).to_i64() { previous } else { sync }
+            if plan.ranges { plan.pick(times[start], times[target])? }
+            work += target - start + 1
         }
-        return Movie { size, turn, codec, work, seek_us, frames, rate, seconds, picks }
+        return Movie { absolute, size, turn, codec, work, seek_us, frames, rate, seconds, picks }
     }
-    fail hagel.wrong("the MP4 holds no video track", param)
+    fail unsupported("the MP4 holds no video track")
 }
 
 /// The native index needs a complete movie box and an AVC or HEVC sample table.
@@ -263,7 +294,8 @@ fn native_index(file: [u8], param: str) -> Movie fails { hagel.Wrong, NeedList }
     if file.len() < 8 || (file[4..8] != b"ftyp" && (child_box(file, b"moov") ?? file[..0]).len() == 0) {
         fail NeedList { reason: "this ffmpeg cannot read the video. Send H.264 or H.265 in MP4 or JPEG frames." }
     }
-    index_movie(file, param) catch { std.Malformed { .. } => fail hagel.wrong("the MP4 index is broken or cut short", param), _ => ? }
+    let plan = Plan {}
+    read_index(file, param, mut plan)?
 }
 
 /// Each seek decodes from the preceding key frame through the selected frame.

@@ -24,11 +24,20 @@ spec:
         runAsUser: 65532
         runAsGroup: 65532
         seccompProfile: { type: RuntimeDefault }
+      # For HTTPS media, create a ConfigMap with a ca.pem key and enable the examples below.
+      # volumes:
+      #   - name: media-ca
+      #     configMap: { name: media-ca }
       containers:
         - name: hagel
           # The tag 0.1 moves with each build. Pin the long one, 0.1.<date and time>, to choose a build yourself.
           image: ghcr.io/air-gapped/hagel/embeddinggemma-2:0.1
           imagePullPolicy: Always
+          # env:
+          #   - { name: HAGEL_MEDIA_HOSTS, value: store.example }
+          #   - { name: SSL_CERT_FILE, value: /media-ca/ca.pem }
+          # volumeMounts:
+          #   - { name: media-ca, mountPath: /media-ca, readOnly: true }
           ports:
             - { name: http, containerPort: 8080 }
           resources:
@@ -63,7 +72,7 @@ spec:
   ports:
     - { name: http, port: 8080, targetPort: http }
 ---
-# hagel never calls anybody, so nothing may go out. In comes only its one port.
+# No outbound traffic by default.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -76,3 +85,13 @@ spec:
     - ports:
         - { port: http }
   egress: []
+  # For the example above, replace the empty egress list with these rules.
+  # Use the actual store IP and cluster DNS labels.
+  # egress:
+  #   - to:
+  #       - ipBlock: { cidr: 192.0.2.1/32 }
+  #     ports: [{ protocol: TCP, port: 443 }]
+  #   - to:
+  #       - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }
+  #         podSelector: { matchLabels: { k8s-app: kube-dns } }
+  #     ports: [{ protocol: UDP, port: 53 }, { protocol: TCP, port: 53 }]

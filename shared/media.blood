@@ -1,0 +1,14 @@
+namespace hagel
+
+/// Why an address gave nothing. status is what the caller gets.
+pub struct NoMedia { pub status: u16, pub say: str, pub param: str }
+/// One open file, wherever it lies.
+@derive(Copy)
+pub struct Opened { pub id: u64, pub size: u64, pub disk: DiskFile = DiskFile {} }
+pub shareable service Media {
+    /// Checks the address and opens it. The size is known afterwards.
+    fn open(address: str, param: str, gone: || -> bool) -> Opened fails { NoMedia }
+    /// Fills all of `into` with the bytes from `from` on, or fails. Fails too if the file is no longer the same.
+    fn read(one: Opened, from: u64, mut into: [u8], gone: || -> bool) fails { NoMedia }
+    fn close(one: Opened)
+}

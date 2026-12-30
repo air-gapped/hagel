@@ -22,7 +22,7 @@
 #include <unistd.h>
 
 struct child {
-    int pid, pipe, input, exe, landlock, limited;
+    int pid, pipe, input, exe, landlock, limited, absolute;
     int64_t deadline, end, pts;
 };
 // A child that cannot be shut in ends with one of these. child.blood names them.
@@ -213,9 +213,11 @@ int hagel_video_start(struct child *c, int64_t timestamp) {
     char *list[] = { "ffmpeg", "-nostdin", "-v", "quiet", "-threads", "2", "-filter_threads", "1",
         "-max_pixels", "9437184", "-copyts", "-fflags", "+genpts", "-protocol_whitelist", "fd", "-i", "fd:",
         "-map", "0:v:0", "-c", "copy", "-copyinkf", "-copytb", "1", "-f", "framecrc", "pipe:1", NULL };
+    char *absolute = c->absolute ? "1" : "0";
     char *mp4[] = { "ffmpeg", "-nostdin", "-v", "quiet", "-xerror", "-threads", "2",
         "-filter_threads", "1", "-max_pixels", "9437184", "-protocol_whitelist", "fd",
-        "-ss", at, "-f", "mov", "-i", "fd:", "-map", "0:V:0", "-frames:v", "1",
+        "-ignore_editlist", absolute, "-seek_timestamp", absolute,
+        "-ss", at, "-f", "mov", "-apply_cropping", "codec", "-i", "fd:", "-map", "0:V:0", "-frames:v", "1",
         "-vf", "scale=in_chroma_loc=center", "-fps_mode", "passthrough", "-threads", "1",
         "-c:v", "rawvideo", "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1", NULL };
     // A demuxer can land late. Accept only the exact presentation timestamp.
@@ -223,7 +225,7 @@ int hagel_video_start(struct child *c, int64_t timestamp) {
     snprintf(filter, sizeof filter, "select=eq(pts\\,%ld),scale=in_chroma_loc=center", (long)c->pts);
     char *pick[] = { "ffmpeg", "-ss", at, "-noaccurate_seek", "-nostdin", "-v", "quiet",
         "-threads", "2", "-filter_threads", "1", "-max_pixels", "9437184", "-copyts",
-        "-protocol_whitelist", "fd", "-i", "fd:", "-map", "0:v:0", "-vf", filter,
+        "-protocol_whitelist", "fd", "-apply_cropping", "codec", "-i", "fd:", "-map", "0:v:0", "-vf", filter,
         "-frames:v", "1", "-fps_mode", "passthrough", "-threads", "1", "-c:v", "ppm",
         "-pix_fmt", "rgb24", "-f", "image2pipe", "pipe:1", NULL };
     // Omit all three seek arguments for a read from the beginning.
@@ -250,10 +252,11 @@ int hagel_video_start(struct child *c, int64_t timestamp) {
     return 0;
 }
 
-// Positive byte count, zero on successful exit, -1 to poll again, -2 error, -3 timeout
+// Positive byte count, zero on successful exit, -1 to poll again, -2 error, -4 call timeout, -3 child timeout
 // or killed, and -120 to -126 when the child could not be shut in or run.
 int64_t hagel_video_read(struct child *c, void *bytes, size_t n) {
-    if (now_ms() >= c->deadline || now_ms() >= c->end) return -3;
+    if (now_ms() >= c->end) return -4;
+    if (now_ms() >= c->deadline) return -3;
     struct pollfd p = { c->pipe, POLLIN, 0 };
     int r = poll(&p, 1, 20);
     if (r <= 0) return !r || errno == EINTR ? -1 : -2;
@@ -284,4 +287,72 @@ void hagel_video_stop(struct child *c) {
     if (c->input >= 0) close(c->input);
     close(c->exe);
     atomic_flag_clear(&busy);
+}
+
+// Pin the configured directory and require openat2 even on the first lookup.
+static int beneath(int dir, const char *path) {
+    uint64_t how[] = { O_PATH | O_CLOEXEC, 0, 0x08 | 0x02 }; // BENEATH | NO_MAGICLINKS
+    return syscall(437, dir, path, how, sizeof how);
+}
+
+int hagel_video_folder(const char *s, size_t n) {
+    char path[4096];
+    if (!n || s[0] != '/' || n >= sizeof path || memchr(s, 0, n)) return -1;
+    memcpy(path, s, n);
+    path[n] = 0;
+    int fd = open(path, O_PATH | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    int root = beneath(fd, ".");
+    close(fd);
+    return root;
+}
+
+struct disk_file { int fd; uint64_t size; int64_t sec, ns; };
+
+int hagel_video_local(int dir, const char *s, size_t n, struct disk_file *out) {
+    char path[4096];
+    if (!n || n >= sizeof path || memchr(s, 0, n)) return -1;
+    memcpy(path, s, n);
+    path[n] = 0;
+    int pin = beneath(dir, path);
+    if (pin < 0) return -1;
+    struct stat st;
+    // Do not open a device or FIFO even briefly. Reopen only the pinned inode.
+    int fd = -1;
+    if (!fstat(pin, &st) && S_ISREG(st.st_mode)) {
+        snprintf(path, sizeof path, "/proc/self/fd/%d", pin);
+        fd = open(path, O_RDONLY | O_CLOEXEC);
+    }
+    close(pin);
+    if (fd < 0) return -1;
+    *out = (struct disk_file){ fd, st.st_size, st.st_ctim.tv_sec, st.st_ctim.tv_nsec };
+    return 0;
+}
+
+// The parent owns this reference. Each child still gets its own fresh read-only open.
+int hagel_video_pin(int fd) {
+    return fcntl(fd, F_DUPFD_CLOEXEC, 4);
+}
+
+int hagel_video_piece(const struct disk_file *file, uint64_t at, void *p, size_t n) {
+    struct stat st;
+    return at > file->size || n > file->size - at || pread(file->fd, p, n, at) != (ssize_t)n ||
+        fstat(file->fd, &st) || (uint64_t)st.st_size != file->size ||
+        st.st_ctim.tv_sec != file->sec || st.st_ctim.tv_nsec != file->ns;
+}
+
+int hagel_video_sparse(uint64_t size) {
+    int fd = memfd_create("pieces", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+    if (fd < 0) return -1;
+    // Only the parent keeps a writer. Each decoder gets a new read-only handle.
+    if (size > INT64_MAX || ftruncate(fd, size) || fchmod(fd, 0400) ||
+        fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL)) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+int hagel_video_put(int fd, uint64_t at, const void *p, size_t n) {
+    return pwrite(fd, p, n, at) != (ssize_t)n;
 }

@@ -2,7 +2,7 @@ namespace embeddinggemma_2
 
 // A real server on a port of its own, with limits low enough to reach. The caller runs beside it and gives back what went wrong.
 
-fn host(limits: hagel.Limits, started: std.sync.Channel<http.ServerHandle>) needs { Decoder, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.Tasks } fails { hagel.WrongTensor, std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded, metrics.Error } {
+fn host(limits: hagel.Limits, started: std.sync.Channel<http.ServerHandle>) needs { Decoder, LocalHost, hagel.LocalIO, hagel.Media, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.Tasks } fails { hagel.WrongTensor, std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded, metrics.Error } {
     defer started.close()
     let fd = std.sys.Fs.open(MODEL, std.sys.OpenHow.Read)?
     defer std.sys.close_quiet(move fd)
@@ -27,7 +27,7 @@ fn host(limits: hagel.Limits, started: std.sync.Channel<http.ServerHandle>) need
         .Err(.Full { item }) => item.release()
         .Err(.Closed { item }) => item.release()
     }
-    provide { http.SseHub.None, http.PipeLane.None, Embeddings(m, t, ""), EmbeddingKinds(false) } { hagel.answer_calls(move server, signals, pool, free, 0, size, info, meters, held, 2)? }
+    provide { http.SseHub.None, http.PipeLane.None, Embeddings(m, t, "", "", -1, hagel.FetchSettings {}), EmbeddingKinds(false) } { hagel.answer_calls(move server, signals, pool, free, 0, size, info, meters, held, 2)? }
 }
 
 /// Runs the caller's part once the server stands, and stops the server after it.
@@ -868,7 +868,7 @@ test "by default the last eighth of 256 places is kept free" {
 }
 
 /// The first line hagel logs when it is started as main starts it, with nothing in the environment but a port.
-fn started_line(media: bool) -> str needs { Decoder, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.Tasks } fails { hagel.WrongTensor, std.sys.IoError, std.Malformed } {
+fn started_line(media: bool) -> str needs { Decoder, LocalHost, hagel.LocalIO, hagel.Media, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.Tasks } fails { hagel.WrongTensor, std.sys.IoError, std.Malformed } {
     let probe = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
     let port = std.sys.Net.local_port(probe) ?? 0
     std.sys.Net.close(move probe)?

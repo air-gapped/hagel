@@ -1,7 +1,7 @@
 namespace embeddinggemma_2
 
 @repr(C) @derive(Copy)
-struct Child { pid: i32 = 0, pipe: i32 = -1, input: i32 = -1, exe: i32 = -1, landlock: i32 = 0, limited: i32 = 0, deadline: i64 = 0, end: i64 = 0, pts: i64 = std.i64.MIN }
+struct Child { pid: i32 = 0, pipe: i32 = -1, input: i32 = -1, exe: i32 = -1, landlock: i32 = 0, limited: i32 = 0, absolute: i32 = 0, deadline: i64 = 0, end: i64 = 0, pts: i64 = std.i64.MIN }
 
 shareable extern service DecoderHost {
     fn close(fd: i32) = "hagel_video_close"
@@ -31,7 +31,7 @@ layer Ffmpeg: Decoder needs { DecoderHost } {
     fn stop(mut c: Child) { DecoderHost.stop(mut c) }
 }
 
-layer VideoDecoder = { DecoderHost, Ffmpeg }
+layer VideoDecoder = { DecoderHost, Ffmpeg, LocalHost, LocalIO, hagel.Offline }
 
 /// What stood in the way at startup, from the codes in child.c.
 fn decoder_fault(code: i64) -> str {
@@ -81,7 +81,8 @@ fn receive(mut c: Child, mut bytes: [u8], param: str, gone: || -> bool, codec: s
     loop {
         if gone() { fail hagel.wrong(hagel.HUNG_UP, "") }
         let n = Decoder.read(mut c, mut bytes)
-        if n == -3 { fail hagel.wrong("ffmpeg ran out of time or memory reading this video", param) }
+        if n == -4 { fail hagel.wrong("video processing exceeded 90 seconds", param) }
+        if n == -3 { fail hagel.wrong("ffmpeg exceeded 30 seconds, 15 CPU seconds or its memory limit", param) }
         if n < -1 { fail hagel.wrong(if codec.len() == 0 { reason.clone() } else { "ffmpeg could not decode this video ($codec)" }, param) }
         if n >= 0 { return n.to_u64() }
     }
@@ -89,20 +90,22 @@ fn receive(mut c: Child, mut bytes: [u8], param: str, gone: || -> bool, codec: s
 
 fn film_index(mut c: Child, file: [u8], param: str, gone: || -> bool) -> Movie needs { Decoder } fails { hagel.Wrong } {
     native_index(file, param) catch {
-        NeedList { reason } => list_frames(mut c, param, gone, reason)?
+        NeedList { reason, native } => list_frames(mut c, param, gone, reason, native)?
         _ => ?
     }
 }
 
 /// The input is already open. Keep only the unfinished line between reads.
-fn list_frames(mut c: Child, param: str, gone: || -> bool, reason: str) -> Movie needs { Decoder } fails { hagel.Wrong } {
+fn list_frames(mut c: Child, param: str, gone: || -> bool, reason: str, native: bool) -> Movie needs { Decoder } fails { hagel.Wrong } {
     if gone() { fail hagel.wrong(hagel.HUNG_UP, "") }
-    if Decoder.start(mut c, -2) != 0 { fail hagel.wrong("cannot start ffmpeg to list video frames", param) }
-    let list = FrameList {}
+    let start = Decoder.start(mut c, -2)
+    if start == -3 { fail hagel.wrong("video processing exceeded 90 seconds", param) }
+    if start != 0 { fail hagel.wrong("cannot start ffmpeg to list video frames", param) }
+    let list = FrameList { original: if native { reason.clone() } else { "" } }
     let buf = Vec.filled(65536, 0u8)
     let (tail, total) = (0u64, 0u64)
     loop {
-        let n = receive(mut c, mut buf[tail..], param, gone, list.codec, reason)?
+        let n = receive(mut c, mut buf[tail..], param, gone, if native { "" } else { list.codec }, reason)?
         if n == 0 { break }
         total += n
         if total > 16777216 { fail hagel.wrong("ffmpeg frame list exceeds 16 MiB", param) }
@@ -113,7 +116,7 @@ fn list_frames(mut c: Child, param: str, gone: || -> bool, reason: str) -> Movie
         if tail > 1024 { fail hagel.wrong("overlong ffmpeg frame list line", param) }
         for i in 0..tail { buf[i] = buf[last + i] }
     }
-    if tail != 0 { fail hagel.wrong("incomplete ffmpeg frame list", param) }
+    if tail != 0 { fail list.invalid("incomplete ffmpeg frame list", param) }
     list.movie(param)?
 }
 
@@ -129,7 +132,7 @@ fn open_decoder(mut c: Child, path: str, gone: || -> bool) needs { Decoder, std.
     }
 }
 
-fn prepare_videos(mut c: Child, mut pictures: Vec<Picture>, mut inputs: Vec<i32>, mut work: u64, gone: || -> bool) needs { Decoder } fails { hagel.Wrong } {
+fn prepare_videos(mut c: Child, mut pictures: Vec<Picture>, mut inputs: Vec<i32>, mut work: u64, gone: || -> bool) needs { Decoder, LocalHost, hagel.Media } fails { hagel.Wrong, hagel.NoMedia } {
     let at = 0u64
     for i in 0..pictures.len() {
         if pictures[i].movie is .Some(v) {
@@ -154,7 +157,9 @@ fn read_exact(mut c: Child, mut bytes: [u8], param: str, gone: || -> bool, codec
     }
 }
 
-fn collect_frames(mut c: Child, v: Movie, param: str, gone: || -> bool, mut work: u64, keep: |move Vec<u8>, u64, u64| -> Vec<u8>) -> ((u32, u32), Vec<Vec<u8>>) needs { Decoder } fails { hagel.Wrong } {
+fn collect_frames(mut c: Child, v: Movie, param: str, gone: || -> bool, mut work: u64, keep: |move Vec<u8>, u64, u64| -> Vec<u8>) -> ((u32, u32), Vec<Vec<u8>>) needs { Decoder, LocalHost, hagel.Media } fails { hagel.Wrong, hagel.NoMedia } {
+    check_film(v.disk, param)?
+    c.absolute = if v.absolute { 1 } else { 0 }
     let (w, h) = v.size
     let frames: Vec<Vec<u8>> = []
     // PPM is packed RGB with the oriented dimensions in front. A quarter
@@ -174,7 +179,7 @@ fn collect_frames(mut c: Child, v: Movie, param: str, gone: || -> bool, mut work
         c.pts = if v.pts.is_empty() { std.i64.MIN } else { v.pts[i] }
         loop {
             let code = Decoder.start(mut c, seek)
-            if code == -3 { fail hagel.wrong("ffmpeg ran out of time reading this video", param) }
+            if code == -3 { fail hagel.wrong("video processing exceeded 90 seconds", param) }
             if code != 0 { fail hagel.wrong("cannot start ffmpeg for this video", param) }
             if v.pts.is_empty() { break }
             let n = receive(mut c, mut head[..], param, gone, v.codec)?
@@ -197,11 +202,31 @@ fn collect_frames(mut c: Child, v: Movie, param: str, gone: || -> bool, mut work
             break
         }
         let rgb = Vec.filled(w.to_u64() * h.to_u64() * 3, 0u8)
-        read_exact(mut c, mut rgb[..], param, gone, v.codec)?
-        let extra = [0u8]
-        if receive(mut c, mut extra[..], param, gone, v.codec)? != 0 { fail hagel.wrong("ffmpeg returned too many bytes for a ${v.codec} frame", param) }
+        read_frame(mut c, mut rgb, param, gone, v.codec) catch {
+            hagel.Wrong { say, param: field } => {
+                let .Some(one) = v.source else { fail hagel.wrong(say, field) }
+                if c.pid != 0 || gone() || v.more[i].is_empty() { fail hagel.wrong(say, field) }
+                work = v.check_work(param, work)?
+                fill_pieces(one, c.input, v.more[i].clone(), param, gone)?
+                if gone() { fail hagel.wrong(hagel.HUNG_UP, "") }
+                if Decoder.start(mut c, seek) != 0 { fail hagel.wrong("cannot restart ffmpeg for this video", param) }
+                read_frame(mut c, mut rgb, param, gone, v.codec)?
+            }
+        }
         let (width, height) = size
         frames.push(keep(move rgb, width.to_u64(), height.to_u64()))
     }
+    check_film(v.disk, param)?
     (size, move frames)
+}
+
+fn check_film(file: hagel.DiskFile, param: str) needs { LocalHost } fails { hagel.Wrong } {
+    let empty: Vec<u8> = []
+    if file.fd >= 0 && LocalHost.read(file, 0, mut empty) != 0 { fail hagel.wrong("film changed while being read", param) }
+}
+
+fn read_frame(mut c: Child, mut rgb: [u8], param: str, gone: || -> bool, codec: str) needs { Decoder } fails { hagel.Wrong } {
+    read_exact(mut c, mut rgb, param, gone, codec)?
+    let extra = [0u8]
+    if receive(mut c, mut extra[..], param, gone, codec)? != 0 { fail hagel.wrong("ffmpeg returned too many bytes for a $codec frame", param) }
 }

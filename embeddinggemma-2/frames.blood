@@ -2,8 +2,13 @@ namespace embeddinggemma_2
 
 @derive(Copy) struct Packet { pts: i64, key: bool, discard: bool }
 struct FrameList {
+    original: str = "",
     num: u64 = 0, den: u64 = 0, width: u64 = 0, height: u64 = 0, codec: str = "",
     packets: Vec<Packet> = [], shown: u64 = 0, last: i64 = std.i64.MIN, duration: i64 = 0
+}
+
+fn FrameList.invalid(f: FrameList, why: str, param: str) -> hagel.Wrong {
+    hagel.wrong(if f.original == "" { why } else { f.original }, param)
 }
 
 priv fn frame_pair(b: [u8], sep: u8) -> (u64, u64) fails { std.Malformed, std.Overflow } {
@@ -65,7 +70,7 @@ fn FrameList.lines(mut f: FrameList, bytes: [u8], param: str) fails { hagel.Wron
     while at < bytes.len() {
         let end = std.bytes.find_byte(bytes, at, bytes.len(), '\n')
         if end == bytes.len() || end - at > 1024 { fail hagel.wrong("incomplete or overlong ffmpeg frame list line", param) }
-        f.line(bytes[at..end]) catch { _ => fail hagel.wrong("invalid ffmpeg frame list or missing timestamp", param) }
+        f.line(bytes[at..end]) catch { _ => fail f.invalid("invalid ffmpeg frame list or missing timestamp", param) }
         if f.packets.len() > MAX_FRAMES { fail hagel.wrong("a video may hold at most $MAX_FRAMES frames", param) }
         at = end + 1
     }
@@ -74,7 +79,7 @@ fn FrameList.lines(mut f: FrameList, bytes: [u8], param: str) fails { hagel.Wron
 fn FrameList.movie(mut f: FrameList, param: str) -> Movie fails { hagel.Wrong } {
     let (w, h) = (f.width, f.height)
     if f.codec.len() == 0 || w == 0 || h == 0 || f.num == 0 || f.den == 0 || f.shown == 0 || f.duration <= 0 {
-        fail hagel.wrong("ffmpeg could not determine the size or duration of the ${f.codec} video", param)
+        fail f.invalid("ffmpeg could not determine the size or duration of the ${f.codec} video", param)
     }
     if w * h > MAX_VIDEO_PIXELS || w > MAX_SIDE.to_u64() || h > MAX_SIDE.to_u64() {
         fail hagel.wrong("a video picture exceeds 4096 × 2304 pixels in area or $MAX_SIDE on a side", param)
@@ -95,7 +100,7 @@ fn FrameList.movie(mut f: FrameList, param: str) -> Movie fails { hagel.Wrong } 
         let p = f.packets[i]
         // Start strictly before the pick, even when it is itself a key frame.
         if p.discard { if p.key { key = i }; continue }
-        if p.pts == previous { fail hagel.wrong("two video frames have the same presentation time", param) }
+        if p.pts == previous { fail f.invalid("two video frames have the same presentation time", param) }
         previous = p.pts
         if seek_us.len() < picks.len() && picks[seek_us.len()] == shown {
             work += i - key + 1
