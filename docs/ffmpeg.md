@@ -1,7 +1,7 @@
-# MP4 input for EmbeddingGemma 2
+# Video files for EmbeddingGemma 2
 
-MP4 is off when HAGEL_FFMPEG is unset. Ordinary hagel images contain no
-FFmpeg. Start with a local x86-64 **media** image that supports MP4.
+Video file input is off when HAGEL_FFMPEG is unset. Ordinary hagel images contain no
+FFmpeg. Start with a local x86-64 **media** image that supports video files.
 Use its tag in place of the example below. Run rootless Podman from the
 project root. Only the build stage needs a compiler and Internet access.
 
@@ -10,12 +10,20 @@ podman build -f Containerfile.ffmpeg --build-arg HAGEL_IMAGE=ghcr.io/air-gapped/
 podman run --rm --read-only --read-only-tmpfs=false -p 127.0.0.1:8080:8080 localhost/hagel-mp4
 ```
 
+The default `--build-arg KINDS=mp4` reads H.264 and H.265 in MP4.
+For films from older cameras, add `--build-arg KINDS=all` to the build command
+and use a different local tag. This adds MJPEG in AVI or MOV, H.264 in
+MTS or MKV, MPEG-4 Part 2 and H.263 in the MP4 family, DV and SVQ3 in MOV,
+WMV3 in ASF, and MPEG-2 video in MKV or VOB. Neither build decodes audio.
+The server must also accept the requested format.
+
 The new image runs as user 65532 and sets HAGEL_FFMPEG=/ffmpeg.
 Only the runtime can make the root filesystem read-only. Keep the run flags.
 Outside the image, set HAGEL_FFMPEG to the absolute path of a static
 executable built this way. Hagel starts it once for each frame it picks
 from an H.264 or H.265 MP4 or MOV, gives it the film as a memory file and
 reads the RGB frame from a pipe. Give a four-CPU pod 2700 MiB.
+Both builds can also list video packets with framecrc.
 
 ## Building and sharing
 

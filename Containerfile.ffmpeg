@@ -14,22 +14,38 @@ RUN set -eu; \
     printf '%s\nSHA256 %s\n' "$url" "$sha" > /payload/licenses/ffmpeg/SOURCE
 
 # fd: reads a seekable memfd on stdin. pipe: writes RGB on stdout.
-# mov reads MP4. select counts decoded pictures. scale converts to RGB.
-# The CLI itself selects trim, format, crop, rotation and its other core filters.
+# framecrc lists packets. PPM carries the dimensions after autorotation.
+# MPEG-4, H.263 and WMV3 require error resilience.
+# MPEG-PS needs the mpegvideo probe to recognise MPEG-2 inside VOB.
+ARG KINDS=mp4
 RUN set -eu; \
+    case "$KINDS" in \
+        mp4) set -- ;; \
+        all) set -- --enable-demuxer=avi,mpegts,matroska,asf,mpegps,mpegvideo \
+                    --enable-parser=h264,mpegvideo,mpeg4video \
+                    --enable-decoder=mjpeg,mpeg4,h263,dvvideo,wmv3,mpeg2video,svq3 ;; \
+        *) echo "KINDS must be mp4 or all" >&2; exit 1 ;; \
+    esac; \
     set -- ./configure --cc=musl-gcc \
         --disable-everything --disable-autodetect --disable-iconv --disable-network \
         --disable-programs --enable-ffmpeg --disable-doc --disable-debug \
         --disable-avdevice --disable-swresample --disable-iamf \
-        --disable-error-resilience --disable-unstable --enable-small \
+        --disable-unstable --enable-small \
         --enable-static --disable-shared --arch=x86_64 --cpu=x86-64 \
         --enable-runtime-cpudetect --enable-x86asm --disable-avx512 \
         --extra-cflags=-ffunction-sections --extra-cflags=-fdata-sections \
         --extra-ldflags=-static --extra-ldflags=-Wl,--gc-sections \
         --enable-protocol=fd,pipe --enable-demuxer=mov --enable-decoder=h264,hevc \
-        --enable-filter=select,scale --enable-encoder=rawvideo --enable-muxer=rawvideo; \
+        --enable-filter=select,scale --enable-encoder=rawvideo,ppm \
+        --enable-muxer=rawvideo,framecrc,image2pipe "$@"; \
     echo "$*" > /payload/licenses/ffmpeg/CONFIGURE; \
     "$@"; \
+    if [ "$KINDS" = all ]; then \
+        for decoder in H263 MPEG4 WMV3; do \
+            grep -qx "#define CONFIG_${decoder}_DECODER 1" config_components.h || \
+                { echo "Missing $decoder decoder" >&2; exit 1; }; \
+        done; \
+    fi; \
     make -j2 ffmpeg; \
     grep -qx '#define HAVE_AVX2_EXTERNAL 1' config.h; \
     ./ffmpeg -version; \
