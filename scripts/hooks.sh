@@ -138,7 +138,8 @@ esac
 judge
 case ${0##*/} in pre-commit) tests="--skip-tag slow" ;; pre-merge-commit) tests= ;; *) exit 0 ;; esac
 [ -z "$merged" ] || tests=
-# The code as it lies in the folder, so commit all of a change or stash the rest.
+# Git starts these hooks in the workspace root, where the model and test paths start.
+# Commit all of a change or stash the rest.
 unset GIT_DIR GIT_INDEX_FILE
 blood check >"$t/out" 2>&1 && blood lint >"$t/out" 2>&1 || { cat "$t/out" >&2; die "not committed: blood check or lint"; }
 [ -f models/embeddinggemma-2-Q8_0.gguf ] || { echo "hooks: no model in models/, so the tests did not run" >&2; exit 0; }

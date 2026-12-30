@@ -1,4 +1,4 @@
-namespace hagel.parts
+namespace embeddinggemma_2.parts
 
 pub const MAX_PICTURES: u64 = 8
 pub const MAX_VIDEO_FRAMES: u64 = 32
@@ -90,7 +90,7 @@ pub fn picture_bytes(bytes: [u8], param: str) -> Vec<u8> fails { hagel.Wrong } {
     if comma == bytes.len() || comma < 12 || !std.bytes.eq_ignore_ascii_case(bytes, comma - 7, comma, ";base64") {
         fail hagel.wrong("a picture's address must have the form data:image/png;base64,…", param)
     }
-    if comma + 1 == bytes.len() { fail hagel.wrong("${hagel.NO_PICTURE}, encoded as base64.", param) }
+    if comma + 1 == bytes.len() { fail hagel.wrong("${embeddinggemma_2.NO_PICTURE}, encoded as base64.", param) }
     file_bytes(bytes[comma + 1..], param, "the picture's base64 is broken or cut short. Send a whole picture encoded as base64.")?
 }
 

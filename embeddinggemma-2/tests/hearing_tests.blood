@@ -1,4 +1,4 @@
-namespace hagel
+namespace embeddinggemma_2
 
 test "audio clipping changes the input to the product and then its output" {
     provide { std.tasks.PoolTasks } {
@@ -10,19 +10,19 @@ test "audio clipping changes the input to the product and then its output" {
                 bytes.push_u32_le(w.to_bits())
             }
         }
-        let m = Model { tensors: Vec.new(), pieces: Vec.new(), merges: Vec.new(), media: true }
-        m.tensors.push(Tensor { name: "test_audio.weight", at: 0, kind: 0, k: 32, m: 16 })
+        let m = hagel.Model { tensors: Vec.new(), pieces: Vec.new(), merges: Vec.new(), media: true }
+        m.tensors.push(hagel.Tensor { name: "test_audio.weight", at: 0, kind: 0, k: 32, m: 16 })
         let names = ["input_min", "input_max", "output_min", "output_max"]
         let bounds = [-2.0f32, 3.0f32, -4.0f32, 5.0f32]
         for i in 0..4u64 {
-            m.tensors.push(Tensor { name: "test_audio.${names[i]}", at: bytes.len(), kind: 0, k: 1, m: 1 })
+            m.tensors.push(hagel.Tensor { name: "test_audio.${names[i]}", at: bytes.len(), kind: 0, k: 1, m: 1 })
             bytes.push_u32_le(bounds[i].to_bits())
         }
         let x: Vec<f32> = Vec.filled(64, 0.0f32)
         x[0] = 9.0f32
         x[32] = -9.0f32
         let y: Vec<f32> = Vec.filled(32, 0.0f32)
-        let room = Room.new(2, 32)
+        let room = hagel.Room.new(2, 32)
         audio_clipped(bytes, m, "test_audio", mut x, 2, mut room, mut y)
         assert x[0] == 3.0f32 && x[32] == -2.0f32
         assert y[0] == 5.0f32 && y[1] == -3.0f32
@@ -91,12 +91,12 @@ const AUDIO_FILE: str = "models/mmproj-embeddinggemma-2-Q8_0.gguf"
 test "first, middle and last sound tokens match Google with the same weights" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let b = std.sys.Fs.read(AUDIO_FILE)?
-        let m = open_model(b)
+        let m = hagel.open_model(b)
         m.media = true
         let answers = sound_answers()?
         let least = 1.0f32
         for (file, want) in [("first.wav", answers.first_tokens), ("noise.flac", answers.noise_tokens)] {
-            let samples = read_sound(std.sys.Fs.read("tests/sound/$file")?, 2)?
+            let samples = hagel.read_sound(std.sys.Fs.read("embeddinggemma-2/tests/sound/$file")?, 2, embeddinggemma_2.parts.MAX_SOUND_SECONDS)?
             let .Some(tokens) = listen(b, m, spectrum(samples), { => false }) else {
                 assert false
                 return
@@ -117,7 +117,7 @@ test "first, middle and last sound tokens match Google with the same weights" {
 test "listen emits one token for one frame and stops when the caller hangs up" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let b = std.sys.Fs.read(AUDIO_FILE)?
-        let m = open_model(b)
+        let m = hagel.open_model(b)
         m.media = true
         let one: Vec<f32> = Vec.filled(128, -1.0f32)
         let asked = 0u64

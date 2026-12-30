@@ -1,4 +1,4 @@
-namespace hagel
+namespace embeddinggemma_2
 
 /// Stands last in a program file that holds the media model too. Read as a length it would be larger than any file,
 /// and a file without media ends with a length, so neither can be taken for the other.
@@ -14,11 +14,11 @@ fn find_models(whole: [u8]) -> Place {
     if whole.len() < 8 { return none }
     let end = whole.len() - 8
     if whole[end..] != std.bytes.of_str(MEDIA_MARK) {
-        let size = le(whole, end, 8)
+        let size = hagel.le(whole, end, 8)
         return if size > end { none } else { Place { from: end - size, to: end, media_at: 0 } }
     }
     if end < 16 { return none }
-    let (text, media) = (le(whole, end - 16, 8), le(whole, end - 8, 8))
+    let (text, media) = (hagel.le(whole, end - 16, 8), hagel.le(whole, end - 8, 8))
     end = end - 16
     if text == 0 || media == 0 || media > end || text > end - media { return none }
     Place { from: end - media - text, to: end, media_at: text }
@@ -27,33 +27,13 @@ fn find_models(whole: [u8]) -> Place {
 /// A bare model file, as in the tests, is taken whole.
 fn model_bytes(map: std.ReadMap) -> [u8] from { map } {
     let whole = map.view_of()
-    if has_model(whole) { return whole }
+    if hagel.has_model(whole) { return whole }
     let place = find_models(whole)
     whole[place.from..place.to]
 }
 
-/// The model file mapped once for each request that can be worked on at a time; the memory is the same for them all.
-fn open_maps(fd: std.os.Fd, n: u64) -> Vec<std.ReadMap> needs { std.sys.Fs } fails { std.sys.IoError } {
-    let maps: Vec<std.ReadMap> = Vec.new_linear<std.ReadMap>()
-    errdefer close_maps(move maps)
-    for _ in 0..n { maps.push_linear(std.sys.Fs.mmap_ro_fd(fd)?) }
-    maps
-}
-
-fn close_maps(move maps: Vec<std.ReadMap>) { for map in move maps { let _ = (try std.ReadMap.close(move map)).ok() } }
-
-/// Lends a mapping that nobody else uses meanwhile. There are as many as there are workers.
-fn lend<R>(free: std.sync.Mutex<Vec<std.ReadMap>>, f: |std.ReadMap| -> R) -> R fails { std.NotFound } {
-    let .Some(map) = free.with({ mut v => (try v.pop_linear()).ok() }) else { fail std.NotFound {} }
-    let r = f(map)
-    free.with({ mut v => v.push_linear(move map) })
-    r
-}
-
-fn has_model(b: [u8]) -> bool { b.len() > 24 && b[0..4] == std.bytes.of_str("GGUF") }
-
 /// One line of JSON per text: the time, the token numbers and the embedding.
-fn print(b: [u8], m: Model, t: Tokens, texts: [str]) needs { std.sys.Stdio, std.tasks.Tasks } {
+fn print(b: [u8], m: hagel.Model, t: Tokens, texts: [str]) needs { std.sys.Stdio, std.tasks.Tasks } {
     for text in texts {
         let ids = tokenize(b, t, m, std.bytes.of_str(text))
         let start = std.perf.now_ns()
@@ -73,32 +53,32 @@ pub fn main() fails { std.sys.IoError } {
     provide { std.sys.Host, std.os.Libc, Sockets, std.tasks.PoolTasks, http.SseHub.None, http.PipeLane.None } {
         let fd = std.sys.Fs.open("/proc/self/exe", std.sys.OpenHow.Read)?
         defer std.sys.close_quiet(move fd)
-        let maps = open_maps(fd, std.tasks.Tasks.width())?
+        let maps = hagel.open_maps(fd, std.tasks.Tasks.width())?
         let media_at = find_models(maps[0].view_of()).media_at
-        if !has_model(model_bytes(maps[0])) || !has_model(model_bytes(maps[0])[media_at..]) {
-            log_error("no model in this file; build with ./build.sh")
+        if !hagel.has_model(model_bytes(maps[0])) || !hagel.has_model(model_bytes(maps[0])[media_at..]) {
+            hagel.log_error("no model in this file; build with ./build.sh")
             std.sys.Process.exit(2)
         }
-        let model = open_model(model_bytes(maps[0]), media_at)
+        let model = hagel.open_model(model_bytes(maps[0]), media_at)
         let tokens = open_tokens(model_bytes(maps[0]), model)
         let texts = std.os.args()
         if texts.len() == 0 {
             let free = std.sync.Mutex.new(move maps)
             let code = serve(free, model, tokens) catch {
                 std.sys.IoError { kind, path } => {
-                    log_error("cannot serve: ${std.sys.IoError { kind, path: path.clone() }}")
+                    hagel.log_error("cannot serve: ${std.sys.IoError { kind, path: path.clone() }}")
                     1u8
                 }
                 _ => {
-                    log_error("two calls have the same path")
+                    hagel.log_error("two calls have the same path")
                     1u8
                 }
             }
-            close_maps(std.sync.Mutex.into_inner(move free))
+            hagel.close_maps(std.sync.Mutex.into_inner(move free))
             std.sys.Process.exit(code)
         } else {
             print(model_bytes(maps[0]), model, tokens, texts)
-            close_maps(move maps)
+            hagel.close_maps(move maps)
         }
     }
 }

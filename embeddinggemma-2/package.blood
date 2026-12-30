@@ -1,0 +1,15 @@
+Package {
+    name: "embeddinggemma-2"
+    version: "0.1.0"
+    entry: "embeddinggemma_2.main"
+    ffi: Ffi { symbols: ["setsockopt"] }
+    deps: [
+        // Without allow_ffi Blood can leave cpu.c out.
+        Dep { name: "hagel", allow_ffi: true, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "audio", source: .Blood }
+        Dep { name: "metrics", source: .Blood }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "image", source: .Blood }
+    ]
+    test_deps: [Dep { name: "flac", source: .Blood }]
+}

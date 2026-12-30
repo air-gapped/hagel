@@ -1,13 +1,13 @@
-namespace hagel
+namespace embeddinggemma_2
 
 // The plain way to join a word, slow for a long one: looks through all pairs for each join. The right answers come from here.
 
 @derive(Copy)
 struct Piece { from: u64, len: u64 }
 
-fn pair(b: [u8], t: Tokens, m: Model, text: [u8], x: Piece, y: Piece) -> u32 { rank(b, t, m, text, Part { from: x.from, len: x.len, last: 0, next: 0 }, Part { from: y.from, len: y.len, last: 0, next: 0 }) }
+fn pair(b: [u8], t: Tokens, m: hagel.Model, text: [u8], x: Piece, y: Piece) -> u32 { rank(b, t, m, text, Part { from: x.from, len: x.len, last: 0, next: 0 }, Part { from: y.from, len: y.len, last: 0, next: 0 }) }
 
-fn join_slowly(b: [u8], t: Tokens, m: Model, text: [u8], mut out: Vec<u32>) {
+fn join_slowly(b: [u8], t: Tokens, m: hagel.Model, text: [u8], mut out: Vec<u32>) {
     let parts: Vec<Piece> = Vec.new()
     let i = 0u64
     while i < text.len() {
@@ -35,7 +35,7 @@ fn join_slowly(b: [u8], t: Tokens, m: Model, text: [u8], mut out: Vec<u32>) {
     }
 }
 
-fn differs(b: [u8], t: Tokens, m: Model, text: [u8]) -> bool {
+fn differs(b: [u8], t: Tokens, m: hagel.Model, text: [u8]) -> bool {
     let quick: Vec<u32> = Vec.new()
     let slow: Vec<u32> = Vec.new()
     join_word(b, t, m, text, mut quick)
@@ -68,7 +68,7 @@ fn next(mut seed: u64) -> u64 {
 test "a word is joined the same as the plain way does it" {
     provide { std.sys.Host } {
         let b = std.sys.Fs.read(MODEL)?
-        let m = open_model(b)
+        let m = hagel.open_model(b)
         let t = open_tokens(b, m)
         let seed = 2189u64
         let all: Vec<u32> = Vec.new()

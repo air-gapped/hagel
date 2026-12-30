@@ -1,4 +1,4 @@
-namespace hagel
+namespace embeddinggemma_2
 
 const AUDIO_SIDE: u64 = 1024
 const AUDIO_WIDE: u64 = 4096
@@ -9,9 +9,9 @@ const AUDIO_PROJECTION: u64 = 1536
 const AUDIO_TOKEN: u64 = 512
 const AUDIO_LIMIT: f32 = 10000000000.0f32
 
-fn audio_values(b: [u8], w: Tensor) -> Vec<f32> {
+fn audio_values(b: [u8], w: hagel.Tensor) -> Vec<f32> {
     let v: Vec<f32> = Vec.with_capacity(w.k * w.m)
-    for i in 0..w.k * w.m { v.push(real(b, w.at + i * 4)) }
+    for i in 0..w.k * w.m { v.push(hagel.real(b, w.at + i * 4)) }
     v
 }
 
@@ -19,11 +19,11 @@ fn audio_clip(mut x: [f32], low: f32, high: f32) {
     for i in 0..x.len() { x[i] = std.num.clamp(x[i], low, high) }
 }
 
-fn audio_bound(b: [u8], m: Model, name: str) -> f32 { real(b, m.tensors[m.find(name)].at) }
+fn audio_bound(b: [u8], m: hagel.Model, name: str) -> f32 { hagel.real(b, m.tensors[m.find(name)].at) }
 
-fn audio_clipped(b: [u8], m: Model, name: str, mut x: [f32], n: u64, mut room: Room, mut y: [f32]) needs { std.tasks.Tasks } {
+fn audio_clipped(b: [u8], m: hagel.Model, name: str, mut x: [f32], n: u64, mut room: hagel.Room, mut y: [f32]) needs { std.tasks.Tasks } {
     audio_clip(mut x, audio_bound(b, m, "$name.input_min"), audio_bound(b, m, "$name.input_max"))
-    times(b, m.tensors[m.find("$name.weight")], x, n, mut room, mut y)
+    hagel.times(b, m.tensors[m.find("$name.weight")], x, n, mut room, mut y)
     audio_clip(mut y, audio_bound(b, m, "$name.output_min"), audio_bound(b, m, "$name.output_max"))
 }
 
@@ -92,7 +92,7 @@ fn audio_subsample(x: [f32], bins: u64, channels: u64, weight: [f32], scale: [f3
             let cell = f * out_channels
             let mean = 0.0f32
             for c in 0..out_channels {
-                let value = dot(weight[c * kernel..c * kernel + kernel], patch)
+                let value = hagel.dot(weight[c * kernel..c * kernel + kernel], patch)
                 row[cell + c] = value
                 mean = mean + value
             }
@@ -111,24 +111,24 @@ fn audio_subsample(x: [f32], bins: u64, channels: u64, weight: [f32], scale: [f3
     out
 }
 
-fn audio_way_in(b: [u8], m: Model, spectrum: [f32], mut room: Room) -> Vec<f32> needs { std.tasks.Tasks } {
+fn audio_way_in(b: [u8], m: hagel.Model, spectrum: [f32], mut room: hagel.Room) -> Vec<f32> needs { std.tasks.Tasks } {
     let first = audio_subsample(spectrum, SOUND_BANDS, 1,
         audio_values(b, m.tensors[m.find("a.conv1d.0.weight")]),
-        numbers(b, m.tensors[m.find("a.conv1d.0.norm.weight")]))
+        hagel.numbers(b, m.tensors[m.find("a.conv1d.0.norm.weight")]))
     let second = audio_subsample(first, SOUND_BANDS / 2, 128,
         audio_values(b, m.tensors[m.find("a.conv1d.1.weight")]),
-        numbers(b, m.tensors[m.find("a.conv1d.1.norm.weight")]))
+        hagel.numbers(b, m.tensors[m.find("a.conv1d.1.norm.weight")]))
     let n = second.len() / AUDIO_SIDE
     let x: Vec<f32> = Vec.filled(second.len(), 0.0f32)
-    times(b, m.tensors[m.find("a.input_projection.weight")], second, n, mut room, mut x)
+    hagel.times(b, m.tensors[m.find("a.input_projection.weight")], second, n, mut room, mut x)
     x
 }
 
-fn audio_norm(b: [u8], m: Model, name: str, mut x: [f32]) needs { std.tasks.Tasks } {
-    norm(mut x, AUDIO_SIDE, numbers(b, m.tensors[m.find("$name.weight")]))
+fn audio_norm(b: [u8], m: hagel.Model, name: str, mut x: [f32]) needs { std.tasks.Tasks } {
+    hagel.norm(mut x, AUDIO_SIDE, hagel.numbers(b, m.tensors[m.find("$name.weight")]))
 }
 
-fn audio_limited_norm(b: [u8], m: Model, name: str, mut x: [f32]) needs { std.tasks.Tasks } {
+fn audio_limited_norm(b: [u8], m: hagel.Model, name: str, mut x: [f32]) needs { std.tasks.Tasks } {
     audio_clip(mut x, -AUDIO_LIMIT, AUDIO_LIMIT)
     audio_norm(b, m, name, mut x)
 }
@@ -136,23 +136,23 @@ fn audio_limited_norm(b: [u8], m: Model, name: str, mut x: [f32]) needs { std.ta
 fn audio_sigmoid(x: f32) -> f32 { 1.0f32 / (1.0f32 + (-x).exp()) }
 
 fn audio_silu(mut x: [f32]) needs { std.tasks.Tasks } {
-    std.tasks.par_for_chunks_mut(mut x, SHARE / 4) { _, mut some =>
+    std.tasks.par_for_chunks_mut(mut x, hagel.SHARE / 4) { _, mut some =>
         for i in 0..some.len() { some[i] = some[i] * audio_sigmoid(some[i]) }
     }
 }
 
-fn audio_feed(b: [u8], m: Model, block: str, suffix: str, mut x: [f32], mut room: Room) needs { std.tasks.Tasks } {
+fn audio_feed(b: [u8], m: hagel.Model, block: str, suffix: str, mut x: [f32], mut room: hagel.Room) needs { std.tasks.Tasks } {
     let n = x.len() / AUDIO_SIDE
     let side: Vec<f32> = Vec.filled(x.len(), 0.0f32)
     let wide: Vec<f32> = Vec.filled(n * AUDIO_WIDE, 0.0f32)
-    copy(mut side, x)
+    hagel.copy(mut side, x)
     audio_limited_norm(b, m, "$block.ffn_norm$suffix", mut side)
     audio_clipped(b, m, "$block.ffn_up$suffix", mut side, n, mut room, mut wide)
     audio_silu(mut wide)
     audio_clipped(b, m, "$block.ffn_down$suffix", mut wide, n, mut room, mut side)
     audio_limited_norm(b, m, "$block.ffn_post_norm$suffix", mut side)
     for i in 0..side.len() { side[i] = side[i] * 0.5f32 }
-    add(mut x, side)
+    hagel.add(mut x, side)
 }
 
 fn audio_attend(q: [f32], k: [f32], v: [f32], rel: [f32], mut y: [f32]) needs { std.tasks.Tasks } {
@@ -170,7 +170,7 @@ fn audio_attend(q: [f32], k: [f32], v: [f32], rel: [f32], mut y: [f32]) needs { 
                 for key in first..end {
                     let content = key * AUDIO_SIDE + head
                     let place = audio_relative_row(query, key) * AUDIO_SIDE + head
-                    let value = audio_softcap(dot(question, k[content..content + AUDIO_HEAD]) + dot(question, rel[place..place + AUDIO_HEAD]))
+                    let value = audio_softcap(hagel.dot(question, k[content..content + AUDIO_HEAD]) + hagel.dot(question, rel[place..place + AUDIO_HEAD]))
                     score[key - first] = value
                     high = std.num.max(high, value)
                 }
@@ -191,21 +191,21 @@ fn audio_attend(q: [f32], k: [f32], v: [f32], rel: [f32], mut y: [f32]) needs { 
     }
 }
 
-fn audio_attention(b: [u8], m: Model, block: str, positions: [f32], mut x: [f32], mut room: Room) needs { std.tasks.Tasks } {
+fn audio_attention(b: [u8], m: hagel.Model, block: str, positions: [f32], mut x: [f32], mut room: hagel.Room) needs { std.tasks.Tasks } {
     let n = x.len() / AUDIO_SIDE
     let side: Vec<f32> = Vec.filled(x.len(), 0.0f32)
     let in_row: Vec<f32> = Vec.filled(x.len(), 0.0f32)
     let q: Vec<f32> = Vec.filled(x.len(), 0.0f32)
     let k: Vec<f32> = Vec.filled(x.len(), 0.0f32)
     let v: Vec<f32> = Vec.filled(x.len(), 0.0f32)
-    copy(mut side, x)
+    hagel.copy(mut side, x)
     audio_limited_norm(b, m, "$block.attn_pre_norm", mut side)
-    copy(mut in_row, side)
+    hagel.copy(mut in_row, side)
     audio_clipped(b, m, "$block.attn_q", mut in_row, n, mut room, mut q)
-    copy(mut in_row, side)
+    hagel.copy(mut in_row, side)
     audio_clipped(b, m, "$block.attn_k", mut in_row, n, mut room, mut k)
     audio_clipped(b, m, "$block.attn_v", mut side, n, mut room, mut v)
-    let scale = numbers(b, m.tensors[m.find("$block.per_dim_scale.weight")])
+    let scale = hagel.numbers(b, m.tensors[m.find("$block.per_dim_scale.weight")])
     let q_scale = 1.0f32 / (AUDIO_HEAD.to_f32().sqrt() * 2.0f32.ln())
     let k_scale = 1.0f32.exp().log1p() / 2.0f32.ln()
     // The GGUF already holds the softplus of each learned strength.
@@ -215,19 +215,19 @@ fn audio_attention(b: [u8], m: Model, block: str, positions: [f32], mut x: [f32]
         k[i] = k[i] * k_scale
     }
     let rel: Vec<f32> = Vec.filled(positions.len(), 0.0f32)
-    times(b, m.tensors[m.find("$block.attn_k_rel.weight")], positions, AUDIO_PAST + 1, mut room, mut rel)
+    hagel.times(b, m.tensors[m.find("$block.attn_k_rel.weight")], positions, AUDIO_PAST + 1, mut room, mut rel)
     audio_attend(q, k, v, rel, mut side)
     audio_clipped(b, m, "$block.attn_out", mut side, n, mut room, mut q)
     audio_limited_norm(b, m, "$block.attn_post_norm", mut q)
-    add(mut x, q)
+    hagel.add(mut x, q)
 }
 
-fn audio_convolution(b: [u8], m: Model, block: str, mut x: [f32], mut room: Room) needs { std.tasks.Tasks } {
+fn audio_convolution(b: [u8], m: hagel.Model, block: str, mut x: [f32], mut room: hagel.Room) needs { std.tasks.Tasks } {
     let n = x.len() / AUDIO_SIDE
     let side: Vec<f32> = Vec.filled(x.len(), 0.0f32)
     let gated: Vec<f32> = Vec.filled(x.len(), 0.0f32)
     let pair: Vec<f32> = Vec.filled(2 * x.len(), 0.0f32)
-    copy(mut side, x)
+    hagel.copy(mut side, x)
     audio_norm(b, m, "$block.conv_norm", mut side)
     audio_clipped(b, m, "$block.conv_pw1", mut side, n, mut room, mut pair)
     std.tasks.par_for_chunks_mut(mut gated, 16 * AUDIO_SIDE) { part, mut out =>
@@ -241,10 +241,10 @@ fn audio_convolution(b: [u8], m: Model, block: str, mut x: [f32], mut room: Room
     audio_limited_norm(b, m, "$block.norm_conv", mut side)
     audio_silu(mut side)
     audio_clipped(b, m, "$block.conv_pw2", mut side, n, mut room, mut gated)
-    add(mut x, gated)
+    hagel.add(mut x, gated)
 }
 
-fn audio_layer(b: [u8], m: Model, layer: u64, positions: [f32], mut x: [f32], mut room: Room) needs { std.tasks.Tasks } {
+fn audio_layer(b: [u8], m: hagel.Model, layer: u64, positions: [f32], mut x: [f32], mut room: hagel.Room) needs { std.tasks.Tasks } {
     let block = "a.blk.$layer"
     audio_feed(b, m, block, "", mut x, mut room)
     audio_attention(b, m, block, positions, mut x, mut room)
@@ -253,13 +253,13 @@ fn audio_layer(b: [u8], m: Model, layer: u64, positions: [f32], mut x: [f32], mu
     audio_limited_norm(b, m, "$block.ln2", mut x)
 }
 
-fn audio_encode(b: [u8], m: Model, spectrum: [f32], gone: || -> bool) -> Option<Vec<f32>> needs { std.tasks.Tasks } {
+fn audio_encode(b: [u8], m: hagel.Model, spectrum: [f32], gone: || -> bool) -> Option<Vec<f32>> needs { std.tasks.Tasks } {
     if !m.media || spectrum.len() == 0 || spectrum.len() % SOUND_BANDS != 0 { return .None }
     for band in spectrum { if !band.is_finite() { return .None } }
 
     let n = sound_rows(spectrum.len() / SOUND_BANDS)
     // Even the shortest sound multiplies all 13 relative positions.
-    let room = Room.new(std.num.max(n, AUDIO_PAST + 1), AUDIO_WIDE)
+    let room = hagel.Room.new(std.num.max(n, AUDIO_PAST + 1), AUDIO_WIDE)
     let x = audio_way_in(b, m, spectrum, mut room)
     let positions = audio_positions()
     for layer in 0..AUDIO_LAYERS {
@@ -269,26 +269,26 @@ fn audio_encode(b: [u8], m: Model, spectrum: [f32], gone: || -> bool) -> Option<
     .Some(x)
 }
 
-fn audio_tokens(b: [u8], m: Model, x: [f32]) -> Vec<f32> needs { std.tasks.Tasks } {
+fn audio_tokens(b: [u8], m: hagel.Model, x: [f32]) -> Vec<f32> needs { std.tasks.Tasks } {
     let n = x.len() / AUDIO_SIDE
-    let room = Room.new(n, AUDIO_PROJECTION)
+    let room = hagel.Room.new(n, AUDIO_PROJECTION)
     let wide: Vec<f32> = Vec.filled(n * AUDIO_PROJECTION, 0.0f32)
-    times(b, m.tensors[m.find("a.pre_encode.out.weight")], x, n, mut room, mut wide)
-    let bias = numbers(b, m.tensors[m.find("a.pre_encode.out.bias")])
+    hagel.times(b, m.tensors[m.find("a.pre_encode.out.weight")], x, n, mut room, mut wide)
+    let bias = hagel.numbers(b, m.tensors[m.find("a.pre_encode.out.bias")])
     std.tasks.par_for_chunks_mut(mut wide, AUDIO_PROJECTION * 16) { _, mut part =>
         for t in 0..part.len() / AUDIO_PROJECTION {
             let at = t * AUDIO_PROJECTION
-            add(mut part[at..at + AUDIO_PROJECTION], bias)
+            hagel.add(mut part[at..at + AUDIO_PROJECTION], bias)
         }
     }
-    norm(mut wide, AUDIO_PROJECTION, [])
+    hagel.norm(mut wide, AUDIO_PROJECTION, [])
     let tokens: Vec<f32> = Vec.filled(n * AUDIO_TOKEN, 0.0f32)
-    times(b, m.tensors[m.find("mm.a.input_projection.weight")], wide, n, mut room, mut tokens)
+    hagel.times(b, m.tensors[m.find("mm.a.input_projection.weight")], wide, n, mut room, mut tokens)
     tokens
 }
 
 /// The real sound tokens, 512 numbers each. Asks gone before each layer.
-fn listen(b: [u8], m: Model, spectrum: [f32], gone: || -> bool) -> Option<Vec<f32>> needs { std.tasks.Tasks } {
+fn listen(b: [u8], m: hagel.Model, spectrum: [f32], gone: || -> bool) -> Option<Vec<f32>> needs { std.tasks.Tasks } {
     let .Some(x) = audio_encode(b, m, spectrum, gone) else { return .None }
     .Some(audio_tokens(b, m, x))
 }

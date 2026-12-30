@@ -1,0 +1,21 @@
+namespace hagel
+
+/// The model file mapped once for each request that can be worked on at a time; the memory is the same for them all.
+pub fn open_maps(fd: std.os.Fd, n: u64) -> Vec<std.ReadMap> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let maps: Vec<std.ReadMap> = Vec.new_linear<std.ReadMap>()
+    errdefer close_maps(move maps)
+    for _ in 0..n { maps.push_linear(std.sys.Fs.mmap_ro_fd(fd)?) }
+    maps
+}
+
+pub fn close_maps(move maps: Vec<std.ReadMap>) { for map in move maps { let _ = (try std.ReadMap.close(move map)).ok() } }
+
+/// Lends a mapping that nobody else uses meanwhile. There are as many as there are workers.
+pub fn lend<R>(free: std.sync.Mutex<Vec<std.ReadMap>>, f: |std.ReadMap| -> R) -> R fails { std.NotFound } {
+    let .Some(map) = free.with({ mut v => (try v.pop_linear()).ok() }) else { fail std.NotFound {} }
+    let r = f(map)
+    free.with({ mut v => v.push_linear(move map) })
+    r
+}
+
+pub fn has_model(b: [u8]) -> bool { b.len() > 24 && b[0..4] == std.bytes.of_str("GGUF") }

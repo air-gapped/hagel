@@ -1,9 +1,9 @@
-namespace hagel
+namespace embeddinggemma_2
 
-fn parts_of(text: str) -> Vec<hagel.parts.Part> fails { Wrong } { hagel.parts.read_parts(std.json.Cursor.new(text))? }
+fn parts_of(text: str) -> Vec<embeddinggemma_2.parts.Part> fails { hagel.Wrong } { embeddinggemma_2.parts.read_parts(std.json.Cursor.new(text))? }
 
-fn read_picture(url: [u8], at: u64) -> Picture fails { Wrong } {
-    picture_file(hagel.parts.picture_bytes(url, "input")?, at)?
+fn read_picture(url: [u8], at: u64) -> Picture fails { hagel.Wrong } {
+    picture_file(embeddinggemma_2.parts.picture_bytes(url, "input")?, at)?
 }
 
 fn refused_part(text: str, at: str, advice: str) needs { std.test.Asserts } {
@@ -15,7 +15,7 @@ fn refused_part(text: str, at: str, advice: str) needs { std.test.Asserts } {
     assert w.param == at
     assert w.say.contains(advice)
     assert !w.say.contains("caller-secret")
-    let reply = refuse(400, w)
+    let reply = hagel.refuse(400, w)
     assert reply.status == 400
     assert reply.body is .Text(body) && body.contains("invalid_request_error") && !body.contains("caller-secret")
 }
@@ -40,7 +40,7 @@ test "parts keep all kinds and frames in caller order without opening files" {
     let video = test_video("${TEST_VIDEO_URL}/9gB,/9gC")
     let input = message([text_part("first"), TEST_PICTURE, audio, video, text_part("last")])
     let content = std.json.Cursor.new(input).field("input")?.index(0)?.field("content")?
-    let p = hagel.parts.read_parts(content)?
+    let p = embeddinggemma_2.parts.read_parts(content)?
     assert p.len() == 5
     assert p[0] is .Text(s) && s == "first"
     assert p[1] is .Picture(b) && b.len() == 4 && b[0] == 137 && b[3] == 71
@@ -149,10 +149,10 @@ fn media_test_host(started: std.sync.Channel<http.ServerHandle>) needs { std.sys
     }
     let fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
     defer std.sys.close_quiet(move fd)
-    let maps = open_maps(fd, 1)?
+    let maps = hagel.open_maps(fd, 1)?
     let t = open_tokens(model_bytes(maps[0]), m)
     let free = std.sync.Mutex.new(move maps)
-    defer close_maps(std.sync.Mutex.into_inner(move free))
+    defer hagel.close_maps(std.sync.Mutex.into_inner(move free))
     let limits = limits_for(true)
     let pool = open_pool(1, limits)?
     defer pool.release()
@@ -205,7 +205,7 @@ fn post_media(parts: Vec<str>) -> Reply needs { std.sys.Host, std.os.Libc, Socke
     assert reply.data.len() == 1
     let v = reply.data[0].embedding
     assert v.len() == 768
-    let length = dot(v, v)
+    let length = hagel.dot(v, v)
     assert length > 0.99f32 && length < 1.01f32
     reply
 }
@@ -237,7 +237,7 @@ struct SoundAnswers {
 
 // Google's float32 code with both Q8 GGUFs loaded, plus full-weight vectors.
 fn sound_answers() -> SoundAnswers needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
-    std.json.decode<SoundAnswers>(std.sys.Fs.read_text("tests/sound.json")?)?
+    std.json.decode<SoundAnswers>(std.sys.Fs.read_text("embeddinggemma-2/tests/sound.json")?)?
 }
 
 fn sound_part(file: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -249,7 +249,7 @@ const SOUND_COSINE: f32 = 0.9995f32
 
 fn sound_cosine(label: str, got: [f32], want: [f32]) -> f32 needs { std.sys.Stdio, std.test.Asserts } {
     assert got.len() == want.len() && want.len() > 0
-    let cosine = dot(got, want) / (dot(got, got) * dot(want, want)).sqrt()
+    let cosine = hagel.dot(got, want) / (hagel.dot(got, got) * hagel.dot(want, want)).sqrt()
     std.sys.Stdio.eprintln("$label cosine $cosine")
     assert cosine.is_finite()
     cosine
@@ -265,7 +265,7 @@ test "HTTP sound embeddings match Google with the same weights" {
         for want in answers.calls {
             let parts: Vec<str> = []
             if want.before.len() > 0 { parts.push(text_part(want.before)) }
-            parts.push(sound_part("tests/sound/${want.file}")?)
+            parts.push(sound_part("embeddinggemma-2/tests/sound/${want.file}")?)
             if want.after.len() > 0 { parts.push(text_part(want.after)) }
             let reply = post_media(parts)?
             assert reply.usage.prompt_tokens == want.prompt_tokens
@@ -297,7 +297,7 @@ test "sound with a bad sample is refused before a bad picture is decoded" {
         let sound = Sound { file: move file, samples: [], at: 1, tokens: 0, param: "sound" }
         let picture = Picture { file: [], at: 1, tokens: 0, way: 1, size: (1, 1), budget: PICTURE_BUDGET, param: "picture" }
         let param = try { let _ = embed_mixed(b, m, [FIRST_TOKEN, LAST_TOKEN], [move picture], .Some(move sound), { => false })?; "" } catch {
-            Wrong { param, .. } => param
+            hagel.Wrong { param, .. } => param
         }
         assert param == "sound"
     }
@@ -307,7 +307,7 @@ test "sound stops before the next hearing layer when the caller hangs up" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let (b, m) = both()?
         let t = open_tokens(b, m)
-        let body = message([sound_part("tests/sound/first.wav")?])
+        let body = message([sound_part("embeddinggemma-2/tests/sound/first.wav")?])
         // Three checks before listen, then stop before its second layer.
         for stop in [0u64, 5] {
             let order = read_order(b, m, t, body, { => false })?
@@ -349,7 +349,7 @@ test "HTTP logs 499 for a caller who hangs up during sound and serves the next c
 
 test "HTTP logs sounds and frames when present" {
     provide { std.sys.Host, std.os.Libc, Sockets, std.tasks.PoolTasks } {
-        let audio = sound_part("tests/sound/first.wav")?
+        let audio = sound_part("embeddinggemma-2/tests/sound/first.wav")?
         let frame = frame_text("tiny-frame-0.jpg")?
         provide { std.sys.Stdio.Capture } {
             let reply = media_reply(message([audio, test_video("$TEST_VIDEO_URL$frame,$frame")]))
@@ -367,13 +367,13 @@ test "sound slots match Google's row before the model runs" {
         let (b, m) = both()?
         let t = open_tokens(b, m)
         let want = sound_answers()?.first_ids
-        let part = sound_part("tests/sound/first.wav")?
+        let part = sound_part("embeddinggemma-2/tests/sound/first.wav")?
         let order = read_order(b, m, t, std.bytes.of_str(message([part.clone()])), { => false })?
         assert order.ids.len() == 1 && order.ids[0] == want
         assert order.texts() == 0 && order.tokens == want.len()
         let label = std.bytes.of_str(message([text_part("boat ".repeat(8192)), part]))
         let refusal = try { let _ = read_order(b, m, t, label, { => false })?; "" } catch {
-            Wrong { say, .. } => say
+            hagel.Wrong { say, .. } => say
             std.json.Bad { .. } => "bad JSON"
         }
         assert refusal.contains("longer than 8192 tokens")

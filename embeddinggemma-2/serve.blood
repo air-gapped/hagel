@@ -1,4 +1,4 @@
-namespace hagel
+namespace embeddinggemma_2
 
 const NAME: str = "embeddinggemma-2"
 const MODEL_ORIGIN: str = "google/embeddinggemma-2"
@@ -22,26 +22,13 @@ const EMBEDDINGS: u32 = 2
 const HEALTH: u32 = 3
 const METRICS: u32 = 4
 
-/// What the caller did wrong, said the way OpenAI says it.
-pub struct Wrong { say: str, param: str }
-
-@derive(std.Json)
-struct Problem { message: str, type: str, param: str, code: Option<str> }
-
-@derive(std.Json)
-struct Problems { error: Problem }
-
-fn refuse(status: u16, w: Wrong) -> http.Response {
-    http.Response.json(status, Problems { error: Problem { message: w.say.clone(), type: if status < 500 { "invalid_request_error" } else { "server_error" }, param: w.param.clone(), code: .None } })
-}
-
-fn overloaded() -> http.Response { refuse(503, wrong("hagel has as much to do as it can hold: try again in a second", "input")).with_header("Retry-After", "1") }
+fn overloaded() -> http.Response { hagel.refuse(503, hagel.wrong("hagel has as much to do as it can hold: try again in a second", "input")).with_header("Retry-After", "1") }
 
 fn wait_expired(ns: u64) -> http.Response {
-    refuse(503, wrong("the call waited ${ns / 1_000_000} ms in the queue: try again in a second", "input")).with_header("Retry-After", "1")
+    hagel.refuse(503, hagel.wrong("the call waited ${ns / 1_000_000} ms in the queue: try again in a second", "input")).with_header("Retry-After", "1")
 }
 
-fn too_large(most: u64) -> http.Response { refuse(413, wrong("a call may hold $most bytes: send less in one call", "input")) }
+fn too_large(most: u64) -> http.Response { hagel.refuse(413, hagel.wrong("a call may hold $most bytes: send less in one call", "input")) }
 
 /// The same answer, for a caller http has not heard to the end.
 fn on_the_wire(r: http.Response) -> str {
@@ -55,9 +42,7 @@ struct Order { ids: Vec<Vec<u32>>, pictures: Vec<Picture> = [], sound: Option<So
 
 struct Sound { file: Vec<u8>, samples: Vec<f32>, at: u64, tokens: u64, param: str }
 
-fn wrong(say: str, param: str) -> Wrong { Wrong { say: say.clone(), param: param.clone() } }
-
-fn Model.takes(m: Model) -> str { if m.media { TEXT_AND_MEDIA } else { ONLY_TEXT } }
+fn takes(m: hagel.Model) -> str { if m.media { TEXT_AND_MEDIA } else { ONLY_TEXT } }
 
 /// Looks at the first input's part types without reading any media data.
 fn has_media(body: [u8]) -> bool fails { std.json.Bad } {
@@ -78,35 +63,35 @@ fn has_media(body: [u8]) -> bool fails { std.json.Bad } {
 }
 
 /// Checks one input as soon as its numbers are made, so that a call holds little more than MAX_CALL_TOKENS of them.
-fn Order.add(mut o: Order, move list: Vec<u32>, gone: || -> bool) fails { Wrong } {
-    if gone() { fail wrong(HUNG_UP, "") }
+fn Order.add(mut o: Order, move list: Vec<u32>, gone: || -> bool) fails { hagel.Wrong } {
+    if gone() { fail hagel.wrong(HUNG_UP, "") }
     o.tokens += list.len()
-    if o.tokens > MAX_CALL_TOKENS { fail wrong("all inputs of a call together are longer than 300,000 tokens: send them in several calls", "input") }
-    if list.len() == 0 { fail wrong("an input is empty", "input") }
-    if list.len() > MAX_TOKENS { fail wrong("an input is longer than $MAX_TOKENS tokens", "input") }
+    if o.tokens > MAX_CALL_TOKENS { fail hagel.wrong("all inputs of a call together are longer than 300,000 tokens: send them in several calls", "input") }
+    if list.len() == 0 { fail hagel.wrong("an input is empty", "input") }
+    if list.len() > MAX_TOKENS { fail hagel.wrong("an input is longer than $MAX_TOKENS tokens", "input") }
     // Numbers from another tokenizer would give a wrong embedding without a word.
     if list.len() < 3 || list[0] != FIRST_TOKEN || list[list.len() - 1] != LAST_TOKEN {
-        fail wrong("token numbers must begin with $FIRST_TOKEN and end with $LAST_TOKEN, with something between: send the text itself, or numbers from this model's own tokenizer with its first and last token", "input")
+        fail hagel.wrong("token numbers must begin with $FIRST_TOKEN and end with $LAST_TOKEN, with something between: send the text itself, or numbers from this model's own tokenizer with its first and last token", "input")
     }
     o.ids.push(move list)
 }
 
 /// "input" is a text, a list of texts, a list of token numbers, a list of such lists, or a list of one message.
-fn read_order(b: [u8], m: Model, t: Tokens, body: [u8], gone: || -> bool) -> Order fails { Wrong, std.json.Bad } {
+fn read_order(b: [u8], m: hagel.Model, t: Tokens, body: [u8], gone: || -> bool) -> Order fails { hagel.Wrong, std.json.Bad } {
     let c = std.json.Cursor.new(body)
-    if !(c.kind()? is .Object) { fail wrong("the body must be a JSON object", "body") }
+    if !(c.kind()? is .Object) { fail hagel.wrong("the body must be a JSON object", "body") }
     let name = c.str_or("model", NAME)?
-    if name != NAME { fail wrong("this server has only the model $NAME", "model") }
+    if name != NAME { fail hagel.wrong("this server has only the model $NAME", "model") }
     let size = c.opt_u64("dimensions")? ?? 768
-    if !(size == 768 || size == 512 || size == 256 || size == 128) { fail wrong("dimensions must be 768, 512, 256 or 128", "dimensions") }
+    if !(size == 768 || size == 512 || size == 256 || size == 128) { fail hagel.wrong("dimensions must be 768, 512, 256 or 128", "dimensions") }
     let format = c.str_or("encoding_format", "float")?
-    if format != "float" && format != "base64" { fail wrong("encoding_format must be float or base64", "encoding_format") }
+    if format != "float" && format != "base64" { fail hagel.wrong("encoding_format must be float or base64", "encoding_format") }
     let .Some(input) = c.opt_field("input")? else {
         // As vLLM takes them.
         if c.opt_field("messages")? is .Some(_) {
-            fail wrong(if m.media { "this server does not read messages: put the message in input" } else { ONLY_TEXT }, "messages")
+            fail hagel.wrong(if m.media { "this server does not read messages: put the message in input" } else { ONLY_TEXT }, "messages")
         }
-        fail wrong("input is missing", "input")
+        fail hagel.wrong("input is missing", "input")
     }
     let o = Order { ids: Vec.new(), size, base64: format == "base64" }
     let message = false
@@ -116,8 +101,8 @@ fn read_order(b: [u8], m: Model, t: Tokens, body: [u8], gone: || -> bool) -> Ord
             let each = input
             let numbers: Vec<u32> = Vec.new()
             while each.next_elem()? is .Some(one) {
-                if message { fail wrong(ALONE, "input") }
-                if o.ids.len() == MAX_TEXTS || numbers.len() > MAX_TOKENS { fail wrong("too many items in input", "input") }
+                if message { fail hagel.wrong(ALONE, "input") }
+                if o.ids.len() == MAX_TEXTS || numbers.len() > MAX_TOKENS { fail hagel.wrong("too many items in input", "input") }
                 match one.kind()? {
                     .Str => o.add(text_ids(b, m, t, one.as_str()?)?, gone)?
                     .Number => numbers.push(token(one)?)
@@ -125,29 +110,29 @@ fn read_order(b: [u8], m: Model, t: Tokens, body: [u8], gone: || -> bool) -> Ord
                         let inner = one
                         let list: Vec<u32> = Vec.new()
                         while inner.next_elem()? is .Some(n) {
-                            if list.len() > MAX_TOKENS { fail wrong("an input is longer than $MAX_TOKENS tokens", "input") }
+                            if list.len() > MAX_TOKENS { fail hagel.wrong("an input is longer than $MAX_TOKENS tokens", "input") }
                             list.push(token(n)?)
                         }
                         o.add(move list, gone)?
                     }
                     .Object => {
-                        if !m.media { fail wrong(ONLY_TEXT, "input") }
-                        if o.ids.len() + numbers.len() > 0 { fail wrong(ALONE, "input") }
+                        if !m.media { fail hagel.wrong(ONLY_TEXT, "input") }
+                        if o.ids.len() + numbers.len() > 0 { fail hagel.wrong(ALONE, "input") }
                         message = true
                         let ids = read_message(b, m, t, one, mut o, gone)?
                         o.add(move ids, gone)?
                     }
-                    _ => fail wrong(m.takes(), "input")
+                    _ => fail hagel.wrong(takes(m), "input")
                 }
             }
             if numbers.len() > 0 {
-                if o.ids.len() > 0 { fail wrong("input mixes text and numbers", "input") }
+                if o.ids.len() > 0 { fail hagel.wrong("input mixes text and numbers", "input") }
                 o.add(move numbers, gone)?
             }
         }
-        _ => fail wrong(m.takes(), "input")
+        _ => fail hagel.wrong(takes(m), "input")
     }
-    if o.ids.len() == 0 { fail wrong("input is empty", "input") }
+    if o.ids.len() == 0 { fail hagel.wrong("input is empty", "input") }
     o
 }
 
@@ -159,9 +144,9 @@ fn Order.texts(o: Order) -> u64 {
     if media > 0 && o.tokens == media + 2 { 0 } else { o.ids.len() }
 }
 
-fn Order.add_picture(mut o: Order, mut ids: Vec<u32>, move picture: Picture, token: u32) fails { Wrong } {
+fn Order.add_picture(mut o: Order, mut ids: Vec<u32>, move picture: Picture, token: u32) fails { hagel.Wrong } {
     // Leave room for both marks and the message's last token.
-    if ids.len() + picture.tokens + 3 > MAX_TOKENS { fail wrong("an input is longer than $MAX_TOKENS tokens", "input") }
+    if ids.len() + picture.tokens + 3 > MAX_TOKENS { fail hagel.wrong("an input is longer than $MAX_TOKENS tokens", "input") }
     ids.push(PICTURE_START)
     for _ in 0..picture.tokens { ids.push(token) }
     ids.push(PICTURE_END)
@@ -169,16 +154,16 @@ fn Order.add_picture(mut o: Order, mut ids: Vec<u32>, move picture: Picture, tok
 }
 
 /// Read words that touch as one text. Media part them and leave slots at their places.
-fn read_message(b: [u8], m: Model, t: Tokens, c: std.json.Cursor, mut order: Order, gone: || -> bool) -> Vec<u32> fails { Wrong, std.json.Bad } {
-    if c.str_or("role", "user")? != "user" { fail wrong("role must be user, or left out", "input") }
-    let .Some(content) = c.opt_field("content")? else { fail wrong(TEXT_AND_MEDIA, "input") }
-    if !(content.kind()? is .Array) { fail wrong(TEXT_AND_MEDIA, "input") }
-    let parts = hagel.parts.read_parts(content)?
+fn read_message(b: [u8], m: hagel.Model, t: Tokens, c: std.json.Cursor, mut order: Order, gone: || -> bool) -> Vec<u32> fails { hagel.Wrong, std.json.Bad } {
+    if c.str_or("role", "user")? != "user" { fail hagel.wrong("role must be user, or left out", "input") }
+    let .Some(content) = c.opt_field("content")? else { fail hagel.wrong(TEXT_AND_MEDIA, "input") }
+    if !(content.kind()? is .Array) { fail hagel.wrong(TEXT_AND_MEDIA, "input") }
+    let parts = embeddinggemma_2.parts.read_parts(content)?
     let ids: Vec<u32> = [FIRST_TOKEN]
     let words = ""
     let i = 0u64
     for part in move parts {
-        if gone() { fail wrong(HUNG_UP, "") }
+        if gone() { fail hagel.wrong(HUNG_UP, "") }
         i += 1
         if part is .Text(text) {
             check_text(m, text)?
@@ -195,8 +180,8 @@ fn read_message(b: [u8], m: Model, t: Tokens, c: std.json.Cursor, mut order: Ord
             }
             .Sound(file) => {
                 let param = "input[0].content[${i - 1}].input_audio.data"
-                let most = hagel.parts.MAX_SOUND_SECONDS
-                let length = sound_length(file, most) catch { WrongSound { say } => fail wrong(say, param) }
+                let most = embeddinggemma_2.parts.MAX_SOUND_SECONDS
+                let length = hagel.sound_length(file, most) catch { hagel.WrongSound { say } => fail hagel.wrong(say, param) }
                 let samples: Vec<f32> = if length is .None { request_samples(file, param)? } else { [] }
                 let tokens = sound_rows(sound_frames(length ?? samples.len()))
                 let keep = if length is .None { [] } else { move file }
@@ -209,10 +194,10 @@ fn read_message(b: [u8], m: Model, t: Tokens, c: std.json.Cursor, mut order: Ord
                 let param = "input[0].content[${i - 1}].video_url.url"
                 let size: Option<(u32, u32)> = .None
                 for frame in move frames {
-                    if gone() { fail wrong(HUNG_UP, "") }
+                    if gone() { fail hagel.wrong(HUNG_UP, "") }
                     let picture = picture_file(move frame, ids.len() + 1, FRAME_BUDGET, param)?
                     if size is .Some(want) && want != picture.size {
-                        fail wrong("send JPEG frames of the same size after turning them upright", param)
+                        fail hagel.wrong("send JPEG frames of the same size after turning them upright", param)
                     }
                     size = .Some(picture.size)
                     order.add_picture(mut ids, move picture, VIDEO_TOKEN)?
@@ -222,16 +207,17 @@ fn read_message(b: [u8], m: Model, t: Tokens, c: std.json.Cursor, mut order: Ord
         }
     }
     add_text(b, t, m, std.bytes.of_str(words), mut ids)
-    if ids.len() == 1 { fail wrong("an input is empty", "input") }
+    if ids.len() == 1 { fail hagel.wrong("an input is empty", "input") }
     ids.push(LAST_TOKEN)
     ids
 }
 
-fn request_samples(file: [u8], param: str) -> Vec<f32> fails { Wrong } {
-    read_sound(file, hagel.parts.MAX_SOUND_SECONDS) catch { WrongSound { say } => fail wrong(say, param) }
+fn request_samples(file: [u8], param: str) -> Vec<f32> fails { hagel.Wrong } {
+    let most = embeddinggemma_2.parts.MAX_SOUND_SECONDS
+    hagel.read_sound(file, most, most) catch { hagel.WrongSound { say } => fail hagel.wrong(say, param) }
 }
 
-fn embed_mixed(b: [u8], m: Model, ids: [u32], move pictures: Vec<Picture>, move sound: Option<Sound>, gone: || -> bool) -> Option<Vec<f32>> needs { std.tasks.Tasks } fails { Wrong } {
+fn embed_mixed(b: [u8], m: hagel.Model, ids: [u32], move pictures: Vec<Picture>, move sound: Option<Sound>, gone: || -> bool) -> Option<Vec<f32>> needs { std.tasks.Tasks } fails { hagel.Wrong } {
     let ready_sound: Option<Sound> = if move sound is .Some(s) {
         if gone() { return .None }
         if s.samples.len() == 0 { s.samples = request_samples(s.file, s.param)? }
@@ -243,7 +229,7 @@ fn embed_mixed(b: [u8], m: Model, ids: [u32], move pictures: Vec<Picture>, move 
     for p in move pictures {
         if gone() { return .None }
         let .Some(seen) = see(b, m, p, gone)? else { return .None }
-        copy(mut x[p.at * 512..(p.at + p.tokens) * 512], seen)
+        hagel.copy(mut x[p.at * 512..(p.at + p.tokens) * 512], seen)
     }
     if move ready_sound is .Some(s) {
         if gone() { return .None }
@@ -252,38 +238,38 @@ fn embed_mixed(b: [u8], m: Model, ids: [u32], move pictures: Vec<Picture>, move 
             (spectrum(samples), at, tokens, move param)
         }
         if sound_rows(bands.len() / SOUND_BANDS) != tokens {
-            fail wrong("The sound does not match the length in its header.", param)
+            fail hagel.wrong("The sound does not match the length in its header.", param)
         }
         if tokens > 0 {
             if gone() { return .None }
             let .Some(heard) = listen(b, m, bands, gone) else { return .None }
-            if heard.len() != tokens * 512 { fail wrong("The sound does not match the length in its header.", param) }
-            copy(mut x[at * 512..(at + tokens) * 512], heard)
+            if heard.len() != tokens * 512 { fail hagel.wrong("The sound does not match the length in its header.", param) }
+            hagel.copy(mut x[at * 512..(at + tokens) * 512], heard)
         }
     }
     embed_rows(b, m, move x, gone)
 }
 
-fn token(c: std.json.Cursor) -> u32 fails { Wrong, std.json.Bad } {
+fn token(c: std.json.Cursor) -> u32 fails { hagel.Wrong, std.json.Bad } {
     let n = c.as_u64()?
-    if n >= 262_144 { fail wrong("a token number is 262,144 or higher", "input") }
+    if n >= 262_144 { fail hagel.wrong("a token number is 262,144 or higher", "input") }
     n.to_u32()
 }
 
-fn text_ids(b: [u8], m: Model, t: Tokens, text: str) -> Vec<u32> fails { Wrong } {
-    if text.len() == 0 { fail wrong("an input is empty", "input") }
+fn text_ids(b: [u8], m: hagel.Model, t: Tokens, text: str) -> Vec<u32> fails { hagel.Wrong } {
+    if text.len() == 0 { fail hagel.wrong("an input is empty", "input") }
     check_text(m, text)?
     check_length(text)?
     tokenize(b, t, m, std.bytes.of_str(text))
 }
 
-fn check_length(text: str) fails { Wrong } { if text.len() > MAX_BYTES { fail wrong("an input is longer than $MAX_BYTES bytes", "input") } }
+fn check_length(text: str) fails { hagel.Wrong } { if text.len() > MAX_BYTES { fail hagel.wrong("an input is longer than $MAX_BYTES bytes", "input") } }
 
-fn check_text(m: Model, text: str) fails { Wrong } {
+fn check_text(m: hagel.Model, text: str) fails { hagel.Wrong } {
     let raw: [u8] = text
     // Without this an image would be embedded as the letters of its base64.
     for kind in ["data:image/", "data:audio/", "data:video/", "data:application/pdf"] {
-        if raw.len() >= kind.len() && std.bytes.eq_ignore_ascii_case(raw, 0, kind.len(), kind) { fail wrong(m.takes(), "input") }
+        if raw.len() >= kind.len() && std.bytes.eq_ignore_ascii_case(raw, 0, kind.len(), kind) { fail hagel.wrong(takes(m), "input") }
     }
 }
 
@@ -291,15 +277,15 @@ fn check_text(m: Model, text: str) fails { Wrong } {
 fn answer_size(texts: u64, size: u64, base64: bool) -> u64 { 200 + texts * (60 + if base64 { size * 16 / 3 + 4 } else { size * 13 }) }
 
 /// room sets aside so many bytes for the answer, or says no. gone says whether the caller has hung up: asked for each text when its numbers are made, and then before each layer.
-fn answer(b: [u8], m: Model, t: Tokens, body: [u8], mut facts: Facts, room: |u64| -> bool, gone: || -> bool) -> http.Response needs { std.tasks.Tasks } {
+fn answer(b: [u8], m: hagel.Model, t: Tokens, body: [u8], mut facts: Facts, room: |u64| -> bool, gone: || -> bool) -> http.Response needs { std.tasks.Tasks } {
     let order = try { read_order(b, m, t, body, gone)? } catch {
-        Wrong { say, param } => {
+        hagel.Wrong { say, param } => {
             facts.wrong = say.clone()
-            return refuse(if param == "model" { 404 } else if param == "" { 499 } else { 400 }, wrong(say, param))
+            return hagel.refuse(if param == "model" { 404 } else if param == "" { 499 } else { 400 }, hagel.wrong(say, param))
         }
         std.json.Bad { .. } => {
             facts.wrong = "the body is not the JSON this call takes"
-            return refuse(400, wrong(facts.wrong, "body"))
+            return hagel.refuse(400, hagel.wrong(facts.wrong, "body"))
         }
     }
     facts.texts = order.texts()
@@ -321,18 +307,18 @@ fn answer(b: [u8], m: Model, t: Tokens, body: [u8], mut facts: Facts, room: |u64
     for i in 0..order.ids.len() {
         let made = if order.pictures.len() == 0 && order.sound is .None { embed_for(b, m, order.ids[i], gone) } else {
             embed_mixed(b, m, order.ids[i], std.mem.replace(mut order.pictures, []), std.mem.replace(mut order.sound, .None), gone) catch {
-                Wrong { say, param } => {
+                hagel.Wrong { say, param } => {
                     facts = Facts { wrong: say.clone() }
-                    return refuse(400, wrong(say, param))
+                    return hagel.refuse(400, hagel.wrong(say, param))
                 }
             }
         }
         let .Some(v) = made else {
             facts.wrong = HUNG_UP
-            return refuse(499, wrong(facts.wrong, "input"))
+            return hagel.refuse(499, hagel.wrong(facts.wrong, "input"))
         }
         used = used + order.ids[i].len()
-        let size = dot(v[0..order.size], v[0..order.size]).sqrt()
+        let size = hagel.dot(v[0..order.size], v[0..order.size]).sqrt()
         if i > 0 { out.push_str(",") }
         out.push_str("{\"object\":\"embedding\",\"index\":$i,\"embedding\":")
         if order.base64 {
@@ -367,7 +353,7 @@ fn answer_length(r: http.Response) -> u64 {
 }
 
 /// Embeddings are worked out here, beside the loop that answers /health.
-layer OnWorker(free: std.sync.Mutex<Vec<std.ReadMap>>, m: Model, t: Tokens, meters: Meters, held: std.sync.Mutex<Held>): http.WorkerHandler needs { std.tasks.Tasks, std.sys.Clock, std.sys.Stdio } {
+layer OnWorker(free: std.sync.Mutex<Vec<std.ReadMap>>, m: hagel.Model, t: Tokens, meters: Meters, held: std.sync.Mutex<Held>): http.WorkerHandler needs { std.tasks.Tasks, std.sys.Clock, std.sys.Stdio } {
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         let start = std.sys.Clock.now()
         let bytes = req.rx.len()
@@ -378,7 +364,7 @@ layer OnWorker(free: std.sync.Mutex<Vec<std.ReadMap>>, m: Model, t: Tokens, mete
         })
         meters.working.inc()
         let facts = Facts {}
-        let reply = lend(free, { map => answer(model_bytes(map), m, t, req.body_bytes(), mut facts, { bytes => held.with({ mut h => h.reserve(meta.conn_id, bytes) }) }, { => held.with({ mut h => h.is_gone(meta.conn_id) }) }) }) ?? overloaded()
+        let reply = hagel.lend(free, { map => answer(model_bytes(map), m, t, req.body_bytes(), mut facts, { bytes => held.with({ mut h => h.reserve(meta.conn_id, bytes) }) }, { => held.with({ mut h => h.is_gone(meta.conn_id) }) }) }) ?? overloaded()
         meters.working.dec()
         let end = std.sys.Clock.now()
         held.with({ mut h => h.made(meta.conn_id, answer_length(reply), end) })
@@ -423,7 +409,7 @@ layer Logged(meters: Meters, most: u64): http.Exchange needs { http.App, http.Wo
 }
 
 /// Answers calls until a signal or the server's handle says stop.
-fn answer_calls(move server: http.BoundServer, signals: std.sys.SignalWatcher, pool: http.WorkerPool, free: std.sync.Mutex<Vec<std.ReadMap>>, m: Model, t: Tokens, meters: Meters, held: std.sync.Mutex<Held>, workers: u64) needs { std.sys.Host, std.os.Libc, Sockets, http.SseHub, http.PipeLane, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
+fn answer_calls(move server: http.BoundServer, signals: std.sys.SignalWatcher, pool: http.WorkerPool, free: std.sync.Mutex<Vec<std.ReadMap>>, m: hagel.Model, t: Tokens, meters: Meters, held: std.sync.Mutex<Held>, workers: u64) needs { std.sys.Host, std.os.Libc, Sockets, http.SseHub, http.PipeLane, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
     scope {
         let running = fork { provide { OnWorker(free, m, t, meters, held) } { pool.run() } }
         defer std.tasks.Task.join_ok<()>(move running)
@@ -438,18 +424,18 @@ fn open_pool(workers: u64, limits: Limits) -> http.WorkerPool needs { std.tasks.
     http.WorkerPool.new(http.WorkerConfig { offload: http.OffloadOptions { max_in_flight: limits.queue }, workers, max_response_bytes: 64_000_000 })?
 }
 
-fn serve(free: std.sync.Mutex<Vec<std.ReadMap>>, m: Model, t: Tokens) -> u8 needs { std.sys.Host, std.os.Libc, Sockets, http.SseHub, http.PipeLane, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
+fn serve(free: std.sync.Mutex<Vec<std.ReadMap>>, m: hagel.Model, t: Tokens) -> u8 needs { std.sys.Host, std.os.Libc, Sockets, http.SseHub, http.PipeLane, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
     // Not HAGEL_PORT: Kubernetes sets that itself, to tcp://…, when a Service is called hagel.
     let settings = [setting("HAGEL_LISTEN", "127.0.0.1"), setting("HAGEL_LISTEN_PORT", "8080"), setting("BLOOD_THREADS", "")]
     let ip = std.sys.Ipv4Addr.parse(settings[0].value) catch {
         _ => {
-            log_error("HAGEL_LISTEN needs one IPv4 address")
+            hagel.log_error("HAGEL_LISTEN needs one IPv4 address")
             return 2
         }
     }
     let port = std.num.parse_u64(settings[1].value) ?? 0
     if port == 0 || port > 65535 {
-        log_error("HAGEL_LISTEN_PORT needs a port number")
+        hagel.log_error("HAGEL_LISTEN_PORT needs a port number")
         return 2
     }
     let threads = std.tasks.Tasks.width()
@@ -457,14 +443,14 @@ fn serve(free: std.sync.Mutex<Vec<std.ReadMap>>, m: Model, t: Tokens) -> u8 need
     let workers = if threads < http.WorkerPool.max_workers() { threads } else { http.WorkerPool.max_workers() }
     let pool = open_pool(workers, limits) catch {
         _ => {
-            log_error("cannot start the worker")
+            hagel.log_error("cannot start the worker")
             return 1
         }
     }
     defer pool.release()
     let meters = Meters.new(threads) catch {
         _ => {
-            log_error("cannot set up the metrics")
+            hagel.log_error("cannot set up the metrics")
             return 1
         }
     }
@@ -477,7 +463,7 @@ fn serve(free: std.sync.Mutex<Vec<std.ReadMap>>, m: Model, t: Tokens) -> u8 need
     let held = std.sync.Mutex.new(Held { limits })
     defer { let _ = std.sync.Mutex.into_inner(move held) }
     answer_calls(move server, signals, pool, free, m, t, meters, held, workers)?
-    let l = line("info", "stop")
+    let l = hagel.line("info", "stop")
     l.write()
     0
 }

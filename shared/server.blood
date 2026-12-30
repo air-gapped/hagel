@@ -1,0 +1,16 @@
+namespace hagel
+
+/// What the caller did wrong, said the way OpenAI says it.
+pub struct Wrong { pub say: str, pub param: str }
+
+@derive(std.Json)
+pub struct Problem { pub message: str, pub type: str, param: str, code: Option<str> }
+
+@derive(std.Json)
+pub struct Problems { pub error: Problem }
+
+pub fn refuse(status: u16, w: Wrong) -> http.Response {
+    http.Response.json(status, Problems { error: Problem { message: w.say.clone(), type: if status < 500 { "invalid_request_error" } else { "server_error" }, param: w.param.clone(), code: .None } })
+}
+
+pub fn wrong(say: str, param: str) -> Wrong { Wrong { say: say.clone(), param: param.clone() } }

@@ -1,4 +1,4 @@
-namespace hagel
+namespace embeddinggemma_2
 
 fn sound_tone(rate: u64, count: u64, hz: f64) -> Vec<f32> {
     let samples: Vec<f32> = Vec.with_capacity(count)
@@ -83,7 +83,7 @@ fn sound_wav(rate: u32, channels: u16, bits: u16, kind: u16, pcm: [u8]) -> Vec<u
 }
 
 fn sound_refusal(file: [u8], most: u64) -> str {
-    try { let _ = read_sound(file, most)?; "" } catch { WrongSound { say } => say }
+    try { let _ = hagel.read_sound(file, most, embeddinggemma_2.parts.MAX_SOUND_SECONDS)?; "" } catch { hagel.WrongSound { say } => say }
 }
 
 test "sound WAV reads all widths and averages three channels" {
@@ -93,11 +93,11 @@ test "sound WAV reads all widths and averages three channels" {
     let thirty_two = sound_wav(16000, 3, 32, 1, [0u8, 0, 0, 128, 0, 0, 0, 0, 0, 0, 0, 96])
     let floating = sound_wav(16000, 3, 32, 3, [0u8, 0, 128, 191, 0, 0, 0, 0, 0, 0, 64, 63])
     for file in [eight, sixteen, twenty_four, thirty_two, floating] {
-        let samples = read_sound(file, 1)?
+        let samples = hagel.read_sound(file, 1, embeddinggemma_2.parts.MAX_SOUND_SECONDS)?
         assert samples.len() == 1
         assert samples[0] == -0.25f32 / 3.0f32
     }
-    let loud = read_sound(sound_wav(16000, 1, 32, 3, [0u8, 0, 0, 64, 0, 0, 0, 192]), 1)?
+    let loud = hagel.read_sound(sound_wav(16000, 1, 32, 3, [0u8, 0, 0, 64, 0, 0, 0, 192]), 1, embeddinggemma_2.parts.MAX_SOUND_SECONDS)?
     assert loud[0] == 1.0f32 && loud[1] == -1.0f32
 }
 
@@ -106,12 +106,12 @@ test "sound WAV accepts a missing pad after an odd data chunk" {
         let pcm: Vec<u8> = Vec.filled(16001 * (bits / 8).to_u64(), 128u8)
         let file = sound_wav(16000, 1, bits, 1, pcm)
         file.truncate(file.len() - 1)
-        assert read_sound(file, 2)?.len() == 16001
+        assert hagel.read_sound(file, 2, embeddinggemma_2.parts.MAX_SOUND_SECONDS)?.len() == 16001
         let riff = (file.len() - 8).to_u32()
         std.bytes.store_u32_le_slice(mut file, 4, riff)
         assert sound_refusal(file, 2) == ""
-        assert sound_length(file, 2)? == .Some(16001u64)
-        assert read_sound(file, 2)?.len() == 16001
+        assert hagel.sound_length(file, 2)? == .Some(16001u64)
+        assert hagel.read_sound(file, 2, embeddinggemma_2.parts.MAX_SOUND_SECONDS)?.len() == 16001
         assert sound_refusal(file[0..file.len() - 1], 2) == "The WAV file is cut off."
     }
 }
@@ -120,7 +120,7 @@ test "sound resamples the supported rates and flushes the tail" {
     for rate in [8000u64, 44100, 48000, 192000] {
         let source = sound_tone(rate, rate / 20, 1000.0)
         let file = audio.encode_wav_mono_f32(source, rate.to_u32())?
-        let samples = read_sound(file, 1)?
+        let samples = hagel.read_sound(file, 1, embeddinggemma_2.parts.MAX_SOUND_SECONDS)?
         assert samples.len() == 800
         for i in 200..600 {
             let want = (0.5 * std.f64.cos(std.f64.PI * i.to_f64() / 8.0)).to_f32()
@@ -134,7 +134,7 @@ test "sound FLAC reads signed samples from eight channels" {
     let pcm: Vec<u8> = Vec.filled(8 * 2 * 64, 0u8)
     for i in 0..64 { pcm[i * 16 + 1] = 128u8 }
     let file = flac.encode(flac.Format { sample_rate: 16000, channels: 8, bits_per_sample: 16 }, pcm)?
-    let samples = read_sound(file, 1)?
+    let samples = hagel.read_sound(file, 1, embeddinggemma_2.parts.MAX_SOUND_SECONDS)?
     assert samples.len() == 64
     for i in 0..64 { assert samples[i] == -0.125f32 }
 }
@@ -171,17 +171,17 @@ test "sound checks duration before unpacking WAV and FLAC" {
     let pcm: Vec<u8> = Vec.filled(16001, 0u8)
     let wav = sound_wav(16000, 1, 8, 1, pcm)
     assert sound_refusal(wav, 1).contains("long")
-    assert read_sound(wav, std.u64.MAX)?.len() == 16001
+    assert hagel.read_sound(wav, std.u64.MAX, embeddinggemma_2.parts.MAX_SOUND_SECONDS)?.len() == 16001
 
     let format = flac.Format { sample_rate: 16000, channels: 1, bits_per_sample: 8 }
     let file = flac.encode(format, pcm)?
     assert file.len() < 512
     assert sound_refusal(file[0..42], 1).contains("long")
-    assert read_sound(file, std.u64.MAX)?.len() == 16001
+    assert hagel.read_sound(file, std.u64.MAX, embeddinggemma_2.parts.MAX_SOUND_SECONDS)?.len() == 16001
 
     // A STREAMINFO count of zero means unknown, so the frame decoder must enforce the same cap.
     file[21] = file[21] & 240u8
     for i in 22..26 { file[i] = 0u8 }
     assert sound_refusal(file, 1).contains("long")
-    assert read_sound(file, 2)?.len() == 16001
+    assert hagel.read_sound(file, 2, embeddinggemma_2.parts.MAX_SOUND_SECONDS)?.len() == 16001
 }

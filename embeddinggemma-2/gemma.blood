@@ -1,4 +1,4 @@
-namespace hagel
+namespace embeddinggemma_2
 
 const LAYERS: u64 = 24
 
@@ -54,18 +54,18 @@ fn attend(q: [f32], k: [f32], v: [f32], n: u64, heads: u64, kv: u64, d: u64, win
                     let from = ((first + g * 4) * heads + head) * d
                     let s = at
                     while s + 2 <= end {
-                        let x = dot_eight(q[from..], heads * d, k[((lo + s) * kv + side) * d..], kv * d, d)
+                        let x = hagel.dot_eight(q[from..], heads * d, k[((lo + s) * kv + side) * d..], kv * d, d)
                         for i in 0..4 {
                             score[(g * 4 + i) * wide + s] = x[i]
                             score[(g * 4 + i) * wide + s + 1] = x[i + 4]
                         }
                         s = s + 2
                     }
-                    if s < end { for i in 0..4 { score[(g * 4 + i) * wide + s] = dot(q[from + i * heads * d..from + i * heads * d + d], k[((lo + s) * kv + side) * d..((lo + s) * kv + side) * d + d]) } }
+                    if s < end { for i in 0..4 { score[(g * 4 + i) * wide + s] = hagel.dot(q[from + i * heads * d..from + i * heads * d + d], k[((lo + s) * kv + side) * d..((lo + s) * kv + side) * d + d]) } }
                 }
                 for t in count / 4 * 4..count {
                     let from = ((first + t) * heads + head) * d
-                    for s in at..end { score[t * wide + s] = dot(q[from..from + d], k[((lo + s) * kv + side) * d..((lo + s) * kv + side) * d + d]) }
+                    for s in at..end { score[t * wide + s] = hagel.dot(q[from..from + d], k[((lo + s) * kv + side) * d..((lo + s) * kv + side) * d + d]) }
                 }
                 at = end
             }
@@ -81,7 +81,7 @@ fn attend(q: [f32], k: [f32], v: [f32], n: u64, heads: u64, kv: u64, d: u64, win
                     let to = (t * heads + head) * d
                     let s = at
                     while s < at + 16 && s + 4 <= wide {
-                        if lo + s + 4 <= n { mix_four(mut o[to..to + d], score[t * wide + s..t * wide + s + 4], v[((lo + s) * kv + side) * d..], kv * d) } else {
+                        if lo + s + 4 <= n { hagel.mix_four(mut o[to..to + d], score[t * wide + s..t * wide + s + 4], v[((lo + s) * kv + side) * d..], kv * d) } else {
                             for j in lo + s..n { for i in 0..d { o[to + i] = o[to + i] + score[t * wide + j - lo] * v[(j * kv + side) * d + i] } }
                         }
                         s = s + 4
@@ -101,16 +101,16 @@ fn share(mut score: [f32], a: u64, z: u64) {
     for i in z..score.len() { score[i] = 0.0f32 }
     let total = 0.0f32
     for i in a..z {
-        score[i] = exp_fast(score[i] - top)
+        score[i] = hagel.exp_fast(score[i] - top)
         total = total + score[i]
     }
     for i in a..z { score[i] = score[i] / total }
 }
 
-fn embed(b: [u8], m: Model, ids: [u32]) -> Vec<f32> needs { std.tasks.Tasks } { embed_for(b, m, ids, { => false }) ?? [] }
+fn embed(b: [u8], m: hagel.Model, ids: [u32]) -> Vec<f32> needs { std.tasks.Tasks } { embed_for(b, m, ids, { => false }) ?? [] }
 
 /// Asks before each layer whether the caller is gone, and then stops with nothing.
-fn embed_for(b: [u8], m: Model, ids: [u32], gone: || -> bool) -> Option<Vec<f32>> needs { std.tasks.Tasks } {
+fn embed_for(b: [u8], m: hagel.Model, ids: [u32], gone: || -> bool) -> Option<Vec<f32>> needs { std.tasks.Tasks } {
     if gone() { return .None }
     let x: Vec<f32> = Vec.with_capacity(ids.len() * 512)
     look_up(b, m, ids, mut x)
@@ -118,26 +118,26 @@ fn embed_for(b: [u8], m: Model, ids: [u32], gone: || -> bool) -> Option<Vec<f32>
 }
 
 /// The 512 numbers that stand for each token.
-fn look_up(b: [u8], m: Model, ids: [u32], mut x: Vec<f32>) {
+fn look_up(b: [u8], m: hagel.Model, ids: [u32], mut x: Vec<f32>) {
     let words = m.find("token_embd.weight")
     let root = 512.0f32.sqrt()
     for id in ids {
         for p in 0..16u64 {
-            let at = m.tensors[words].at + (id.to_u64() * 16 + p) * BLOCK
-            let scale = half(b, at) * root
+            let at = m.tensors[words].at + (id.to_u64() * 16 + p) * hagel.BLOCK
+            let scale = hagel.half(b, at) * root
             for i in 0..32u64 { x.push(b[at + 2 + i].to_i8().to_f32() * scale) }
         }
     }
 }
 
 /// x holds 512 numbers a token, from words or from pictures. Asks gone before each layer.
-fn embed_rows(b: [u8], m: Model, move x: Vec<f32>, gone: || -> bool) -> Option<Vec<f32>> needs { std.tasks.Tasks } {
+fn embed_rows(b: [u8], m: hagel.Model, move x: Vec<f32>, gone: || -> bool) -> Option<Vec<f32>> needs { std.tasks.Tasks } {
     let n = x.len() / 512
     let root = 512.0f32.sqrt()
-    let room = Room.new(n, 2048)
+    let room = hagel.Room.new(n, 2048)
     let start = x.clone()
     let extra: Vec<f32> = Vec.filled(n * 512, 0.0f32)
-    let extra_norm = numbers(b, m.tensors[m.find("per_layer_proj_norm.weight")])
+    let extra_norm = hagel.numbers(b, m.tensors[m.find("per_layer_proj_norm.weight")])
     let h: Vec<f32> = Vec.filled(n * 512, 0.0f32)
     let k: Vec<f32> = Vec.filled(n * 512, 0.0f32)
     let v: Vec<f32> = Vec.filled(n * 512, 0.0f32)
@@ -150,48 +150,48 @@ fn embed_rows(b: [u8], m: Model, move x: Vec<f32>, gone: || -> bool) -> Option<V
         let full = l % 6 == 5
         let (d, kv) = if full { (512u64, 1u64) } else { (256u64, 2u64) }
         let place = if full { far.view_of() } else { near.view_of() }
-        copy(mut h, x)
-        norm(mut h, 512, m.layer_numbers(b, l, "attn_norm"))
-        times(b, m.layer(l, "attn_k"), h, n, mut room, mut k)
-        times(b, m.layer(l, "attn_v"), h, n, mut room, mut v)
-        times(b, m.layer(l, "attn_q"), h, n, mut room, mut wide[0..n * 4 * d])
-        norm(mut wide[0..n * 4 * d], d, m.layer_numbers(b, l, "attn_q_norm"))
-        norm(mut k, d, m.layer_numbers(b, l, "attn_k_norm"))
-        norm(mut v, d, [])
+        hagel.copy(mut h, x)
+        hagel.norm(mut h, 512, layer_numbers(m, b, l, "attn_norm"))
+        hagel.times(b, layer(m, l, "attn_k"), h, n, mut room, mut k)
+        hagel.times(b, layer(m, l, "attn_v"), h, n, mut room, mut v)
+        hagel.times(b, layer(m, l, "attn_q"), h, n, mut room, mut wide[0..n * 4 * d])
+        hagel.norm(mut wide[0..n * 4 * d], d, layer_numbers(m, b, l, "attn_q_norm"))
+        hagel.norm(mut k, d, layer_numbers(m, b, l, "attn_k_norm"))
+        hagel.norm(mut v, d, [])
         turn(mut wide[0..n * 4 * d], place, 4, d)
         turn(mut k, place, kv, d)
         attend(wide, k, v, n, 4, kv, d, if full { n } else { 512 }, mut gate[0..n * 4 * d])
-        times(b, m.layer(l, "attn_output"), gate, n, mut room, mut h)
-        norm(mut h, 512, m.layer_numbers(b, l, "post_attention_norm"))
-        add(mut x, h)
-        copy(mut h, x)
-        norm(mut h, 512, m.layer_numbers(b, l, "ffn_norm"))
-        times(b, m.layer(l, "ffn_up"), h, n, mut room, mut wide)
-        times(b, m.layer(l, "ffn_gate"), h, n, mut room, mut gate)
-        std.tasks.par_for_chunks_mut(mut gate, SHARE / 4) { part, mut some => gelu_times(mut some, wide[part * SHARE / 4..part * SHARE / 4 + some.len()]) }
-        times(b, m.layer(l, "ffn_down"), gate, n, mut room, mut h)
-        norm(mut h, 512, m.layer_numbers(b, l, "post_ffw_norm"))
-        add(mut x, h)
-        times(b, m.layer(l, "inp_gate"), x, n, mut room, mut h)
-        times(b, m.tensors[m.find("per_layer_model_proj.weight")].rows(l * 512, 512), start, n, mut room, mut extra)
+        hagel.times(b, layer(m, l, "attn_output"), gate, n, mut room, mut h)
+        hagel.norm(mut h, 512, layer_numbers(m, b, l, "post_attention_norm"))
+        hagel.add(mut x, h)
+        hagel.copy(mut h, x)
+        hagel.norm(mut h, 512, layer_numbers(m, b, l, "ffn_norm"))
+        hagel.times(b, layer(m, l, "ffn_up"), h, n, mut room, mut wide)
+        hagel.times(b, layer(m, l, "ffn_gate"), h, n, mut room, mut gate)
+        std.tasks.par_for_chunks_mut(mut gate, hagel.SHARE / 4) { part, mut some => hagel.gelu_times(mut some, wide[part * hagel.SHARE / 4..part * hagel.SHARE / 4 + some.len()]) }
+        hagel.times(b, layer(m, l, "ffn_down"), gate, n, mut room, mut h)
+        hagel.norm(mut h, 512, layer_numbers(m, b, l, "post_ffw_norm"))
+        hagel.add(mut x, h)
+        hagel.times(b, layer(m, l, "inp_gate"), x, n, mut room, mut h)
+        hagel.times(b, m.tensors[m.find("per_layer_model_proj.weight")].rows(l * 512, 512), start, n, mut room, mut extra)
         for i in 0..extra.len() { extra[i] = extra[i] / root }
-        norm(mut extra, 512, extra_norm)
-        for t in 0..n { gelu_times(mut h[t * 512..t * 512 + 512], extra[t * 512..t * 512 + 512]) }
-        times(b, m.layer(l, "proj"), h, n, mut room, mut k)
-        norm(mut k, 512, m.layer_numbers(b, l, "post_norm"))
-        add(mut x, k)
-        let scale = real(b, m.layer(l, "layer_output_scale").at)
+        hagel.norm(mut extra, 512, extra_norm)
+        for t in 0..n { hagel.gelu_times(mut h[t * 512..t * 512 + 512], extra[t * 512..t * 512 + 512]) }
+        hagel.times(b, layer(m, l, "proj"), h, n, mut room, mut k)
+        hagel.norm(mut k, 512, layer_numbers(m, b, l, "post_norm"))
+        hagel.add(mut x, k)
+        let scale = hagel.real(b, layer(m, l, "layer_output_scale").at)
         for i in 0..x.len() { x[i] = x[i] * scale }
     }
-    norm(mut x, 512, numbers(b, m.tensors[m.find("output_norm.weight")]))
-    times(b, m.tensors[m.find("output.weight")], x, n, mut room, mut wide)
+    hagel.norm(mut x, 512, hagel.numbers(b, m.tensors[m.find("output_norm.weight")]))
+    hagel.times(b, m.tensors[m.find("output.weight")], x, n, mut room, mut wide)
     let out: Vec<f32> = Vec.filled(768, 0.0f32)
-    for t in 0..n { add(mut out, wide[t * 768..t * 768 + 768]) }
-    let size = dot(out, out).sqrt()
+    for t in 0..n { hagel.add(mut out, wide[t * 768..t * 768 + 768]) }
+    let size = hagel.dot(out, out).sqrt()
     for i in 0..768 { out[i] = out[i] / size }
     .Some(out)
 }
 
-fn Model.layer(m: Model, l: u64, name: str) -> view Tensor { m.tensors[m.find("blk.$l.$name.weight")] }
+fn layer(m: hagel.Model, l: u64, name: str) -> view hagel.Tensor { m.tensors[m.find("blk.$l.$name.weight")] }
 
-fn Model.layer_numbers(m: Model, b: [u8], l: u64, name: str) -> Vec<f32> { numbers(b, m.layer(l, name)) }
+fn layer_numbers(m: hagel.Model, b: [u8], l: u64, name: str) -> Vec<f32> { hagel.numbers(b, layer(m, l, name)) }

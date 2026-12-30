@@ -1,4 +1,4 @@
-namespace hagel
+namespace embeddinggemma_2
 
 // These JPEGs and vectors are from the generated video cases in known/video.
 @derive(std.Json)
@@ -16,11 +16,11 @@ struct VideoCase {
 }
 
 fn video_cases() -> Vec<VideoCase> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
-    std.json.decode<Vec<VideoCase>>(std.sys.Fs.read_text("tests/video.json")?)?
+    std.json.decode<Vec<VideoCase>>(std.sys.Fs.read_text("embeddinggemma-2/tests/video.json")?)?
 }
 
 fn frame_text(file: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.enc.base64_str(std.sys.Fs.read("tests/video/$file")?, .Standard)
+    std.enc.base64_str(std.sys.Fs.read("embeddinggemma-2/tests/video/$file")?, .Standard)
 }
 
 fn video_parts(v: VideoCase) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -84,7 +84,7 @@ test "video rows match Google before the model runs" {
         let order = read_order(b, m, t, message([long.clone()]), { => false })?
         assert order.ids[0] == video_row(cases[0], 32)
         let refusal = try { let _ = read_order(b, m, t, message([long.clone(), long]), { => false })?; "" } catch {
-            Wrong { say, .. } => say
+            hagel.Wrong { say, .. } => say
             std.json.Bad { .. } => "bad JSON"
         }
         assert refusal.contains("longer than 8192 tokens")
@@ -111,7 +111,7 @@ fn check_video_cases(multiple: bool)
         assert reply.usage.prompt_tokens == video_row(v, v.files.len()).len()
         let got = reply.data[0].embedding
         let want = v.embedding
-        let cosine = dot(got, want) / (dot(got, got) * dot(want, want)).sqrt()
+        let cosine = hagel.dot(got, want) / (hagel.dot(got, got) * hagel.dot(want, want)).sqrt()
         std.sys.Stdio.eprintln("video ${v.name} cosine $cosine")
         least = std.num.min(least, cosine)
     }
@@ -132,7 +132,7 @@ test "video frames do not spend the still-picture allowance" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let (b, m) = both()?
         let t = open_tokens(b, m)
-        let still = picture_part(std.sys.Fs.read("tests/pictures/small.png")?)
+        let still = picture_part(std.sys.Fs.read("embeddinggemma-2/tests/pictures/small.png")?)
         let parts = Vec.filled(8, move still)
         parts.push(test_video("$TEST_VIDEO_URL${frame_text("tiny-frame-0.jpg")?}"))
         let facts = Facts {}

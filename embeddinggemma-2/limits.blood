@@ -1,4 +1,4 @@
-namespace hagel
+namespace embeddinggemma_2
 
 /// The most hagel takes in at a time, and how long it waits. The tests set their own.
 @derive(std.Json)
@@ -38,7 +38,7 @@ struct Limits {
 }
 
 /// Media calls may have a larger body, and four of the largest fit.
-fn limits_for(media: bool) -> Limits { if media { Limits { body: 20_000_000, pictures: hagel.parts.MAX_PICTURES } } else { Limits {} } }
+fn limits_for(media: bool) -> Limits { if media { Limits { body: 20_000_000, pictures: embeddinggemma_2.parts.MAX_PICTURES } } else { Limits {} } }
 
 const TEXT_WORK_BYTES: u64 = 269_000_000
 
@@ -47,7 +47,7 @@ priv fn work_bytes(l: Limits) -> u64 {
     if l.pictures == 0 { return TEXT_WORK_BYTES }
     // The total decoded file bytes cannot exceed three quarters of the body.
     let files = l.body * 3 / 4
-    let samples = hagel.parts.MAX_SOUND_SECONDS * SOUND_RATE.to_u64()
+    let samples = embeddinggemma_2.parts.MAX_SOUND_SECONDS * hagel.SOUND_RATE.to_u64()
     let mono = samples * 4
     let bands = sound_frames(samples) * SOUND_BANDS * 4
     let rows = MAX_TOKENS * 512 * 4
@@ -390,7 +390,7 @@ layer SeenOut(held: std.sync.Mutex<Held>): http.Ticker needs { std.sys.Net, std.
     fn on_tick(_now_ms: u64) -> http.TickAction {
         let now = std.sys.Clock.now()
         for one in held.with({ mut h => h.slow(now) }) {
-            log_error("cut off a caller who reads the answer too slowly")
+            hagel.log_error("cut off a caller who reads the answer too slowly")
             cut(held, one)
         }
         let all = held.with({ mut h => h.open.clone() })

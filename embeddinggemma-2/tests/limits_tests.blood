@@ -1,4 +1,4 @@
-namespace hagel
+namespace embeddinggemma_2
 
 // A real server on a port of its own, with limits low enough to reach. The caller runs beside it and gives back what went wrong.
 
@@ -6,11 +6,11 @@ fn host(limits: Limits, started: std.sync.Channel<http.ServerHandle>) needs { st
     defer started.close()
     let fd = std.sys.Fs.open(MODEL, std.sys.OpenHow.Read)?
     defer std.sys.close_quiet(move fd)
-    let maps = open_maps(fd, 2)?
-    let m = open_model(model_bytes(maps[0]))
+    let maps = hagel.open_maps(fd, 2)?
+    let m = hagel.open_model(model_bytes(maps[0]))
     let t = open_tokens(model_bytes(maps[0]), m)
     let free = std.sync.Mutex.new(move maps)
-    defer close_maps(std.sync.Mutex.into_inner(move free))
+    defer hagel.close_maps(std.sync.Mutex.into_inner(move free))
     let pool = open_pool(2, limits)?
     defer pool.release()
     let meters = Meters.new(2)?
@@ -79,7 +79,7 @@ fn refused(times: u64) -> str { "hagel_requests_total{path=\"/v1/embeddings\",st
 /// A refusal in OpenAI's form.
 fn is_json(answer: str, kind: str) -> bool {
     let at = answer.find("\r\n\r\n") ?? 0
-    let .Some(said) = (try std.json.decode<Problems>(answer[at + 4..])).ok() else { return false }
+    let .Some(said) = (try std.json.decode<hagel.Problems>(answer[at + 4..])).ok() else { return false }
     answer.contains("\r\nContent-Type: application/json\r\n") && said.error.type == kind && said.error.message.len() > 0
 }
 
@@ -818,7 +818,7 @@ fn check_media_queue(held: std.sync.Mutex<Held>) needs { std.test.Asserts, std.s
             assert r.status == 503
             let http.Body.Text(body) = r.body else { assert false; return }
             assert r.headers.contains("Retry-After: 1\r\n")
-            assert std.json.decode<Problems>(body)?.error.message.contains("301000 ms")
+            assert std.json.decode<hagel.Problems>(body)?.error.message.contains("301000 ms")
         }
         assert held.with({ mut h => h.take(9, 70_000) })
     }
@@ -872,12 +872,12 @@ fn started_line(media: bool) -> str needs { std.sys.Host, std.os.Libc, Sockets, 
     std.sys.Net.close(move probe)?
     let fd = std.sys.Fs.open(MODEL, std.sys.OpenHow.Read)?
     defer std.sys.close_quiet(move fd)
-    let maps = open_maps(fd, 1)?
-    let m = open_model(model_bytes(maps[0]))
+    let maps = hagel.open_maps(fd, 1)?
+    let m = hagel.open_model(model_bytes(maps[0]))
     m.media = media
     let t = open_tokens(model_bytes(maps[0]), m)
     let free = std.sync.Mutex.new(move maps)
-    defer close_maps(std.sync.Mutex.into_inner(move free))
+    defer hagel.close_maps(std.sync.Mutex.into_inner(move free))
     let env = std.sys.EnvMap.from([("HAGEL_LISTEN_PORT", "$port")])?
     provide { std.sys.Env.Fixed(move env), std.sys.Signals.Test, std.sys.Stdio.Capture, http.SseHub.None, http.PipeLane.None } {
         scope {

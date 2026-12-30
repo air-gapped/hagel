@@ -1,4 +1,4 @@
-namespace hagel
+namespace embeddinggemma_2
 
 // Pictures and video frames go through Gemma 4's vision layers.
 
@@ -71,7 +71,7 @@ fn upright(move picture: image.Image, way: u64) -> Vec<u8> {
 }
 
 /// The tokens of a picture, 512 numbers each. Asks gone before each layer.
-fn look_at(b: [u8], m: Model, move picture: image.Image, way: u64, gone: || -> bool, budget: u64 = PICTURE_BUDGET) -> Option<Vec<f32>> needs { std.tasks.Tasks } {
+fn look_at(b: [u8], m: hagel.Model, move picture: image.Image, way: u64, gone: || -> bool, budget: u64 = PICTURE_BUDGET) -> Option<Vec<f32>> needs { std.tasks.Tasks } {
     let (width, height) = upright_size(picture.w, picture.h, way)
     let (w, h) = (width.to_u64(), height.to_u64())
     let (across, down) = fit(w, h, budget)
@@ -89,11 +89,11 @@ fn look_at(b: [u8], m: Model, move picture: image.Image, way: u64, gone: || -> b
                 patch[(c * PATCH + y) * PATCH + z] = plain[((row * PATCH + y) * nx * PATCH + col * PATCH + z) * 3 + c].to_f32() / 127.5f32 - 1.0f32
             } } }
             for i in 0..SIDE {
-                out[col * SIDE + i] = dot(sieve[i * SIDE..i * SIDE + SIDE], patch) + real(b, places + (col * SIDE + i) * 4) + real(b, places + ((PLACES + row) * SIDE + i) * 4)
+                out[col * SIDE + i] = hagel.dot(sieve[i * SIDE..i * SIDE + SIDE], patch) + hagel.real(b, places + (col * SIDE + i) * 4) + hagel.real(b, places + ((PLACES + row) * SIDE + i) * 4)
             }
         }
     }
-    let room = Room.new(n, 3072)
+    let room = hagel.Room.new(n, 3072)
     let part: Vec<f32> = Vec.filled(n * SIDE, 0.0f32)
     let q: Vec<f32> = Vec.filled(n * SIDE, 0.0f32)
     let k: Vec<f32> = Vec.filled(n * SIDE, 0.0f32)
@@ -103,28 +103,28 @@ fn look_at(b: [u8], m: Model, move picture: image.Image, way: u64, gone: || -> b
     let place = angles(if nx > ny { nx } else { ny }, 32, 100.0)
     for l in 0..BLOCKS {
         if gone() { return .None }
-        copy(mut part, x)
-        norm(mut part, SIDE, m.block_numbers(b, l, "ln1"))
-        times(b, m.block(l, "attn_q"), part, n, mut room, mut q)
-        times(b, m.block(l, "attn_k"), part, n, mut room, mut k)
-        times(b, m.block(l, "attn_v"), part, n, mut room, mut v)
-        norm(mut q, 64, m.block_numbers(b, l, "attn_q_norm"))
-        norm(mut k, 64, m.block_numbers(b, l, "attn_k_norm"))
-        norm(mut v, 64, [])
+        hagel.copy(mut part, x)
+        hagel.norm(mut part, SIDE, block_numbers(m, b, l, "ln1"))
+        hagel.times(b, block(m, l, "attn_q"), part, n, mut room, mut q)
+        hagel.times(b, block(m, l, "attn_k"), part, n, mut room, mut k)
+        hagel.times(b, block(m, l, "attn_v"), part, n, mut room, mut v)
+        hagel.norm(mut q, 64, block_numbers(m, b, l, "attn_q_norm"))
+        hagel.norm(mut k, 64, block_numbers(m, b, l, "attn_k_norm"))
+        hagel.norm(mut v, 64, [])
         turn_both(mut q, place, nx)
         turn_both(mut k, place, nx)
         attend(q, k, v, n, 12, 12, 64, n, mut part)
-        times(b, m.block(l, "attn_out"), part, n, mut room, mut q)
-        norm(mut q, SIDE, m.block_numbers(b, l, "attn_post_norm"))
-        add(mut x, q)
-        copy(mut part, x)
-        norm(mut part, SIDE, m.block_numbers(b, l, "ln2"))
-        times(b, m.block(l, "ffn_up"), part, n, mut room, mut wide)
-        times(b, m.block(l, "ffn_gate"), part, n, mut room, mut gate)
-        std.tasks.par_for_chunks_mut(mut gate, SHARE / 4) { at, mut some => gelu_times(mut some, wide[at * SHARE / 4..at * SHARE / 4 + some.len()]) }
-        times(b, m.block(l, "ffn_down"), gate, n, mut room, mut part)
-        norm(mut part, SIDE, m.block_numbers(b, l, "ffn_post_norm"))
-        add(mut x, part)
+        hagel.times(b, block(m, l, "attn_out"), part, n, mut room, mut q)
+        hagel.norm(mut q, SIDE, block_numbers(m, b, l, "attn_post_norm"))
+        hagel.add(mut x, q)
+        hagel.copy(mut part, x)
+        hagel.norm(mut part, SIDE, block_numbers(m, b, l, "ln2"))
+        hagel.times(b, block(m, l, "ffn_up"), part, n, mut room, mut wide)
+        hagel.times(b, block(m, l, "ffn_gate"), part, n, mut room, mut gate)
+        std.tasks.par_for_chunks_mut(mut gate, hagel.SHARE / 4) { at, mut some => hagel.gelu_times(mut some, wide[at * hagel.SHARE / 4..at * hagel.SHARE / 4 + some.len()]) }
+        hagel.times(b, block(m, l, "ffn_down"), gate, n, mut room, mut part)
+        hagel.norm(mut part, SIDE, block_numbers(m, b, l, "ffn_post_norm"))
+        hagel.add(mut x, part)
     }
     // Nine patches, three by three, become one token.
     let count = across * down
@@ -133,9 +133,9 @@ fn look_at(b: [u8], m: Model, move picture: image.Image, way: u64, gone: || -> b
         let to = (t / nx / 3 * across + t % nx / 3) * SIDE
         for i in 0..SIDE { few[to + i] = few[to + i] + x[t * SIDE + i] * SIDE.to_f32().sqrt() / 9.0f32 }
     }
-    norm(mut few, SIDE, [])
+    hagel.norm(mut few, SIDE, [])
     let out: Vec<f32> = Vec.filled(count * 512, 0.0f32)
-    times(b, m.tensors[m.find("mm.input_projection.weight")], few, count, mut room, mut out)
+    hagel.times(b, m.tensors[m.find("mm.input_projection.weight")], few, count, mut room, mut out)
     .Some(out)
 }
 
@@ -150,10 +150,10 @@ fn turn_both(mut x: [f32], angles: [f32], nx: u64) {
 
 fn floats(b: [u8], at: u64, n: u64) -> Vec<f32> {
     let v: Vec<f32> = Vec.with_capacity(n)
-    for i in 0..n { v.push(real(b, at + i * 4)) }
+    for i in 0..n { v.push(hagel.real(b, at + i * 4)) }
     v
 }
 
-fn Model.block(m: Model, l: u64, name: str) -> view Tensor { m.tensors[m.find("v.blk.$l.$name.weight")] }
+fn block(m: hagel.Model, l: u64, name: str) -> view hagel.Tensor { m.tensors[m.find("v.blk.$l.$name.weight")] }
 
-fn Model.block_numbers(m: Model, b: [u8], l: u64, name: str) -> Vec<f32> { numbers(b, m.block(l, name)) }
+fn block_numbers(m: hagel.Model, b: [u8], l: u64, name: str) -> Vec<f32> { hagel.numbers(b, block(m, l, name)) }

@@ -1,4 +1,4 @@
-namespace hagel
+namespace embeddinggemma_2
 
 /// Text to numbers, the way Gemma does it: single characters, then the best pair joined, again and again.
 struct Tokens { words: Vec<u32>, pairs: Vec<u32>, bytes: Vec<u32> }
@@ -11,20 +11,20 @@ const LAST_TOKEN: u32 = 1
 fn place(b: [u8], table: [u32], at: [u64], key: [u8]) -> u64 {
     let mask = table.len() - 1
     let i = std.hash.wyhash(key, 0) & mask
-    while table[i] != FREE && piece(b, at[table[i].to_u64()]) != key { i = (i + 1) & mask }
+    while table[i] != FREE && hagel.piece(b, at[table[i].to_u64()]) != key { i = (i + 1) & mask }
     i
 }
 
 fn index(b: [u8], at: [u64], size: u64, keep_first: bool) -> Vec<u32> {
     let table: Vec<u32> = Vec.filled(size, FREE)
     for i in 0..at.len() {
-        let p = place(b, table, at, piece(b, at[i]))
+        let p = place(b, table, at, hagel.piece(b, at[i]))
         if table[p] == FREE || !keep_first { table[p] = i.to_u32() }
     }
     table
 }
 
-fn open_tokens(b: [u8], m: Model) -> Tokens {
+fn open_tokens(b: [u8], m: hagel.Model) -> Tokens {
     let words = index(b, m.pieces, 1 << 20, false)
     let pairs = index(b, m.merges, 1 << 21, true)
     let bytes: Vec<u32> = Vec.new()
@@ -40,7 +40,7 @@ fn open_tokens(b: [u8], m: Model) -> Tokens {
 @derive(Copy)
 struct Part { from: u64, len: u64, last: u64, next: u64, rank: u32 = FREE }
 
-fn rank(b: [u8], t: Tokens, m: Model, text: [u8], x: Part, y: Part) -> u32 {
+fn rank(b: [u8], t: Tokens, m: hagel.Model, text: [u8], x: Part, y: Part) -> u32 {
     let key: Vec<u8> = Vec.with_capacity(x.len + y.len + 1)
     for i in x.from..x.from + x.len { key.push(text[i]) }
     key.push(32u8)
@@ -50,7 +50,7 @@ fn rank(b: [u8], t: Tokens, m: Model, text: [u8], x: Part, y: Part) -> u32 {
 
 /// Joins the pair with the lowest rank, the leftmost first, until none is left. The queue holds every pair's rank and
 /// place. When a pair changes, what the queue said about it no longer matches its part and is passed over.
-fn join_word(b: [u8], t: Tokens, m: Model, text: [u8], mut out: Vec<u32>) {
+fn join_word(b: [u8], t: Tokens, m: hagel.Model, text: [u8], mut out: Vec<u32>) {
     let parts: Vec<Part> = Vec.new()
     let i = 0u64
     while i < text.len() {
@@ -84,7 +84,7 @@ fn join_word(b: [u8], t: Tokens, m: Model, text: [u8], mut out: Vec<u32>) {
 }
 
 /// Looks up the pair that part j makes with the next one, and puts it in the queue. The queue gives the greatest first, so all bits are turned.
-fn rate(b: [u8], t: Tokens, m: Model, text: [u8], mut parts: Vec<Part>, mut queue: std.BinaryHeap<u64>, j: u64) {
+fn rate(b: [u8], t: Tokens, m: hagel.Model, text: [u8], mut parts: Vec<Part>, mut queue: std.BinaryHeap<u64>, j: u64) {
     if j >= parts.len() { return }
     parts[j].rank = if parts[j].next < parts.len() { rank(b, t, m, text, parts[j], parts[parts[j].next]) } else { FREE }
     if parts[j].rank != FREE { queue.push(~(parts[j].rank.to_u64() << 32 | j)) }
@@ -99,14 +99,14 @@ fn new_word(text: [u8], i: u64) -> bool {
 
 fn is_space(text: [u8], i: u64) -> bool { text[i] == 0xe2u8 && text[i + 1] == 0x96u8 && text[i + 2] == 0x81u8 }
 
-fn tokenize(b: [u8], t: Tokens, m: Model, raw: [u8]) -> Vec<u32> {
+fn tokenize(b: [u8], t: Tokens, m: hagel.Model, raw: [u8]) -> Vec<u32> {
     let out: Vec<u32> = [FIRST_TOKEN]
     add_text(b, t, m, raw, mut out)
     out.push(LAST_TOKEN)
     out
 }
 
-fn add_text(b: [u8], t: Tokens, m: Model, raw: [u8], mut out: Vec<u32>) {
+fn add_text(b: [u8], t: Tokens, m: hagel.Model, raw: [u8], mut out: Vec<u32>) {
     let text: Vec<u8> = Vec.with_capacity(raw.len() * 2)
     for c in raw {
         if c == 32u8 { text.push(0xe2u8); text.push(0x96u8); text.push(0x81u8) } else { text.push(c) }

@@ -48,7 +48,7 @@ Known limits: with more than 224 open connections a proxy has to reconnect now a
 
 Start `dist/hagel-media`. From the checkout, this prints `768`, the length of one embedding. Set `picture` to your PNG.
 
-    picture=tests/pictures/exact.png
+    picture=embeddinggemma-2/tests/pictures/exact.png
     curl -fsS http://127.0.0.1:8080/v1/embeddings --json @- <<END | jq '.data[0].embedding | length'
     {"input": [{"role": "user", "content": [
       {"type": "text", "text": "a red boat"},
@@ -66,7 +66,7 @@ Start `dist/hagel-media`. From the checkout, this prints `768`, the length of on
 
 Start `dist/hagel-media` and set `sound` to a local WAV file. The supplied reference clip works from the checkout.
 
-    sound=tests/sound/first.wav
+    sound=embeddinggemma-2/tests/sound/first.wav
     curl -fsS http://127.0.0.1:8080/v1/embeddings --json @- <<END
     {"input":[{"role":"user","content":[
       {"type":"input_audio","input_audio":{"data":"$(base64 -w0 "$sound")","format":"wav"}}
@@ -82,8 +82,8 @@ Start `dist/hagel-media` and set `sound` to a local WAV file. The supplied refer
 
 Start `dist/hagel-media`. From the checkout, send two JPEG frames in playback order.
 
-    frame1=tests/video/three-frame-0.jpg
-    frame2=tests/video/three-frame-1.jpg
+    frame1=embeddinggemma-2/tests/video/three-frame-0.jpg
+    frame2=embeddinggemma-2/tests/video/three-frame-1.jpg
     curl -fsS http://127.0.0.1:8080/v1/embeddings --json @- <<END
     {"input":[{"role":"user","content":[
       {"type":"video_url","video_url":{"url":"data:video/jpeg;base64,$(base64 -w0 "$frame1"),$(base64 -w0 "$frame2")"}}
@@ -136,7 +136,7 @@ Needs Blood 0.0.27, clang and a folder with musl. The model file (309,855,456 by
     BLOOD_MUSL_SYSROOT=/path/to/musl ./image.sh [REGISTRY] # the program and its image, with podman
     BLOOD_JOBS=3 blood test --release
 
-Three test jobs leave the slow-reader tests enough processor time to finish within 30 seconds while sound and video tests run.
+Run these commands from the workspace root. Three test jobs leave the slow-reader tests enough processor time to finish within 30 seconds while sound and video tests run.
 
 The image's name stands in one place: the `image:` line of `deploy/1-hagel.yaml`. `image.sh` puts REGISTRY in front of its last two parts. Commit first; it pushes nothing.
 
@@ -158,21 +158,24 @@ It works on as many requests at a time as it has CPUs, so one large container an
 
 | File | Holds |
 |---|---|
-| `model.blood` | finding the tensors in the model file (GGUF) |
-| `tokens.blood` | text to token numbers |
-| `maths.blood` | the sums |
-| `gemma.blood` | the model itself, layer by layer |
-| `pictures.blood` | a picture in a request: its kind, size and way up |
-| `vision.blood` | the model's part that sees: a picture to tokens |
-| `parts.blood` | the ordered parts of a media message |
-| `sound.blood`, `hearing.blood` | reading WAV and FLAC, and turning sound into tokens |
-| `serve.blood`, `main.blood` | HTTP, and the start |
-| `limits.blood` | how much comes in at a time, and the queue |
-| `log.blood` | the lines of JSON |
-| `cpu.c` | says so, before all else, when the CPU lacks AVX2 |
-| `meters.blood` | the metrics |
+| `workspace.blood` | workspace members, Blood version and grants |
+| `shared/gguf.blood` | finding the tensors in the model file (GGUF) |
+| `embeddinggemma-2/tokens.blood` | text to token numbers |
+| `shared/maths.blood` | the sums |
+| `embeddinggemma-2/gemma.blood` | the model itself, layer by layer |
+| `embeddinggemma-2/pictures.blood` | a picture in a request: its kind, size and way up |
+| `embeddinggemma-2/vision.blood` | the model's part that sees: a picture to tokens |
+| `embeddinggemma-2/parts.blood` | the ordered parts of a media message |
+| `shared/sound.blood` | reading WAV and FLAC into mono samples at 16 kHz |
+| `embeddinggemma-2/sound.blood`, `embeddinggemma-2/hearing.blood` | turning samples into a spectrum and then tokens |
+| `embeddinggemma-2/serve.blood`, `embeddinggemma-2/main.blood` | HTTP, and the start |
+| `embeddinggemma-2/limits.blood` | how much comes in at a time, and the queue |
+| `shared/log.blood`, `embeddinggemma-2/log.blood` | JSON lines and what the program writes in them |
+| `shared/program.blood`, `shared/server.blood` | model mappings and the JSON form of refusals |
+| `shared/cpu.c` | says so, before all else, when the CPU lacks AVX2 |
+| `embeddinggemma-2/meters.blood` | the metrics |
 
 ## Thanks
 
 The model is Google's, under Apache 2.0. The order of the sums was learnt from
-[embeddinggemma.c](https://github.com/QuixiAI/embeddinggemma.c) (MIT); the known answers in `tests/known.json` come from there, made with llama.cpp. Those in `tests/pictures.json` were made with Google's own code in transformers.
+[embeddinggemma.c](https://github.com/QuixiAI/embeddinggemma.c) (MIT); the known answers in `embeddinggemma-2/tests/known.json` come from there, made with llama.cpp. Those in `embeddinggemma-2/tests/pictures.json` were made with Google's own code in transformers.

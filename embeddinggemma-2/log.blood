@@ -1,49 +1,6 @@
-namespace hagel
+namespace embeddinggemma_2
 
-const VERSION: str = "0.1.0" // the same as in package.blood
-
-/// One line of JSON on standard output. Never put a caller's text in it, nor numbers made from it.
-struct Line { out: str }
-
-fn line(level: str, message: str) -> Line needs { std.sys.Clock } {
-    let l = Line { out: "{" }
-    l.text("time", std.time.format_rfc3339(std.sys.Clock.wall()))
-    l.text("level", level)
-    l.text("msg", message)
-    l
-}
-
-fn Line.key(mut l: Line, key: str) {
-    if l.out.len() > 1 { l.out.push(",") }
-    l.out.push("\"$key\":")
-}
-
-fn Line.text(mut l: Line, key: str, value: str) {
-    l.key(key)
-    l.out.push(std.json.encode(value.clone()))
-}
-
-fn Line.number(mut l: Line, key: str, value: u64) {
-    l.key(key)
-    l.out.push("$value")
-}
-
-/// Nanoseconds, written as milliseconds with one decimal.
-fn Line.ms(mut l: Line, key: str, ns: u64) {
-    l.key(key)
-    l.out.push("${ns / 1_000_000}.${ns / 100_000 % 10}")
-}
-
-/// The whole line goes out in one piece, so that two threads do not mix theirs.
-fn Line.write(mut l: Line) needs { std.sys.Stdio } {
-    l.out.push("}\n")
-    std.sys.Stdio.write_out(l.out) ?? ()
-}
-
-fn log_error(message: str) needs { std.sys.Clock, std.sys.Stdio } {
-    let l = line("error", message)
-    l.write()
-}
+const VERSION: str = "0.1.0" // the same as in embeddinggemma-2/package.blood
 
 /// A setting, and whether it was set or is the default.
 struct Setting { name: str, value: str, set: bool }
@@ -56,7 +13,7 @@ fn setting(name: str, otherwise: str) -> Setting needs { std.sys.Env } {
 }
 
 fn log_start(settings: [Setting], threads: u64, limits: Limits, media: bool) needs { std.sys.Clock, std.sys.Stdio } {
-    let l = line("info", "start")
+    let l = hagel.line("info", "start")
     l.text("version", VERSION)
     l.text("model", NAME)
     l.text("model_origin", MODEL_ORIGIN)
@@ -86,7 +43,7 @@ fn log_start(settings: [Setting], threads: u64, limits: Limits, media: bool) nee
 struct Facts { texts: u64 = 0, pictures: u64 = 0, sounds: u64 = 0, frames: u64 = 0, tokens: u64 = 0, longest: u64 = 0, size: u64 = 0, base64: bool = false, wrong: str = "", room: u64 = 0 }
 
 fn log_request(meta: http.RequestMeta, method: str, path: str, status: u16, facts: Option<Facts>, work_ns: u64) needs { std.sys.Clock, std.sys.Stdio } {
-    let l = line(if status >= 500 { "error" } else if status >= 400 { "warn" } else { "info" }, "request")
+    let l = hagel.line(if status >= 500 { "error" } else if status >= 400 { "warn" } else { "info" }, "request")
     l.number("request_id", meta.request_id)
     if meta.trace is .Some(trace) { l.text("trace_id", trace.trace_id.to_hex()) }
     l.text("method", method)

@@ -1,14 +1,14 @@
 namespace hagel
 
-const BLOCK: u64 = 34
+pub const BLOCK: u64 = 34
 
 @inline
-fn half(b: [u8], at: u64) -> f32 { std.f16.from_bits(b[at].to_u16() | b[at + 1].to_u16() << 8).to_f32() }
+pub fn half(b: [u8], at: u64) -> f32 { std.f16.from_bits(b[at].to_u16() | b[at + 1].to_u16() << 8).to_f32() }
 
-@inline
-fn real(b: [u8], at: u64) -> f32 { std.f32.from_bits(le(b, at, 4).to_u32()) }
+@inline(always)
+pub fn real(b: [u8], at: u64) -> f32 { std.f32.from_bits(le(b, at, 4).to_u32()) }
 
-fn dot(a: [f32], c: [f32]) -> f32 requires a.len() == c.len() {
+pub fn dot(a: [f32], c: [f32]) -> f32 requires a.len() == c.len() {
     let n = a.len()
     let (s0, s1) = (std.simd.f32x8.splat(0.0f32), std.simd.f32x8.splat(0.0f32))
     let i = 0u64
@@ -23,12 +23,13 @@ fn dot(a: [f32], c: [f32]) -> f32 requires a.len() == c.len() {
 }
 
 @inline(always) @overflow(wrap)
-fn block(lo: simd<i16, 16>, hi: simd<i16, 16>, x: [i16], i: u64) -> simd<f32, 8> {
+priv fn block(lo: simd<i16, 16>, hi: simd<i16, 16>, x: [i16], i: u64) -> simd<f32, 8> {
     std.simd.i32x8.to_f32(std.simd.i16x16.madd(lo, std.simd.i16x16.load_slice(x, i)) + std.simd.i16x16.madd(hi, std.simd.i16x16.load_slice(x, i + 16)))
 }
 
 /// One row of 8-bit weights, in blocks of 32 with a scale each, times four tokens in 16-bit numbers.
-fn dot_four(w: [u8], x: [i16], xs: [f32], mut out: [f32]) requires out.len() == 4 requires xs.len() == 4 {
+@inline(always)
+priv fn dot_four(w: [u8], x: [i16], xs: [f32], mut out: [f32]) requires out.len() == 4 requires xs.len() == 4 {
     let k = x.len() / 4
     let (x0, x1, x2, x3) = (x[0..k], x[k..2 * k], x[2 * k..3 * k], x[3 * k..4 * k])
     let zero = std.simd.f32x8.splat(0.0f32)
@@ -50,7 +51,7 @@ fn dot_four(w: [u8], x: [i16], xs: [f32], mut out: [f32]) requires out.len() == 
 }
 
 /// The same for eight tokens, which uses each weight twice as well.
-fn dot_wide(w: [u8], x: [i16], xs: [f32], mut out: [f32]) requires out.len() == 8 requires xs.len() == 8 {
+priv fn dot_wide(w: [u8], x: [i16], xs: [f32], mut out: [f32]) requires out.len() == 8 requires xs.len() == 8 {
     let k = x.len() / 8
     let (x0, x1, x2, x3) = (x[0..k], x[k..2 * k], x[2 * k..3 * k], x[3 * k..4 * k])
     let (x4, x5, x6, x7) = (x[4 * k..5 * k], x[5 * k..6 * k], x[6 * k..7 * k], x[7 * k..8 * k])
@@ -82,7 +83,7 @@ fn dot_wide(w: [u8], x: [i16], xs: [f32], mut out: [f32]) requires out.len() == 
 
 /// One token in 16-bit whole numbers; gives the scale back. The largest becomes 32,000, so nothing can run over.
 @overflow(wrap)
-fn shrink(x: [f32], mut q: [i16]) -> f32 requires x.len() == q.len() {
+priv fn shrink(x: [f32], mut q: [i16]) -> f32 requires x.len() == q.len() {
     let top = std.simd.f32x8.splat(0.0f32)
     for i in 0..x.len() / 8 { top = std.simd.f32x8.max(top, std.simd.f32x8.abs(std.simd.f32x8.load_slice(x, i * 8))) }
     let d = std.simd.f32x8.reduce_max(top) / 32000.0f32
@@ -91,23 +92,23 @@ fn shrink(x: [f32], mut q: [i16]) -> f32 requires x.len() == q.len() {
     d
 }
 
-const PART: u64 = 64
-const SHARE: u64 = 65_536
+priv const PART: u64 = 64
+pub const SHARE: u64 = 65_536
 
 /// So many tokens at a time are multiplied, so that a long text does not need much more memory than a short one.
-const STEP: u64 = 512
+priv const STEP: u64 = 512
 
 /// Memory used again and again: the tokens in whole numbers, and the answer row by row.
-struct Room { q: Vec<i16>, scale: Vec<f32>, side: Vec<f32> }
+pub struct Room { q: Vec<i16>, scale: Vec<f32>, side: Vec<f32> }
 
 /// most is the longest row of numbers that goes in or comes out.
-fn Room.new(n: u64, most: u64) -> Room {
+pub fn Room.new(n: u64, most: u64) -> Room {
     let four = if n < STEP { (n + 3) / 4 * 4 } else { STEP }
     Room { q: Vec.filled(four * most, 0i16), scale: Vec.filled(four, 0.0f32), side: Vec.filled(four * most, 0.0f32) }
 }
 
 /// x holds n tokens of w.k numbers; y gets n tokens of w.m numbers.
-fn times(b: [u8], w: Tensor, x: [f32], n: u64, mut room: Room, mut y: [f32]) needs { std.tasks.Tasks } {
+pub fn times(b: [u8], w: Tensor, x: [f32], n: u64, mut room: Room, mut y: [f32]) needs { std.tasks.Tasks } {
     let at = 0u64
     while at < n {
         let end = if at + STEP < n { at + STEP } else { n }
@@ -116,7 +117,7 @@ fn times(b: [u8], w: Tensor, x: [f32], n: u64, mut room: Room, mut y: [f32]) nee
     }
 }
 
-fn times_step(b: [u8], w: Tensor, x: [f32], n: u64, mut room: Room, mut y: [f32]) needs { std.tasks.Tasks } {
+priv fn times_step(b: [u8], w: Tensor, x: [f32], n: u64, mut room: Room, mut y: [f32]) needs { std.tasks.Tasks } {
     let (k, m) = (w.k, w.m)
     let four = (n + 3) / 4 * 4
     let whole = w.kind == 8
@@ -153,7 +154,7 @@ fn times_step(b: [u8], w: Tensor, x: [f32], n: u64, mut room: Room, mut y: [f32]
 }
 
 /// Rows to columns, for the tokens from first on, sixteen rows at a time so that it stays in the nearest memory.
-fn turn_over(side: [f32], four: u64, m: u64, first: u64, mut y: [f32]) {
+priv fn turn_over(side: [f32], four: u64, m: u64, first: u64, mut y: [f32]) {
     for part in 0..m / 16 {
         for t in 0..y.len() / m {
             for r in part * 16..part * 16 + 16 { y[t * m + r] = side[r * four + first + t] }
@@ -162,7 +163,7 @@ fn turn_over(side: [f32], four: u64, m: u64, first: u64, mut y: [f32]) {
 }
 
 /// Every group of d numbers to the same strength, then times the learnt weights, if any.
-fn norm_part(mut x: [f32], d: u64, weight: [f32]) {
+priv fn norm_part(mut x: [f32], d: u64, weight: [f32]) {
     for t in 0..x.len() / d {
         let from = t * d
         let scale = 1.0f32 / (dot(x[from..from + d], x[from..from + d]) / d.to_f32() + 0.000001f32).sqrt()
@@ -171,18 +172,18 @@ fn norm_part(mut x: [f32], d: u64, weight: [f32]) {
 }
 
 /// Work on long texts is shared out; on short ones that costs more than it gives.
-fn norm(mut x: [f32], d: u64, weight: [f32]) needs { std.tasks.Tasks } {
+pub fn norm(mut x: [f32], d: u64, weight: [f32]) needs { std.tasks.Tasks } {
     if x.len() < SHARE { norm_part(mut x, d, weight) } else { std.tasks.par_for_chunks_mut(mut x, SHARE / 4 / d * d) { _, mut part => norm_part(mut part, d, weight) } }
 }
 
-fn numbers(b: [u8], w: Tensor) -> Vec<f32> {
+pub fn numbers(b: [u8], w: Tensor) -> Vec<f32> {
     let v: Vec<f32> = Vec.with_capacity(w.k)
     for i in 0..w.k { v.push(real(b, w.at + i * 4)) }
     v
 }
 
-@inline @overflow(wrap)
-fn exp_fast(x: f32) -> f32 {
+@inline(always) @overflow(wrap)
+pub fn exp_fast(x: f32) -> f32 {
     let v = if x < -87.0f32 { -87.0f32 } else if x > 87.0f32 { 87.0f32 } else { x }
     let r = v * 1.44269504f32 + 12582912.0f32
     let k = r - 12582912.0f32
@@ -192,7 +193,7 @@ fn exp_fast(x: f32) -> f32 {
 }
 
 /// GELU (tanh form) of a, times c.
-fn gelu_times(mut a: [f32], c: [f32]) requires a.len() == c.len() {
+pub fn gelu_times(mut a: [f32], c: [f32]) requires a.len() == c.len() {
     for i in 0..a.len() {
         let x = a[i]
         let u = 0.7978845608f32 * (x + 0.044715f32 * x * x * x)
@@ -200,12 +201,13 @@ fn gelu_times(mut a: [f32], c: [f32]) requires a.len() == c.len() {
     }
 }
 
-fn add(mut x: [f32], h: [f32]) requires x.len() == h.len() { for i in 0..x.len() { x[i] = x[i] + h[i] } }
+@inline(always)
+pub fn add(mut x: [f32], h: [f32]) requires x.len() == h.len() { for i in 0..x.len() { x[i] = x[i] + h[i] } }
 
-fn copy(mut x: [f32], h: [f32]) requires x.len() == h.len() { for i in 0..x.len() { x[i] = h[i] } }
+pub fn copy(mut x: [f32], h: [f32]) requires x.len() == h.len() { for i in 0..x.len() { x[i] = h[i] } }
 
 /// Four tokens' questions against two tokens' keys, all of d numbers: eight sums at once.
-fn dot_eight(q: [f32], step: u64, k: [f32], k_step: u64, d: u64) -> [f32; 8] {
+pub fn dot_eight(q: [f32], step: u64, k: [f32], k_step: u64, d: u64) -> [f32; 8] {
     let (q0, q1, q2, q3) = (q[0..d], q[step..step + d], q[2 * step..2 * step + d], q[3 * step..3 * step + d])
     let (k0, k1) = (k[0..d], k[k_step..k_step + d])
     let z = std.simd.f32x8.splat(0.0f32)
@@ -226,7 +228,7 @@ fn dot_eight(q: [f32], step: u64, k: [f32], k_step: u64, d: u64) -> [f32; 8] {
 }
 
 /// Adds four tokens' values to o, each by its share.
-fn mix_four(mut o: [f32], p: [f32], v: [f32], step: u64) requires p.len() == 4 {
+pub fn mix_four(mut o: [f32], p: [f32], v: [f32], step: u64) requires p.len() == 4 {
     let d = o.len()
     let (v0, v1, v2, v3) = (v[0..d], v[step..step + d], v[2 * step..2 * step + d], v[3 * step..3 * step + d])
     let (p0, p1, p2, p3) = (std.simd.f32x8.splat(p[0]), std.simd.f32x8.splat(p[1]), std.simd.f32x8.splat(p[2]), std.simd.f32x8.splat(p[3]))

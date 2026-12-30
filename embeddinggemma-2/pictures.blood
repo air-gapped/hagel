@@ -1,4 +1,4 @@
-namespace hagel
+namespace embeddinggemma_2
 
 // A picture in a request: what is let in, how large it is and which way up. All read before memory is taken for its pixels.
 
@@ -20,16 +20,16 @@ fn let_in(f: [u8]) -> bool {
     f.starts_with(b"\x89PNG") || f.starts_with(b"\xff\xd8") || f.starts_with(b"GIF8") || f.starts_with(b"RIFF")
 }
 
-fn picture_file(move file: Vec<u8>, at: u64, budget: u64 = PICTURE_BUDGET, param: str = "input") -> Picture fails { Wrong } {
+fn picture_file(move file: Vec<u8>, at: u64, budget: u64 = PICTURE_BUDGET, param: str = "input") -> Picture fails { hagel.Wrong } {
     let advice = if budget == FRAME_BUDGET { NO_FRAME } else { NO_PICTURE }
-    if !let_in(file) { fail wrong(advice, param) }
+    if !let_in(file) { fail hagel.wrong(advice, param) }
     let head = image.inspect(file, picture_caps()) catch {
-        image.Error.PixelLimit { .. } => fail wrong("a picture has more than $MAX_PIXELS pixels: make it smaller first", param)
-        _ => fail wrong(advice, param)
+        image.Error.PixelLimit { .. } => fail hagel.wrong("a picture has more than $MAX_PIXELS pixels: make it smaller first", param)
+        _ => fail hagel.wrong(advice, param)
     }
-    if head.w > MAX_SIDE || head.h > MAX_SIDE { fail wrong("a picture has a side longer than $MAX_SIDE pixels: make it smaller first", param) }
+    if head.w > MAX_SIDE || head.h > MAX_SIDE { fail hagel.wrong("a picture has a side longer than $MAX_SIDE pixels: make it smaller first", param) }
     // Where a PNG says how many bits a colour has.
-    if file[0] == 0x89u8 && number(file, 24, 1, true) == 16 && head.w.to_u64() * head.h.to_u64() > MAX_PIXELS / 2 { fail wrong("a picture has more than ${MAX_PIXELS / 2} pixels of 16 bits a colour: make it smaller, or save it with 8 bits", "input") }
+    if file[0] == 0x89u8 && number(file, 24, 1, true) == 16 && head.w.to_u64() * head.h.to_u64() > MAX_PIXELS / 2 { fail hagel.wrong("a picture has more than ${MAX_PIXELS / 2} pixels of 16 bits a colour: make it smaller, or save it with 8 bits", "input") }
     let way = way_up(file)
     Picture { tokens: tokens_of(head.w, head.h, way, budget), file: move file, at, way, size: upright_size(head.w, head.h, way), budget, param: param.clone() }
 }
@@ -40,10 +40,10 @@ fn tokens_of(w: u32, h: u32, way: u64, budget: u64 = PICTURE_BUDGET) -> u64 {
     across * down
 }
 
-fn see(b: [u8], m: Model, p: Picture, gone: || -> bool) -> Option<Vec<f32>> needs { std.tasks.Tasks } fails { Wrong } {
+fn see(b: [u8], m: hagel.Model, p: Picture, gone: || -> bool) -> Option<Vec<f32>> needs { std.tasks.Tasks } fails { hagel.Wrong } {
     let advice = if p.budget == FRAME_BUDGET { NO_FRAME } else { NO_PICTURE }
-    let picture = image.decode(p.file, picture_caps()) catch { _ => fail wrong(advice, p.param) }
-    if upright_size(picture.w, picture.h, p.way) != p.size { fail wrong(advice, p.param) }
+    let picture = image.decode(p.file, picture_caps()) catch { _ => fail hagel.wrong(advice, p.param) }
+    if upright_size(picture.w, picture.h, p.way) != p.size { fail hagel.wrong(advice, p.param) }
     look_at(b, m, move picture, p.way, gone, p.budget)
 }
 

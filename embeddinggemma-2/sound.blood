@@ -1,0 +1,110 @@
+namespace embeddinggemma_2
+
+const SOUND_HOP: u64 = 160
+const SOUND_WINDOW: u64 = 320
+const SOUND_FFT: u64 = 512
+const SOUND_BANDS: u64 = 128
+const SOUND_START: u32 = 256_000
+const SOUND_TOKEN: u32 = 258_881
+const SOUND_END: u32 = 258_883
+
+fn sound_frames(samples: u64) -> u64 {
+    if samples <= SOUND_HOP { 0 } else { (samples - 1) / SOUND_HOP }
+}
+
+fn sound_rows(frames: u64) -> u64 {
+    // Two stride-2 convolutions each round the number of frames up.
+    (frames + 3) / 4
+}
+
+struct SoundBand {
+    first: u64
+    weights: Vec<f64>
+}
+
+fn sound_bands() -> Vec<SoundBand> {
+    let edges: Vec<f64> = Vec.with_capacity(SOUND_BANDS + 2)
+    // Equal HTK mel steps from 0 to 8,000 Hz, converted back to Hz.
+    for i in 0..SOUND_BANDS + 2 {
+        edges.push(700.0 * (std.f64.pow(1.0 + 8000.0 / 700.0, i.to_f64() / (SOUND_BANDS + 1).to_f64()) - 1.0))
+    }
+    let bands: Vec<SoundBand> = Vec.with_capacity(SOUND_BANDS)
+    let bin_hz = hagel.SOUND_RATE.to_f64() / SOUND_FFT.to_f64()
+    for band in 0..SOUND_BANDS {
+        let (left, middle, right) = (edges[band], edges[band + 1], edges[band + 2])
+        let first = (left / bin_hz).to_u64() + 1
+        let last = (right / bin_hz).to_u64()
+        let weights: Vec<f64> = Vec.new()
+        for bin in first..last + 1 {
+            let hz = bin.to_f64() * bin_hz
+            weights.push(std.num.max(0.0, std.num.min((hz - left) / (middle - left), (right - hz) / (right - middle))))
+        }
+        bands.push(SoundBand { first, weights })
+    }
+    bands
+}
+
+// Keep FFT rounding small near the mel floor. Input is already in bit-reversed order.
+fn sound_fft(mut re: [f64], mut im: [f64], cosines: [f64], sines: [f64]) {
+    let half = 1u64
+    while half < SOUND_FFT {
+        let width = 2 * half
+        let step = SOUND_FFT / width
+        let start = 0u64
+        while start < SOUND_FFT {
+            for j in 0..half {
+                let (a, b) = (start + j, start + j + half)
+                let (wr, wi) = (cosines[j * step], sines[j * step])
+                let r = wr * re[b] - wi * im[b]
+                let m = wr * im[b] + wi * re[b]
+                re[b] = re[a] - r
+                im[b] = im[a] - m
+                re[a] += r
+                im[a] += m
+            }
+            start += width
+        }
+        half = width
+    }
+}
+
+/// Gemma 4's unpadded log-mel features, frame by frame and low to high within each frame.
+fn spectrum(samples: [f32]) -> Vec<f32> {
+    let frames = sound_frames(samples.len())
+    if frames == 0 { return [] }
+    // Prepend 160 zeros. Each window needs 321 positions, even though the last
+    // sample only decides whether the frame is real. Batch right padding is masked out.
+    let window = audio.hann_window(SOUND_WINDOW)
+    let bands = sound_bands()
+    let reverse: Vec<u64> = Vec.filled(SOUND_FFT, 0u64)
+    for i in 1..SOUND_FFT { reverse[i] = reverse[i / 2] / 2 + i % 2 * (SOUND_FFT / 2) }
+    let cosines: Vec<f64> = Vec.with_capacity(SOUND_FFT / 2)
+    let sines: Vec<f64> = Vec.with_capacity(SOUND_FFT / 2)
+    for i in 0..SOUND_FFT / 2 {
+        let angle = -2.0 * std.f64.PI * i.to_f64() / SOUND_FFT.to_f64()
+        cosines.push(std.f64.cos(angle))
+        sines.push(std.f64.sin(angle))
+    }
+    let re: Vec<f64> = Vec.filled(SOUND_FFT, 0.0)
+    let im: Vec<f64> = Vec.filled(SOUND_FFT, 0.0)
+    let magnitude: Vec<f64> = Vec.filled(SOUND_FFT / 2 + 1, 0.0)
+    let out: Vec<f32> = Vec.with_capacity(frames * SOUND_BANDS)
+    for frame in 0..frames {
+        let at = frame * SOUND_HOP
+        for i in 0..SOUND_FFT {
+            im[i] = 0.0
+            let j = reverse[i]
+            re[i] = if j < SOUND_WINDOW && at + j >= SOUND_HOP {
+                (samples[at + j - SOUND_HOP] * window[j]).to_f64()
+            } else { 0.0 }
+        }
+        sound_fft(mut re, mut im, cosines, sines)
+        for i in 0..magnitude.len() { magnitude[i] = (re[i] * re[i] + im[i] * im[i]).sqrt() }
+        for band in bands {
+            let sum = 0.0
+            for i in 0..band.weights.len() { sum += band.weights[i] * magnitude[band.first + i] }
+            out.push(std.f64.ln(sum + 0.001).to_f32())
+        }
+    }
+    out
+}

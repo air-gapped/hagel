@@ -1,0 +1,44 @@
+namespace hagel
+
+/// One line of JSON on standard output. Never put a caller's text in it, nor numbers made from it.
+pub struct Line { pub out: str }
+
+pub fn line(level: str, message: str) -> Line needs { std.sys.Clock } {
+    let l = Line { out: "{" }
+    l.text("time", std.time.format_rfc3339(std.sys.Clock.wall()))
+    l.text("level", level)
+    l.text("msg", message)
+    l
+}
+
+pub fn Line.key(mut l: Line, key: str) {
+    if l.out.len() > 1 { l.out.push(",") }
+    l.out.push("\"$key\":")
+}
+
+pub fn Line.text(mut l: Line, key: str, value: str) {
+    l.key(key)
+    l.out.push(std.json.encode(value.clone()))
+}
+
+pub fn Line.number(mut l: Line, key: str, value: u64) {
+    l.key(key)
+    l.out.push("$value")
+}
+
+/// Nanoseconds, written as milliseconds with one decimal.
+pub fn Line.ms(mut l: Line, key: str, ns: u64) {
+    l.key(key)
+    l.out.push("${ns / 1_000_000}.${ns / 100_000 % 10}")
+}
+
+/// The whole line goes out in one piece, so that two threads do not mix theirs.
+pub fn Line.write(mut l: Line) needs { std.sys.Stdio } {
+    l.out.push("}\n")
+    std.sys.Stdio.write_out(l.out) ?? ()
+}
+
+pub fn log_error(message: str) needs { std.sys.Clock, std.sys.Stdio } {
+    let l = line("error", message)
+    l.write()
+}
