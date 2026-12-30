@@ -91,7 +91,7 @@ const AUDIO_FILE: str = "models/mmproj-embeddinggemma-2-Q8_0.gguf"
 test "first, middle and last sound tokens match Google with the same weights" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let b = std.sys.Fs.read(AUDIO_FILE)?
-        let m = hagel.open_model(b)
+        let m = hagel.open_model(b)?
         m.media = true
         let answers = sound_answers()?
         let least = 1.0f32
@@ -117,7 +117,7 @@ test "first, middle and last sound tokens match Google with the same weights" {
 test "listen emits one token for one frame and stops when the caller hangs up" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let b = std.sys.Fs.read(AUDIO_FILE)?
-        let m = hagel.open_model(b)
+        let m = hagel.open_model(b)?
         m.media = true
         let one: Vec<f32> = Vec.filled(128, -1.0f32)
         let asked = 0u64

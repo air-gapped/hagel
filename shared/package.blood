@@ -1,8 +1,9 @@
 Package {
     name: "hagel"
-    ffi: Ffi { linux: Link { c_sources: ["cpu.c"], c_flags: ["-std=c11", "-Wall", "-Wextra"] } }
+    ffi: Ffi { linux: Link { c_sources: ["cpu.c"], c_flags: ["-std=c11", "-Wall", "-Wextra"] }, symbols: ["setsockopt"] }
     deps: [
         Dep { name: "audio", source: .Blood }
+        Dep { name: "metrics", source: .Blood }
         Dep { name: "flac", source: .Blood }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]

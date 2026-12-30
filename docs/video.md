@@ -42,7 +42,7 @@
   258882. The blocks touch. `add_timestamps=false` gives no clock text between them. The tokenizer wraps the whole row
   in 2 and 1. (P:127–136,254–295, `processor_config.json:51`, `config.json:47–51,57–60,132`, `embedding_gemma2/convert_embedding_gemma2_weights.py:872–881`)
 - Three square frames, with the caller's `a red boat` before and `at sea` after. Each exponent means consecutive
-  copies of that ID. For video alone, omit the five word IDs. (P:265–273, V:285–292, `tests/hagel_tests.blood:215–226`)
+  copies of that ID. For video alone, omit the five word IDs. (P:265–273, V:285–292, `embeddinggemma-2/tests/hagel_tests.blood:215–226`)
 
   ```text
   2 236746 2604 9909
@@ -66,4 +66,4 @@
 - Send JPEGs in playback order with `data:video/jpeg;base64,`. The caller chooses the frame rate. For more than 32 frames, hagel retains indices `i * (n - 1) / 31` for `i` from 0 to 31. Every retained frame in a video must have the same oriented size.
 - Each retained frame uses the 140-token vision budget. The two boundary marks count toward the request's usage and token limit. A full video can use 4,546 IDs including BOS and EOS.
 - Hagel decodes and runs vision on one picture or frame at a time, copies its 512-wide rows into place, and releases it. The whole row goes through the text layers once. Hagel checks for a hangup before decoding and before each vision layer.
-- The standalone cases in `tests/video.json` use generated JPEGs in `tests/video/` and reference vectors from Google's model.
+- The standalone cases in `embeddinggemma-2/tests/video.json` use generated JPEGs in `embeddinggemma-2/tests/video/` and reference vectors from Google's model.

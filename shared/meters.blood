@@ -1,38 +1,39 @@
-namespace embeddinggemma_2
+namespace hagel
 
 const LONG: [f64; 9] = [0.01, 0.03, 0.1, 0.3, 1.0, 3.0, 10.0, 30.0, 100.0]
 
 /// What /metrics shows. The names that start with vllm: carry the queue under the names llm-d reads, so that it can
 /// route to hagel as it does to vLLM. There is no KV cache here, so that one is always 0.
-struct Meters {
+pub struct Meters {
     all: metrics.Registry
     requests: metrics.CounterVec
-    tokens: metrics.Counter
-    texts: metrics.Counter
-    pictures: metrics.Counter
+    counters: Vec<metrics.Counter>
+    name: str
     whole: metrics.Histogram
     queue: metrics.Histogram
     working: metrics.Gauge
     waiting: metrics.Gauge
 }
 
-fn Meters.new(threads: u64) -> Meters fails { metrics.Error } {
+pub fn Meters.new(threads: u64, info: About) -> Meters fails { metrics.Error } {
     let all = metrics.Registry.new()
     errdefer metrics.Registry.close(move all)
     let about = all.gauge_vec("hagel_info", "The model and the version", ["model", "model_file", "version"])?
     defer metrics.GaugeVec.close(move about)
-    about.set([NAME, MODEL_FILE, VERSION], 1)?
+    about.set([info.name.clone(), info.file.clone(), info.version.clone()], 1)?
     let width = all.gauge("hagel_threads", "Threads at work on one request")?
     defer metrics.Gauge.close(move width)
     width.set(threads.to_i64())
     let empty = all.gauge_vec("vllm:kv_cache_usage_perc", "Always 0: no KV cache", ["engine", "model_name"])?
     defer metrics.GaugeVec.close(move empty)
-    empty.set(["0", NAME], 0)?
+    empty.set(["0", info.name.clone()], 0)?
+    let counters = Vec.new_linear<metrics.Counter>()
+    errdefer { for one in move counters { metrics.Counter.close(move one) } }
+    for (name, help) in info.counters { counters.push_linear(all.counter(name, help)?) }
     Meters {
         requests: all.counter_vec("hagel_requests_total", "Requests answered, without /health and /metrics", ["path", "status"])?
-        tokens: all.counter("hagel_tokens_total", "Tokens worked on")?
-        texts: all.counter("hagel_texts_total", "Texts worked on")?
-        pictures: all.counter("hagel_pictures_total", "Pictures worked on")?
+        counters: move counters
+        name: info.name.clone()
         whole: all.histogram("hagel_request_seconds", "Time from when the whole request has come to its answer", LONG)?
         queue: all.histogram("hagel_queue_seconds", "The part of it spent waiting", LONG)?
         working: all.gauge("hagel_requests_running", "Requests being worked on")?
@@ -41,12 +42,10 @@ fn Meters.new(threads: u64) -> Meters fails { metrics.Error } {
     }
 }
 
-fn Meters.close(move m: Meters) {
-    let Meters { all, requests, tokens, texts, pictures, whole, queue, working, waiting } = move m
+pub fn Meters.close(move m: Meters) {
+    let Meters { all, requests, counters, whole, queue, working, waiting, .. } = move m
     metrics.CounterVec.close(move requests)
-    metrics.Counter.close(move tokens)
-    metrics.Counter.close(move texts)
-    metrics.Counter.close(move pictures)
+    for one in move counters { metrics.Counter.close(move one) }
     metrics.Histogram.close(move whole)
     metrics.Histogram.close(move queue)
     metrics.Gauge.close(move working)
@@ -55,27 +54,25 @@ fn Meters.close(move m: Meters) {
 }
 
 /// All of it as Prometheus reads it. in_flight counts the request being worked on too.
-fn Meters.show(m: Meters, in_flight: u64) -> str {
+pub fn Meters.show(m: Meters, in_flight: u64) -> str {
     let running = m.working.get()
     let waiting = if in_flight.to_i64() > running { in_flight.to_i64() - running } else { 0 }
     m.waiting.set(waiting)
     let out = m.all.export_prometheus()
     for (name, value) in [("vllm:num_requests_waiting", waiting), ("vllm:num_requests_running", running)] {
-        out.push("# HELP $name The same as hagel's own, for llm-d\n# TYPE $name gauge\n$name{engine=\"0\",model_name=\"$NAME\"} $value\n")
+        out.push("# HELP $name The same as hagel's own, for llm-d\n# TYPE $name gauge\n$name{engine=\"0\",model_name=\"${m.name}\"} $value\n")
     }
     out
 }
 
 fn seconds(ns: u64) -> f64 { ns.to_f64() / 1.0e9 }
 
-fn Meters.count(m: Meters, path: str, status: u16) { m.requests.inc([path.clone(), "$status"]) ?? () }
+pub fn Meters.count(m: Meters, path: str, status: u16) { m.requests.inc([path.clone(), "$status"]) ?? () }
 
 /// A request the worker has answered.
-fn Meters.done(m: Meters, status: u16, whole_ns: u64, work_ns: u64, facts: Facts) {
-    m.count("/v1/embeddings", status)
+pub fn Meters.done(m: Meters, path: str, status: u16, whole_ns: u64, work_ns: u64, counts: [u64]) {
+    m.count(path, status)
     m.whole.observe(seconds(whole_ns))
     m.queue.observe(seconds(std.u64.saturating_sub(whole_ns, work_ns)))
-    m.tokens.add(facts.tokens)
-    m.texts.add(facts.texts)
-    m.pictures.add(facts.pictures)
+    for i in 0..counts.len() { m.counters[i].add(counts[i]) }
 }

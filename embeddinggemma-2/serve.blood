@@ -13,29 +13,9 @@ const MAX_CALL_TOKENS: u64 = 300_000
 const MAX_BYTES: u64 = 131_072
 const MEDIA_FILE: str = "ggml-org/embeddinggemma-2-GGUF/mmproj-embeddinggemma-2-Q8_0.gguf"
 const MEDIA_SHA256: str = "0531309472a6bc6f4b146c3736eee7795ec9db1903c25490d3c937490cef6dd8"
-const HUNG_UP: str = "the caller hung up"
 const ONLY_TEXT: str = "input must be text or token numbers; this server does not take images, audio, video or PDF"
 const TEXT_AND_MEDIA: str = "input must be text, token numbers, or a list of one message with a content list of text, image_url, input_audio or video_url parts"
 const ALONE: str = "a message with parts must be the only input in its call"
-const MODELS: u32 = 1
-const EMBEDDINGS: u32 = 2
-const HEALTH: u32 = 3
-const METRICS: u32 = 4
-
-fn overloaded() -> http.Response { hagel.refuse(503, hagel.wrong("hagel has as much to do as it can hold: try again in a second", "input")).with_header("Retry-After", "1") }
-
-fn wait_expired(ns: u64) -> http.Response {
-    hagel.refuse(503, hagel.wrong("the call waited ${ns / 1_000_000} ms in the queue: try again in a second", "input")).with_header("Retry-After", "1")
-}
-
-fn too_large(most: u64) -> http.Response { hagel.refuse(413, hagel.wrong("a call may hold $most bytes: send less in one call", "input")) }
-
-/// The same answer, for a caller http has not heard to the end.
-fn on_the_wire(r: http.Response) -> str {
-    let text = if r.body is .Text(text) { text.clone() } else { "" }
-    let again = if r.status == 503 { "Retry-After: 1\r\n" } else { "" }
-    "${http.status_line(r.status)}Content-Type: application/json\r\nContent-Length: ${text.len()}\r\nConnection: close\r\n$again\r\n$text"
-}
 
 /// Media belong to the first input, which is then the only one.
 struct Order { ids: Vec<Vec<u32>>, pictures: Vec<Picture> = [], sound: Option<Sound> = .None, size: u64, base64: bool, tokens: u64 = 0 }
@@ -64,7 +44,7 @@ fn has_media(body: [u8]) -> bool fails { std.json.Bad } {
 
 /// Checks one input as soon as its numbers are made, so that a call holds little more than MAX_CALL_TOKENS of them.
 fn Order.add(mut o: Order, move list: Vec<u32>, gone: || -> bool) fails { hagel.Wrong } {
-    if gone() { fail hagel.wrong(HUNG_UP, "") }
+    if gone() { fail hagel.wrong(hagel.HUNG_UP, "") }
     o.tokens += list.len()
     if o.tokens > MAX_CALL_TOKENS { fail hagel.wrong("all inputs of a call together are longer than 300,000 tokens: send them in several calls", "input") }
     if list.len() == 0 { fail hagel.wrong("an input is empty", "input") }
@@ -81,7 +61,7 @@ fn read_order(b: [u8], m: hagel.Model, t: Tokens, body: [u8], gone: || -> bool) 
     let c = std.json.Cursor.new(body)
     if !(c.kind()? is .Object) { fail hagel.wrong("the body must be a JSON object", "body") }
     let name = c.str_or("model", NAME)?
-    if name != NAME { fail hagel.wrong("this server has only the model $NAME", "model") }
+    hagel.check_model(NAME, name)?
     let size = c.opt_u64("dimensions")? ?? 768
     if !(size == 768 || size == 512 || size == 256 || size == 128) { fail hagel.wrong("dimensions must be 768, 512, 256 or 128", "dimensions") }
     let format = c.str_or("encoding_format", "float")?
@@ -163,7 +143,7 @@ fn read_message(b: [u8], m: hagel.Model, t: Tokens, c: std.json.Cursor, mut orde
     let words = ""
     let i = 0u64
     for part in move parts {
-        if gone() { fail hagel.wrong(HUNG_UP, "") }
+        if gone() { fail hagel.wrong(hagel.HUNG_UP, "") }
         i += 1
         if part is .Text(text) {
             check_text(m, text)?
@@ -194,7 +174,7 @@ fn read_message(b: [u8], m: hagel.Model, t: Tokens, c: std.json.Cursor, mut orde
                 let param = "input[0].content[${i - 1}].video_url.url"
                 let size: Option<(u32, u32)> = .None
                 for frame in move frames {
-                    if gone() { fail hagel.wrong(HUNG_UP, "") }
+                    if gone() { fail hagel.wrong(hagel.HUNG_UP, "") }
                     let picture = picture_file(move frame, ids.len() + 1, FRAME_BUDGET, param)?
                     if size is .Some(want) && want != picture.size {
                         fail hagel.wrong("send JPEG frames of the same size after turning them upright", param)
@@ -299,7 +279,7 @@ fn answer(b: [u8], m: hagel.Model, t: Tokens, body: [u8], mut facts: Facts, room
         if list.len() > facts.longest { facts.longest = list.len() }
     }
     let bytes = answer_size(order.ids.len(), order.size, order.base64)
-    if !room(bytes) { return overloaded() }
+    if !room(bytes) { return hagel.overloaded() }
     // The right size from the start: a text that grows by doubling would take more than was set aside.
     let out = std.text.Builder.with_capacity(bytes)
     out.push_str("{\"object\":\"list\",\"data\":[")
@@ -314,7 +294,7 @@ fn answer(b: [u8], m: hagel.Model, t: Tokens, body: [u8], mut facts: Facts, room
             }
         }
         let .Some(v) = made else {
-            facts.wrong = HUNG_UP
+            facts.wrong = hagel.HUNG_UP
             return hagel.refuse(499, hagel.wrong(facts.wrong, "input"))
         }
         used = used + order.ids[i].len()
@@ -344,141 +324,18 @@ fn answer(b: [u8], m: hagel.Model, t: Tokens, body: [u8], mut facts: Facts, room
     http.Response.text(200, out.finish()).with_content_type("application/json")
 }
 
-fn answer_length(r: http.Response) -> u64 {
-    match r.body {
-        .Text(text) => text.len()
-        .Bytes(bytes) => bytes.len()
-        _ => 0
-    }
-}
-
-/// Embeddings are worked out here, beside the loop that answers /health.
-layer OnWorker(free: std.sync.Mutex<Vec<std.ReadMap>>, m: hagel.Model, t: Tokens, meters: Meters, held: std.sync.Mutex<Held>): http.WorkerHandler needs { std.tasks.Tasks, std.sys.Clock, std.sys.Stdio } {
-    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
-        let start = std.sys.Clock.now()
-        let bytes = req.rx.len()
-        let long = held.with({ mut h => is_long(h.limits, req.body_bytes()) })
-        defer held.with({ mut h =>
-            if long { h.long -= 1 }
-            h.done(meta.conn_id, bytes)
-        })
-        meters.working.inc()
+/// The opened model and tokenizer are shared; each worker is lent its own mapping.
+layer Embeddings(m: hagel.Model, t: Tokens): hagel.Work needs { std.tasks.Tasks } {
+    fn answer(b: [u8], _path: str, req: http.Request, call: hagel.Call) -> hagel.Done {
         let facts = Facts {}
-        let reply = hagel.lend(free, { map => answer(model_bytes(map), m, t, req.body_bytes(), mut facts, { bytes => held.with({ mut h => h.reserve(meta.conn_id, bytes) }) }, { => held.with({ mut h => h.is_gone(meta.conn_id) }) }) }) ?? overloaded()
-        meters.working.dec()
-        let end = std.sys.Clock.now()
-        held.with({ mut h => h.made(meta.conn_id, answer_length(reply), end) })
-        // A 503 is logged and counted when it is sent, as when the queue is full.
-        if reply.status != 503 {
-            meters.done(reply.status, std.u64.saturating_sub(end, meta.start_ns), end - start, facts)
-            log_request(meta, "POST", "/v1/embeddings", reply.status, .Some(facts), end - start)
-        }
-        .Reply(move reply)
+        let reply = embeddinggemma_2.answer(b, m, t, req.body_bytes(), mut facts, { bytes => call.reserve(bytes) }, { => call.gone() })
+        hagel.Done { reply: move reply, counts: [facts.tokens, facts.texts, facts.pictures], fields: facts.fields(), error: facts.wrong.clone() }
     }
 }
 
-/// Logs what the worker never saw: other calls, wrong paths, and requests turned away because the queue is full. /health and /metrics are left out.
-layer Logged(meters: Meters, most: u64): http.Exchange needs { http.App, http.WorkerLane, std.sys.Clock, std.sys.Stdio } {
-    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { http.App.routes(mut b)? }
-
-    /// Before the body comes. http would say no in its own words.
-    fn check_head(_meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
-        if req.head.content_length > most { .Reply(too_large(most)) } else { .Proceed }
-    }
-
-    fn on_send(meta: http.RequestMeta, mut head: http.ResponseHead) {
-        if meta.route_id == EMBEDDINGS && (head.status == 503 || head.status == 413) {
-            meters.count("/v1/embeddings", head.status)
-            log_request(meta, "POST", "/v1/embeddings", head.status, .None, 0)
-        }
-    }
-
-    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
-        if req.route_id == METRICS && req.match_status == 200 {
-            return .Reply(http.Response.text(200, meters.show(http.WorkerLane.in_flight())).with_content_type(metrics.CONTENT_TYPE_PROMETHEUS))
-        }
-        let reply = http.App.handle(mut req)
-        if req.route_id != HEALTH || reply.status != 200 {
-            // A wrong path is the caller's own words, so it is not written down.
-            let path = if req.route_id == MODELS { "/v1/models" } else if req.route_id == EMBEDDINGS { "/v1/embeddings" } else if req.route_id == HEALTH { "/health" } else if req.route_id == METRICS { "/metrics" } else { "other" }
-            meters.count(path, reply.status)
-            log_request(meta, http.method_name(req.head.method), path, reply.status, .None, 0)
-        }
-        .Reply(move reply)
-    }
-}
-
-/// Answers calls until a signal or the server's handle says stop.
-fn answer_calls(move server: http.BoundServer, signals: std.sys.SignalWatcher, pool: http.WorkerPool, free: std.sync.Mutex<Vec<std.ReadMap>>, m: hagel.Model, t: Tokens, meters: Meters, held: std.sync.Mutex<Held>, workers: u64) needs { std.sys.Host, std.os.Libc, Sockets, http.SseHub, http.PipeLane, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
-    scope {
-        let running = fork { provide { OnWorker(free, m, t, meters, held) } { pool.run() } }
-        defer std.tasks.Task.join_ok<()>(move running)
-        defer pool.close()
-        provide { Doors, http.WorkerLane.FromPool(pool), SeenOut(held) } {
-            provide { CountedNet(held, meters), Queue(held, workers) } { provide { Logged(meters, held.with({ mut h => h.limits.body })) } { server.run_on_signals(signals)? } }
-        }
-    }
-}
-
-fn open_pool(workers: u64, limits: Limits) -> http.WorkerPool needs { std.tasks.Tasks } fails { http.WorkerLimitExceeded } {
-    http.WorkerPool.new(http.WorkerConfig { offload: http.OffloadOptions { max_in_flight: limits.queue }, workers, max_response_bytes: 64_000_000 })?
-}
-
-fn serve(free: std.sync.Mutex<Vec<std.ReadMap>>, m: hagel.Model, t: Tokens) -> u8 needs { std.sys.Host, std.os.Libc, Sockets, http.SseHub, http.PipeLane, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
-    // Not HAGEL_PORT: Kubernetes sets that itself, to tcp://…, when a Service is called hagel.
-    let settings = [setting("HAGEL_LISTEN", "127.0.0.1"), setting("HAGEL_LISTEN_PORT", "8080"), setting("BLOOD_THREADS", "")]
-    let ip = std.sys.Ipv4Addr.parse(settings[0].value) catch {
-        _ => {
-            hagel.log_error("HAGEL_LISTEN needs one IPv4 address")
-            return 2
-        }
-    }
-    let port = std.num.parse_u64(settings[1].value) ?? 0
-    if port == 0 || port > 65535 {
-        hagel.log_error("HAGEL_LISTEN_PORT needs a port number")
-        return 2
-    }
-    let threads = std.tasks.Tasks.width()
-    let limits = limits_for(m.media)
-    let workers = if threads < http.WorkerPool.max_workers() { threads } else { http.WorkerPool.max_workers() }
-    let pool = open_pool(workers, limits) catch {
-        _ => {
-            hagel.log_error("cannot start the worker")
-            return 1
-        }
-    }
-    defer pool.release()
-    let meters = Meters.new(threads) catch {
-        _ => {
-            hagel.log_error("cannot set up the metrics")
-            return 1
-        }
-    }
-    defer Meters.close(move meters)
-    let signals = std.sys.Signals.open([.Int, .Term])?
-    defer signals.close() ?? ()
-    let (server, handle) = http.BoundServer.bind(server_config(limits, ip.bits(), port.to_u16()))?
-    defer handle.release()
-    log_start(settings, threads, limits, m.media)
-    let held = std.sync.Mutex.new(Held { limits })
-    defer { let _ = std.sync.Mutex.into_inner(move held) }
-    answer_calls(move server, signals, pool, free, m, t, meters, held, workers)?
-    let l = hagel.line("info", "stop")
-    l.write()
-    0
-}
-
-layer Doors: http.App {
-    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
-        b.add(.Get, "/health", HEALTH)?
-        b.add(.Get, "/metrics", METRICS)?
-        b.add(.Get, "/v1/models", MODELS)?
-        b.add(.Post, "/v1/embeddings", EMBEDDINGS, http.RoutePolicy { body_plan: .Worker })?
-    }
-
-    fn handle(mut req: http.Request) -> http.Response {
-        if http.unmatched_response(req) is .Some(no) { return no }
-        if req.route_id == HEALTH { return http.Response.text(200, "ok\n") }
-        http.Response.text(200, "{\"object\":\"list\",\"data\":[{\"id\":\"$NAME\",\"object\":\"model\",\"created\":0,\"owned_by\":\"google\"}]}").with_content_type("application/json")
+fn serve(free: std.sync.Mutex<Vec<std.ReadMap>>, place: Place, m: hagel.Model, t: Tokens) -> u8 needs { std.sys.Host, std.os.Libc, hagel.Sockets, http.SseHub, http.PipeLane, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
+    let media = m.media
+    provide { Embeddings(m, t), EmbeddingKinds(media) } {
+        hagel.serve(free, place.from, place.to, about(media, limits_for(media)))?
     }
 }

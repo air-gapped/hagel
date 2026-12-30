@@ -134,7 +134,7 @@ fn look_up(b: [u8], m: hagel.Model, ids: [u32], mut x: Vec<f32>) {
 fn embed_rows(b: [u8], m: hagel.Model, move x: Vec<f32>, gone: || -> bool) -> Option<Vec<f32>> needs { std.tasks.Tasks } {
     let n = x.len() / 512
     let root = 512.0f32.sqrt()
-    let room = hagel.Room.new(n, 2048)
+    let room = hagel.Room.for_matrix(n, layer(m, 0, "ffn_up"))
     let start = x.clone()
     let extra: Vec<f32> = Vec.filled(n * 512, 0.0f32)
     let extra_norm = hagel.numbers(b, m.tensors[m.find("per_layer_proj_norm.weight")])

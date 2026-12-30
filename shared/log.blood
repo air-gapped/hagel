@@ -12,7 +12,7 @@ pub fn line(level: str, message: str) -> Line needs { std.sys.Clock } {
 }
 
 pub fn Line.key(mut l: Line, key: str) {
-    if l.out.len() > 1 { l.out.push(",") }
+    if l.out != "{" { l.out.push(",") }
     l.out.push("\"$key\":")
 }
 
@@ -41,4 +41,60 @@ pub fn Line.write(mut l: Line) needs { std.sys.Stdio } {
 pub fn log_error(message: str) needs { std.sys.Clock, std.sys.Stdio } {
     let l = line("error", message)
     l.write()
+}
+
+/// A setting, and whether it was set or is the default.
+struct Setting { name: str, value: str, set: bool }
+
+fn setting(name: str, otherwise: str) -> Setting needs { std.sys.Env } {
+    match std.sys.Env.var(name) {
+        .Some(value) => Setting { name: name.clone(), value, set: true }
+        .None => Setting { name: name.clone(), value: otherwise.clone(), set: false }
+    }
+}
+
+fn log_start(settings: [Setting], threads: u64, about: About) needs { std.sys.Clock, std.sys.Stdio } {
+    let l = hagel.line("info", "start")
+    l.text("version", about.version)
+    l.text("model", about.name)
+    l.text("model_origin", about.origin)
+    l.text("model_file", about.file)
+    l.text("model_format", about.format)
+    l.text("model_sha256", about.sha256)
+    l.text("model_license", about.license)
+    l.text("takes", about.takes)
+    l.out.push(about.start_fields)
+    l.number("threads", threads)
+    l.key("limits")
+    l.out.push(limits_text(about))
+    l.key("config")
+    l.out.push("{")
+    for i in 0..settings.len() {
+        if i > 0 { l.out.push(",") }
+        l.out.push("\"${settings[i].name}\":{\"value\":${std.json.encode(settings[i].value.clone())},\"from\":\"${if settings[i].set { "environment" } else { "default" }}\"}")
+    }
+    l.out.push("}")
+    l.write()
+}
+
+fn log_request(meta: http.RequestMeta, method: str, path: str, status: u16, details: Option<(str, str)>, work_ns: u64) needs { std.sys.Clock, std.sys.Stdio } {
+    let l = hagel.line(if status >= 500 { "error" } else if status >= 400 { "warn" } else { "info" }, "request")
+    l.number("request_id", meta.request_id)
+    if meta.trace is .Some(trace) { l.text("trace_id", trace.trace_id.to_hex()) }
+    l.text("method", method)
+    l.text("path", path)
+    l.number("status", status.to_u64())
+    let whole = std.u64.saturating_sub(std.sys.Clock.now(), meta.start_ns)
+    l.ms("ms", whole)
+    if details is .Some((fields, error)) {
+        l.ms("wait_ms", std.u64.saturating_sub(whole, work_ns))
+        if error.len() > 0 { l.text("error", error) } else { l.out.push(fields) }
+    }
+    l.write()
+}
+
+pub fn limits_text(about: About) -> str {
+    let limits = std.json.encode(about.limits.clone())
+    let comma = std.bytes.find(std.bytes.of_str(limits), 0, limits.len(), b",")
+    "${std.text.from_utf8_slice(std.bytes.of_str(limits)[0..comma]) ?? ""}${about.limit_fields}${std.text.from_utf8_slice(std.bytes.of_str(limits)[comma..]) ?? ""}"
 }

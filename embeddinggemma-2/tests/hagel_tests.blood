@@ -14,7 +14,7 @@ fn known() -> Vec<Known> needs { std.sys.Fs } fails { std.sys.IoError, std.json.
 test "each text gives the known tokens and nearly the known embedding" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let b = std.sys.Fs.read(MODEL)?
-        let m = hagel.open_model(b)
+        let m = hagel.open_model(b)?
         let t = open_tokens(b, m)
         for k in known()? {
             let ids = tokenize(b, t, m, std.bytes.of_str(k.text))
@@ -30,7 +30,7 @@ test "each text gives the known tokens and nearly the known embedding" {
 test "a text longer than the window gives the same as the plain sums did" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let b = std.sys.Fs.read(MODEL)?
-        let m = hagel.open_model(b)
+        let m = hagel.open_model(b)?
         let t = open_tokens(b, m)
         let text = ""
         for i in 1..121 { text.push("${if i > 1 { " " } else { "" }}Row $i says that ${i * i} hailstones fell.") }
@@ -44,7 +44,7 @@ test "a text longer than the window gives the same as the plain sums did" {
 test "work on a text stops within a layer when its caller hangs up" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let b = std.sys.Fs.read(MODEL)?
-        let m = hagel.open_model(b)
+        let m = hagel.open_model(b)?
         let asked = 0u64
         assert embed_for(b, m, [2, 23391, 1902, 1], { => { asked += 1; asked > 5 } }) is .None
         assert asked == 6
@@ -54,13 +54,13 @@ test "work on a text stops within a layer when its caller hangs up" {
 test "an answer never takes more room than was set aside" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let b = std.sys.Fs.read(MODEL)?
-        let m = hagel.open_model(b)
+        let m = hagel.open_model(b)?
         let t = open_tokens(b, m)
         let facts = Facts {}
         let aside = 0u64
         let r = answer(b, m, t, std.bytes.of_str("{\"input\":[\"a\",\"b\",\"c\",\"d\",\"e\"]}"), mut facts, { bytes => { aside = bytes; true } }, { => false })
-        assert r.status == 200 && answer_length(r) <= aside
-        assert facts.room >= aside && facts.room < aside + PAGE
+        assert r.status == 200 && hagel.answer_length(r) <= aside
+        assert facts.room >= aside && facts.room < aside + hagel.PAGE
     }
 }
 
@@ -76,7 +76,7 @@ struct Reply { data: Vec<Row>, usage: Usage }
 test "a request gets one embedding per text, in order and in the size asked for" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let b = std.sys.Fs.read(MODEL)?
-        let m = hagel.open_model(b)
+        let m = hagel.open_model(b)?
         let t = open_tokens(b, m)
         let facts = Facts {}
         let r = answer(b, m, t, std.bytes.of_str(r#"{"model":"embeddinggemma-2","input":["hello world",[2,23391,1902,1]],"dimensions":256}"#), mut facts, { _ => true }, { => false })
@@ -92,7 +92,7 @@ test "a request gets one embedding per text, in order and in the size asked for"
 test "a bad request is refused and never stops the program" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let b = std.sys.Fs.read(MODEL)?
-        let m = hagel.open_model(b)
+        let m = hagel.open_model(b)?
         let t = open_tokens(b, m)
         let bad = ["", "[]", "{}", "{\"input\":", "{\"input\":7}", "{\"input\":\"\"}", "{\"input\":[]}", "{\"input\":[\"a\",1]}", "{\"input\":[[]]}", "{\"input\":[262144]}", "{\"input\":[-1]}", "{\"input\":\"a\",\"dimensions\":100}", "{\"input\":\"a\",\"encoding_format\":\"x\"}"]
         for body in bad {
@@ -106,7 +106,7 @@ test "a bad request is refused and never stops the program" {
 test "images, audio and video are refused with a clear message" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let b = std.sys.Fs.read(MODEL)?
-        let m = hagel.open_model(b)
+        let m = hagel.open_model(b)?
         let t = open_tokens(b, m)
         for input in [r#"[{"type":"image_url","image_url":{"url":"data:image/png;base64,AA"}}]"#, r#"{"type":"input_audio"}"#, r#""data:image/png;base64,AA""#, r#"["a","data:audio/wav;base64,AA"]"#, r#""data:video/mp4;base64,AA""#, r#""DATA:Image/PNG;base64,AA""#, r#""data:application/pdf;base64,AA""#] {
             let facts = Facts {}
@@ -123,7 +123,7 @@ test "images, audio and video are refused with a clear message" {
 test "token numbers must begin and end as the model's own do" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let b = std.sys.Fs.read(MODEL)?
-        let m = hagel.open_model(b)
+        let m = hagel.open_model(b)?
         let t = open_tokens(b, m)
         for input in ["[15339,1917]", "[2,23391,1902]", "[23391,1902,1]", "[2,1]", "[[2,1]]", "[[2,23391,1902,1],[15339,1917]]"] {
             let facts = Facts {}
@@ -142,11 +142,11 @@ test "token numbers must begin and end as the model's own do" {
 struct Shown { file: str, before: str, after: str, embedding: Vec<f32> }
 
 /// Both model files, one after the other, as they lie in a program built with media.
-fn both() -> (Vec<u8>, hagel.Model) needs { std.sys.Fs } fails { std.sys.IoError } {
+fn both() -> (Vec<u8>, hagel.Model) needs { std.sys.Fs } fails { hagel.WrongTensor, std.sys.IoError } {
     let b = std.sys.Fs.read(MODEL)?
     let text = b.len()
     b.append_move(std.sys.Fs.read("models/mmproj-embeddinggemma-2-Q8_0.gguf")?)
-    let m = hagel.open_model(b, text)
+    let m = hagel.open_model(b, text)?
     (move b, move m)
 }
 
@@ -163,7 +163,7 @@ fn message(parts: Vec<str>) -> str { "{\"input\":[{\"role\":\"user\",\"content\"
 // embeddinggemma-2/tests/pictures.json holds the answers of Google's own code (2026-12-30): google/embeddinggemma-2 at f9972ac in float32,
 // transformers 5.27.1, torch 2.16.0, Pillow 13.0.0; AutoProcessor as it comes, AutoModel, mean over all tokens, length one.
 /// How near hagel's answer for one of them is to Google's: 1 is the same.
-fn nearness(which: u64, tokens: u64) -> f32 needs { std.sys.Fs, std.tasks.Tasks, std.test.Asserts } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+fn nearness(which: u64, tokens: u64) -> f32 needs { std.sys.Fs, std.tasks.Tasks, std.test.Asserts } fails { hagel.WrongTensor, std.sys.IoError, std.Malformed, std.json.Bad } {
     let (b, m) = both()?
     let t = open_tokens(b, m)
     let known = std.json.decode<Vec<Shown>>(std.sys.Fs.read_text("embeddinggemma-2/tests/pictures.json")?)?
@@ -438,7 +438,7 @@ test "the program finds the models at its end, and never takes a text-only file 
 test "another model's name is refused, and no name is fine" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let b = std.sys.Fs.read(MODEL)?
-        let m = hagel.open_model(b)
+        let m = hagel.open_model(b)?
         let t = open_tokens(b, m)
         for (body, status) in [(r#"{"input":"a"}"#, 200u16), (r#"{"model":"embeddinggemma-2","input":"a"}"#, 200u16), (r#"{"model":"embeddinggemma","input":"a"}"#, 404u16)] {
             let facts = Facts {}
@@ -452,10 +452,10 @@ test "the version in the log is the package's" {
 }
 
 test "the metrics show the queue under hagel's names and llm-d's" {
-    let m = Meters.new(2)?
-    defer Meters.close(move m)
+    let m = hagel.Meters.new(2, about(false, LIMITS))?
+    defer hagel.Meters.close(move m)
     m.working.inc()
-    m.done(200, 500_000_000, 100_000_000, Facts { texts: 2, pictures: 3, tokens: 8 })
+    m.done(PATH, 200, 500_000_000, 100_000_000, [8, 2, 3])
     let out = m.show(4)
     for line in ["hagel_requests_waiting 3\n", "hagel_requests_running 1\n", "vllm:num_requests_waiting{engine=\"0\",model_name=\"embeddinggemma-2\"} 3\n", "vllm:num_requests_running{engine=\"0\",model_name=\"embeddinggemma-2\"} 1\n", "hagel_tokens_total 8\n", "hagel_pictures_total 3\n", "hagel_queue_seconds_sum 0.4\n", "hagel_requests_total{path=\"/v1/embeddings\",status=\"200\"} 1\n"] {
         assert out.contains(line)
@@ -465,7 +465,7 @@ test "the metrics show the queue under hagel's names and llm-d's" {
 test "each limit on what a call may hold is where it is said to be" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let b = std.sys.Fs.read(MODEL)?
-        let m = hagel.open_model(b)
+        let m = hagel.open_model(b)?
         let t = open_tokens(b, m)
         let longest = "[2${",5".repeat(8190)},1]"
         // 131,070 bytes, but few tokens.
@@ -497,5 +497,21 @@ test "the token numbers are counted while they are made, and a caller who is gon
     }
     assert o.ids.len() == 36 && most == 294_912
     let said = try { o.add([FIRST_TOKEN, 5u32, LAST_TOKEN], { => true })?; "" } catch { hagel.Wrong { say, .. } => say }
-    assert said == HUNG_UP
+    assert said == hagel.HUNG_UP
+}
+
+test "opening a GGUF refuses an unsupported kind of number" {
+    let b = std.bytes.Bytes.new()
+    b.push_str("GGUF")
+    b.push_u32_le(3u32)
+    b.push_u64_le(1u64)
+    b.push_u64_le(0u64)
+    b.push_u64_le(6u64)
+    b.push_str("weight")
+    b.push_u32_le(1u32)
+    b.push_u64_le(32u64)
+    b.push_u32_le(2u32)
+    b.push_u64_le(0u64)
+    let opened = try hagel.open_model(b)
+    assert opened is .Err(hagel.WrongTensor { name, kind }) && name == "weight" && kind == 2
 }

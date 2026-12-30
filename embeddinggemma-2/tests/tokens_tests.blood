@@ -68,7 +68,7 @@ fn next(mut seed: u64) -> u64 {
 test "a word is joined the same as the plain way does it" {
     provide { std.sys.Host } {
         let b = std.sys.Fs.read(MODEL)?
-        let m = hagel.open_model(b)
+        let m = hagel.open_model(b)?
         let t = open_tokens(b, m)
         let seed = 2189u64
         let all: Vec<u32> = Vec.new()

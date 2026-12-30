@@ -14,3 +14,216 @@ pub fn refuse(status: u16, w: Wrong) -> http.Response {
 }
 
 pub fn wrong(say: str, param: str) -> Wrong { Wrong { say: say.clone(), param: param.clone() } }
+
+/// Facts about the one program, supplied before it listens.
+pub struct About {
+    pub name: str
+    pub origin: str
+    pub owner: str
+    pub file: str
+    pub format: str
+    pub sha256: str
+    pub license: str
+    pub version: str
+    pub takes: str
+    pub paths: Vec<str>
+    pub counters: Vec<(str, str)> = []
+    pub start_fields: str = ""
+    pub limit_fields: str = ""
+    pub limits: Limits
+    pub drain_ms: u64
+    pub response_bytes: u64
+}
+
+/// The worker's answer, counters in About's order, and fields for the request log.
+pub struct Done { pub reply: http.Response, pub counts: Vec<u64> = [], pub fields: str = "", pub error: str = "" }
+
+/// The caller can give up while work is running. Room for a large reply is set aside before making it.
+@derive(Copy)
+pub struct Call { priv held: view std.sync.Mutex<Held>, priv conn: http.ConnId }
+
+pub fn Call.gone(c: Call) -> bool { c.held.with({ mut h => h.is_gone(c.conn) }) }
+
+pub fn Call.reserve(c: Call, bytes: u64) -> bool { c.held.with({ mut h => h.reserve(c.conn, bytes) }) }
+
+pub shareable service Work {
+    fn answer(b: [u8], path: str, req: http.Request, call: Call) -> Done;
+}
+
+pub const HUNG_UP: str = "the caller hung up"
+
+pub fn check_model(name: str, asked: str) fails { Wrong } {
+    if asked != name { fail wrong("this server has only the model $name", "model") }
+}
+
+const MODELS: u32 = 1
+const HEALTH: u32 = 3
+const METRICS: u32 = 4
+const CALL: u32 = 5
+
+fn path_of(paths: Vec<str>, id: u32) -> str {
+    match id {
+        MODELS => "/v1/models"
+        HEALTH => "/health"
+        METRICS => "/metrics"
+        _ => if id >= CALL && (id - CALL).to_u64() < paths.len() { paths[(id - CALL).to_u64()].clone() } else { "other" }
+    }
+}
+
+pub fn overloaded() -> http.Response { refuse(503, wrong("hagel has as much to do as it can hold: try again in a second", "input")).with_header("Retry-After", "1") }
+
+fn wait_expired(ns: u64) -> http.Response {
+    refuse(503, wrong("the call waited ${ns / 1_000_000} ms in the queue: try again in a second", "input")).with_header("Retry-After", "1")
+}
+
+fn too_large(most: u64) -> http.Response { refuse(413, wrong("a call may hold $most bytes: send less in one call", "input")) }
+
+/// The same answer, for a caller http has not heard to the end.
+fn on_the_wire(r: http.Response) -> str {
+    let text = if r.body is .Text(text) { text.clone() } else { "" }
+    let again = if r.status == 503 { "Retry-After: 1\r\n" } else { "" }
+    "${http.status_line(r.status)}Content-Type: application/json\r\nContent-Length: ${text.len()}\r\nConnection: close\r\n$again\r\n$text"
+}
+
+pub fn answer_length(r: http.Response) -> u64 {
+    match r.body {
+        .Text(text) => text.len()
+        .Bytes(bytes) => bytes.len()
+        _ => 0
+    }
+}
+
+/// Work runs beside the loop that answers /health.
+layer OnWorker(free: std.sync.Mutex<Vec<std.ReadMap>>, from: u64, to: u64, paths: Vec<str>, meters: Meters, held: std.sync.Mutex<Held>): http.WorkerHandler needs { Work, std.sys.Clock, std.sys.Stdio } {
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let start = std.sys.Clock.now()
+        let bytes = req.rx.len()
+        let path = path_of(paths, req.route_id)
+        defer held.with({ mut h =>
+            if h.callers.any({ c => c.conn == meta.conn_id && c.long }) { h.long -= 1 }
+            h.done(meta.conn_id, bytes)
+        })
+        meters.working.inc()
+        let lock: view std.sync.Mutex<Held> = held
+        let call = Call { held: lock, conn: meta.conn_id }
+        let done = if from == to { Work.answer([], path, req, call) } else {
+            lend(free, { map => Work.answer(map.view_of()[from..to], path, req, call) }) ?? Done { reply: overloaded() }
+        }
+        meters.working.dec()
+        let end = std.sys.Clock.now()
+        held.with({ mut h => h.made(meta.conn_id, answer_length(done.reply), end) })
+        // A 503 is logged and counted when it is sent, as when the queue is full.
+        if done.reply.status != 503 {
+            meters.done(path, done.reply.status, std.u64.saturating_sub(end, meta.start_ns), end - start, done.counts)
+            log_request(meta, "POST", path, done.reply.status, .Some((done.fields, done.error)), end - start)
+        }
+        .Reply(move done.reply)
+    }
+}
+
+/// Logs what the worker never saw: other calls, wrong paths, and requests turned away because the queue is full. /health and /metrics are left out.
+layer Logged(meters: Meters, most: u64, paths: Vec<str>): http.Exchange needs { http.App, http.WorkerLane, std.sys.Clock, std.sys.Stdio } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { http.App.routes(mut b)? }
+
+    /// Before the body comes. http would say no in its own words.
+    fn check_head(_meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
+        if req.head.content_length > most { .Reply(too_large(most)) } else { .Proceed }
+    }
+
+    fn on_send(meta: http.RequestMeta, mut head: http.ResponseHead) {
+        if meta.route_id >= CALL && (meta.route_id - CALL).to_u64() < paths.len() && (head.status == 503 || head.status == 413) {
+            let path = path_of(paths, meta.route_id)
+            meters.count(path, head.status)
+            log_request(meta, "POST", path, head.status, .None, 0)
+        }
+    }
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if req.route_id == METRICS && req.match_status == 200 {
+            return .Reply(http.Response.text(200, meters.show(http.WorkerLane.in_flight())).with_content_type(metrics.CONTENT_TYPE_PROMETHEUS))
+        }
+        let reply = http.App.handle(mut req)
+        if req.route_id != HEALTH || reply.status != 200 {
+            // A wrong path is the caller's own words, so it is not written down.
+            let path = path_of(paths, req.route_id)
+            meters.count(path, reply.status)
+            log_request(meta, http.method_name(req.head.method), path, reply.status, .None, 0)
+        }
+        .Reply(move reply)
+    }
+}
+
+/// Answers calls until a signal or the server's handle says stop.
+pub fn answer_calls(move server: http.BoundServer, signals: std.sys.SignalWatcher, pool: http.WorkerPool, free: std.sync.Mutex<Vec<std.ReadMap>>, from: u64, to: u64, about: About, meters: Meters, held: std.sync.Mutex<Held>, workers: u64) needs { std.sys.Host, std.os.Libc, http.SseHub, http.PipeLane, std.tasks.Tasks, Work, Sockets, Classify } fails { std.sys.IoError, http.RouteConflict } {
+    scope {
+        let running = fork { provide { OnWorker(free, from, to, about.paths, meters, held) } { pool.run() } }
+        defer std.tasks.Task.join_ok<()>(move running)
+        defer pool.close()
+        provide { Doors(about), http.WorkerLane.FromPool(pool), SeenOut(held) } {
+            provide { CountedNet(held, meters, about.paths), Queue(held, workers) } { provide { Logged(meters, about.limits.body, about.paths) } { server.run_on_signals(signals)? } }
+        }
+    }
+}
+
+pub fn open_pool(workers: u64, about: About) -> http.WorkerPool needs { std.tasks.Tasks } fails { http.WorkerLimitExceeded } {
+    http.WorkerPool.new(http.WorkerConfig { offload: http.OffloadOptions { max_in_flight: about.limits.queue }, workers, max_response_bytes: about.response_bytes })?
+}
+
+pub fn serve(free: std.sync.Mutex<Vec<std.ReadMap>>, from: u64, to: u64, about: About) -> u8 needs { std.sys.Host, std.os.Libc, http.SseHub, http.PipeLane, std.tasks.Tasks, Work, Sockets, Classify } fails { std.sys.IoError, http.RouteConflict } {
+    // Not HAGEL_PORT: Kubernetes sets that itself, to tcp://…, when a Service is called hagel.
+    let settings = [setting("HAGEL_LISTEN", "127.0.0.1"), setting("HAGEL_LISTEN_PORT", "8080"), setting("BLOOD_THREADS", "")]
+    let ip = std.sys.Ipv4Addr.parse(settings[0].value) catch {
+        _ => {
+            log_error("HAGEL_LISTEN needs one IPv4 address")
+            return 2
+        }
+    }
+    let port = std.num.parse_u64(settings[1].value) ?? 0
+    if port == 0 || port > 65535 {
+        log_error("HAGEL_LISTEN_PORT needs a port number")
+        return 2
+    }
+    let threads = std.tasks.Tasks.width()
+    let limits = about.limits
+    let workers = if threads < http.WorkerPool.max_workers() { threads } else { http.WorkerPool.max_workers() }
+    let pool = open_pool(workers, about) catch {
+        _ => {
+            log_error("cannot start the worker")
+            return 1
+        }
+    }
+    defer pool.release()
+    let meters = Meters.new(threads, about) catch {
+        _ => {
+            log_error("cannot set up the metrics")
+            return 1
+        }
+    }
+    defer Meters.close(move meters)
+    let signals = std.sys.Signals.open([.Int, .Term])?
+    defer signals.close() ?? ()
+    let (server, handle) = http.BoundServer.bind(server_config(limits, ip.bits(), port.to_u16(), about.drain_ms))?
+    defer handle.release()
+    log_start(settings, threads, about)
+    let held = std.sync.Mutex.new(Held { limits: limits.clone() })
+    defer { let _ = std.sync.Mutex.into_inner(move held) }
+    answer_calls(move server, signals, pool, free, from, to, about, meters, held, workers)?
+    let l = line("info", "stop")
+    l.write()
+    0
+}
+
+layer Doors(about: About): http.App {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/health", HEALTH)?
+        b.add(.Get, "/metrics", METRICS)?
+        b.add(.Get, "/v1/models", MODELS)?
+        for i in 0..about.paths.len() { b.add(.Post, about.paths[i], CALL + i.to_u32(), http.RoutePolicy { body_plan: .Worker })? }
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(no) { return no }
+        if req.route_id == HEALTH { return http.Response.text(200, "ok\n") }
+        http.Response.text(200, "{\"object\":\"list\",\"data\":[{\"id\":${std.json.encode(about.name.clone())},\"object\":\"model\",\"created\":0,\"owned_by\":${std.json.encode(about.owner.clone())}}]}").with_content_type("application/json")
+    }
+}

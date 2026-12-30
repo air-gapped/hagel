@@ -5,10 +5,13 @@ pub struct Tensor { pub name: str, pub at: u64, pub kind: u32, pub k: u64, pub m
 
 /// Some of its rows, as a tensor of its own.
 pub fn Tensor.rows(t: Tensor, first: u64, count: u64) -> Tensor {
-    Tensor { name: t.name.clone(), at: t.at + first * if t.kind == 8 { t.k / 32 * BLOCK } else { t.k * 2 }, kind: t.kind, k: t.k, m: count }
+    Tensor { name: t.name.clone(), at: t.at + first * if t.kind == 8 { t.k / 32 * BLOCK } else if t.kind == 0 { t.k * 4 } else { t.k * 2 }, kind: t.kind, k: t.k, m: count }
 }
 
 pub struct Model { pub tensors: Vec<Tensor>, pub pieces: Vec<u64>, pub merges: Vec<u64>, pub media: bool }
+
+/// The sums understand only F32, Q8_0 and BF16.
+pub struct WrongTensor { pub name: str, pub kind: u32 }
 
 @derive(Copy)
 priv struct Reader { at: u64 }
@@ -41,14 +44,14 @@ priv fn width_of(kind: u64) -> u64 {
 }
 
 /// b holds the text model's file, and from media_at on the media model's, if there is one.
-pub fn open_model(b: [u8], media_at: u64 = 0) -> Model {
+pub fn open_model(b: [u8], media_at: u64 = 0) -> Model fails { WrongTensor } {
     let model = Model { tensors: Vec.new(), pieces: Vec.new(), merges: Vec.new(), media: media_at > 0 }
-    read_file(b, 0, mut model)
-    if media_at > 0 { read_file(b, media_at, mut model) }
+    read_file(b, 0, mut model)?
+    if media_at > 0 { read_file(b, media_at, mut model)? }
     model
 }
 
-priv fn read_file(b: [u8], from: u64, mut model: Model) {
+priv fn read_file(b: [u8], from: u64, mut model: Model) fails { WrongTensor } {
     let r = Reader { at: from + 8 }
     let (tensors, keys) = (r.int(b, 8), r.int(b, 8))
     let first = model.tensors.len()
@@ -80,6 +83,7 @@ priv fn read_file(b: [u8], from: u64, mut model: Model) {
             if d == 0 { k = size } else { m = m * size }
         }
         let kind = r.int(b, 4).to_u32()
+        if kind != 0 && kind != 8 && kind != 30 { fail WrongTensor { name, kind } }
         model.tensors.push(Tensor { name, at: r.int(b, 8), kind, k, m })
     }
     let base = from + (r.at - from + 31) / 32 * 32

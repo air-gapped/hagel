@@ -259,7 +259,7 @@ fn audio_encode(b: [u8], m: hagel.Model, spectrum: [f32], gone: || -> bool) -> O
 
     let n = sound_rows(spectrum.len() / SOUND_BANDS)
     // Even the shortest sound multiplies all 13 relative positions.
-    let room = hagel.Room.new(std.num.max(n, AUDIO_PAST + 1), AUDIO_WIDE)
+    let room = hagel.Room.for_matrix(std.num.max(n, AUDIO_PAST + 1), m.tensors[m.find("a.blk.0.ffn_up.weight")])
     let x = audio_way_in(b, m, spectrum, mut room)
     let positions = audio_positions()
     for layer in 0..AUDIO_LAYERS {
@@ -271,9 +271,10 @@ fn audio_encode(b: [u8], m: hagel.Model, spectrum: [f32], gone: || -> bool) -> O
 
 fn audio_tokens(b: [u8], m: hagel.Model, x: [f32]) -> Vec<f32> needs { std.tasks.Tasks } {
     let n = x.len() / AUDIO_SIDE
-    let room = hagel.Room.new(n, AUDIO_PROJECTION)
+    let projection = m.find("a.pre_encode.out.weight")
+    let room = hagel.Room.for_matrix(n, m.tensors[projection])
     let wide: Vec<f32> = Vec.filled(n * AUDIO_PROJECTION, 0.0f32)
-    hagel.times(b, m.tensors[m.find("a.pre_encode.out.weight")], x, n, mut room, mut wide)
+    hagel.times(b, m.tensors[projection], x, n, mut room, mut wide)
     let bias = hagel.numbers(b, m.tensors[m.find("a.pre_encode.out.bias")])
     std.tasks.par_for_chunks_mut(mut wide, AUDIO_PROJECTION * 16) { _, mut part =>
         for t in 0..part.len() / AUDIO_PROJECTION {

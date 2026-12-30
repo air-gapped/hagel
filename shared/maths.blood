@@ -107,6 +107,9 @@ pub fn Room.new(n: u64, most: u64) -> Room {
     Room { q: Vec.filled(four * most, 0i16), scale: Vec.filled(four, 0.0f32), side: Vec.filled(four * most, 0.0f32) }
 }
 
+/// Scratch for the widest matrix in this part of the model.
+pub fn Room.for_matrix(n: u64, w: Tensor) -> Room { Room.new(n, std.num.max(w.k, w.m)) }
+
 /// x holds n tokens of w.k numbers; y gets n tokens of w.m numbers.
 pub fn times(b: [u8], w: Tensor, x: [f32], n: u64, mut room: Room, mut y: [f32]) needs { std.tasks.Tasks } {
     let at = 0u64

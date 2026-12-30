@@ -2,30 +2,32 @@ namespace embeddinggemma_2
 
 // A real server on a port of its own, with limits low enough to reach. The caller runs beside it and gives back what went wrong.
 
-fn host(limits: Limits, started: std.sync.Channel<http.ServerHandle>) needs { std.sys.Host, std.os.Libc, Sockets, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded, metrics.Error } {
+fn host(limits: hagel.Limits, started: std.sync.Channel<http.ServerHandle>) needs { std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.Tasks } fails { hagel.WrongTensor, std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded, metrics.Error } {
     defer started.close()
     let fd = std.sys.Fs.open(MODEL, std.sys.OpenHow.Read)?
     defer std.sys.close_quiet(move fd)
     let maps = hagel.open_maps(fd, 2)?
-    let m = hagel.open_model(model_bytes(maps[0]))
+    let size = maps[0].view_of().len()
+    let m = hagel.open_model(model_bytes(maps[0])) catch { err => { hagel.close_maps(move maps); fail err } }
     let t = open_tokens(model_bytes(maps[0]), m)
     let free = std.sync.Mutex.new(move maps)
     defer hagel.close_maps(std.sync.Mutex.into_inner(move free))
-    let pool = open_pool(2, limits)?
+    let info = about(false, limits)
+    let pool = hagel.open_pool(2, info)?
     defer pool.release()
-    let meters = Meters.new(2)?
-    defer Meters.close(move meters)
-    let held = std.sync.Mutex.new(Held { limits: limits.clone() })
+    let meters = hagel.Meters.new(2, info)?
+    defer hagel.Meters.close(move meters)
+    let held = std.sync.Mutex.new(hagel.Held { limits: limits.clone() })
     defer { let _ = std.sync.Mutex.into_inner(move held) }
     let signals = std.sys.Signals.open([.Term])?
     defer signals.close() ?? ()
-    let (server, handle) = http.BoundServer.bind(server_config(limits, http.LOOPBACK, 0))?
+    let (server, handle) = http.BoundServer.bind(hagel.server_config(limits, http.LOOPBACK, 0, info.drain_ms))?
     match move started.send(move handle) {
         .Ok(_) => ()
         .Err(.Full { item }) => item.release()
         .Err(.Closed { item }) => item.release()
     }
-    provide { http.SseHub.None, http.PipeLane.None } { answer_calls(move server, signals, pool, free, m, t, meters, held, 2)? }
+    provide { http.SseHub.None, http.PipeLane.None, Embeddings(m, t), EmbeddingKinds(false) } { hagel.answer_calls(move server, signals, pool, free, 0, size, info, meters, held, 2)? }
 }
 
 /// Runs the caller's part once the server stands, and stops the server after it.
@@ -122,8 +124,8 @@ fn fill_up(port: u16) -> str needs { std.sys.Net, std.sys.Clock } fails { std.sy
 }
 
 test "all bodies together have a ceiling, and short calls are answered below it" {
-    provide { std.sys.Host, std.os.Libc, Sockets, std.tasks.PoolTasks } {
-        let limits = Limits { all: 1_000_000, stop_ms: 20_000 }
+    provide { std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
+        let limits = hagel.Limits { all: 1_000_000, stop_ms: 20_000, ..LIMITS }
         let started = std.sync.Channel.new<http.ServerHandle>(1)
         defer started.close_drain({ move handle => handle.release() })
         scope {
@@ -153,8 +155,8 @@ fn begin_many(port: u16) -> str needs { std.sys.Net, std.sys.Clock } fails { std
 }
 
 test "many small beginnings count too, and /health is never refused for memory" {
-    provide { std.sys.Host, std.os.Libc, Sockets, std.tasks.PoolTasks } {
-        let limits = Limits { all: 40_000, short: 40_000, stop_ms: 20_000 }
+    provide { std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
+        let limits = hagel.Limits { all: 40_000, short: 40_000, stop_ms: 20_000, ..LIMITS }
         let started = std.sync.Channel.new<http.ServerHandle>(1)
         defer started.close_drain({ move handle => handle.release() })
         scope {
@@ -184,8 +186,8 @@ fn send_badly(port: u16) -> str needs { std.sys.Net, std.sys.Clock } fails { std
 }
 
 test "a body too long, one that stops and one that drips are given up" {
-    provide { std.sys.Host, std.os.Libc, Sockets, std.tasks.PoolTasks } {
-        let limits = Limits { stop_ms: 500, call_ms: 2_000 }
+    provide { std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
+        let limits = hagel.Limits { stop_ms: 500, call_ms: 2_000, ..LIMITS }
         let started = std.sync.Channel.new<http.ServerHandle>(1)
         defer started.close_drain({ move handle => handle.release() })
         scope {
@@ -211,8 +213,8 @@ fn call_slowly(port: u16) -> str needs { std.sys.Net, std.sys.Clock } fails { st
 }
 
 test "the time a call takes to come is not waiting" {
-    provide { std.sys.Host, std.os.Libc, Sockets, std.tasks.PoolTasks } {
-        let limits = Limits { wait_ns: 400_000_000 }
+    provide { std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
+        let limits = hagel.Limits { wait_ns: 400_000_000, ..LIMITS }
         let started = std.sync.Channel.new<http.ServerHandle>(1)
         defer started.close_drain({ move handle => handle.release() })
         scope {
@@ -256,8 +258,8 @@ fn wait_in_vain(port: u16) -> str needs { std.sys.Net, std.sys.Clock } fails { s
 }
 
 test "a call that has waited too long is refused while the workers are busy" {
-    provide { std.sys.Host, std.os.Libc, Sockets, std.tasks.PoolTasks } {
-        let limits = Limits { wait_ns: 200_000_000 }
+    provide { std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
+        let limits = hagel.Limits { wait_ns: 200_000_000, ..LIMITS }
         let started = std.sync.Channel.new<http.ServerHandle>(1)
         defer started.close_drain({ move handle => handle.release() })
         scope {
@@ -271,8 +273,8 @@ test "a call that has waited too long is refused while the workers are busy" {
 }
 
 test "a call is refused at once when the queue is full" {
-    provide { std.sys.Host, std.os.Libc, Sockets, std.tasks.PoolTasks } {
-        let limits = Limits { queue: 2, short_queue: 0 }
+    provide { std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
+        let limits = hagel.Limits { queue: 2, short_queue: 0, ..LIMITS }
         let started = std.sync.Channel.new<http.ServerHandle>(1)
         defer started.close_drain({ move handle => handle.release() })
         scope {
@@ -305,8 +307,8 @@ fn wait_with_much(port: u16) -> str needs { std.sys.Net, std.sys.Clock } fails {
 }
 
 test "bodies that wait are counted too" {
-    provide { std.sys.Host, std.os.Libc, Sockets, std.tasks.PoolTasks } {
-        let limits = Limits { all: 1_000_000 }
+    provide { std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
+        let limits = hagel.Limits { all: 1_000_000, ..LIMITS }
         let started = std.sync.Channel.new<http.ServerHandle>(1)
         defer started.close_drain({ move handle => handle.release() })
         scope {
@@ -343,8 +345,8 @@ fn send_many_long(port: u16) -> str needs { std.sys.Net, std.sys.Clock } fails {
 }
 
 test "long calls never hold all workers" {
-    provide { std.sys.Host, std.os.Libc, Sockets, std.tasks.PoolTasks } {
-        let limits = Limits { wait_ns: 200_000_000, queue: 3, short_queue: 1 }
+    provide { std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
+        let limits = hagel.Limits { wait_ns: 200_000_000, queue: 3, short_queue: 1, ..LIMITS }
         let started = std.sync.Channel.new<http.ServerHandle>(1)
         defer started.close_drain({ move handle => handle.release() })
         scope {
@@ -358,7 +360,7 @@ test "long calls never hold all workers" {
 }
 
 /// Two calls at work and one that waits, and then all three callers are gone.
-fn hang_up(port: u16) -> str needs { std.sys.Net, std.sys.Clock, Sockets } fails { std.sys.IoError } {
+fn hang_up(port: u16) -> str needs { std.sys.Net, std.sys.Clock, hagel.Sockets } fails { std.sys.IoError } {
     let open: Vec<i32> = Vec.new()
     for _ in 0..3 { open.push(std.os.into_raw(send_call(port, slow_text())?)) }
     pause(100)
@@ -369,7 +371,7 @@ fn hang_up(port: u16) -> str needs { std.sys.Net, std.sys.Clock, Sockets } fails
     pause(100)
     let between = ask(port, get("/metrics")) ?? ""
     // One closes, the other resets.
-    Sockets.setsockopt(open[0], std.os.SOL_SOCKET, SO_LINGER, Linger { on: 1, seconds: 0 }, 8) catch { std.os.Errno { .. } => 0 }
+    hagel.Sockets.setsockopt(open[0], std.os.SOL_SOCKET, hagel.SO_LINGER, hagel.Linger { on: 1, seconds: 0 }, 8) catch { std.os.Errno { .. } => 0 }
     for raw in open { std.sys.Net.close_quiet(std.os.from_raw(raw)) }
     // On a busy machine one layer can take a while. A call worked to its end would count as 200.
     let after = ""
@@ -384,8 +386,8 @@ fn hang_up(port: u16) -> str needs { std.sys.Net, std.sys.Clock, Sockets } fails
 }
 
 test "work stops when the caller has hung up" {
-    provide { std.sys.Host, std.os.Libc, Sockets, std.tasks.PoolTasks } {
-        let limits = Limits {}
+    provide { std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
+        let limits = LIMITS
         let started = std.sync.Channel.new<http.ServerHandle>(1)
         defer started.close_drain({ move handle => handle.release() })
         scope {
@@ -426,8 +428,8 @@ fn leave_unread(port: u16) -> str needs { std.sys.Net, std.sys.Clock } fails { s
 }
 
 test "answers nobody reads are cut off, and lock nobody out" {
-    provide { std.sys.Host, std.os.Libc, Sockets, std.tasks.PoolTasks } {
-        let limits = Limits { all: 300_000, short: 100_000, answers: 1_100_000, read_ns: 1_000_000_000 }
+    provide { std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
+        let limits = hagel.Limits { all: 300_000, short: 100_000, answers: 1_100_000, read_ns: 1_000_000_000, ..LIMITS }
         let started = std.sync.Channel.new<http.ServerHandle>(1)
         defer started.close_drain({ move handle => handle.release() })
         scope {
@@ -452,8 +454,8 @@ fn read_slowly(port: u16) -> str needs { std.sys.Net, std.sys.Clock } fails { st
 }
 
 test "an answer read too slowly has an end" {
-    provide { std.sys.Host, std.os.Libc, Sockets, std.tasks.PoolTasks } {
-        let limits = Limits { answer_ns: 2_000_000_000 }
+    provide { std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
+        let limits = hagel.Limits { answer_ns: 2_000_000_000, ..LIMITS }
         let started = std.sync.Channel.new<http.ServerHandle>(1)
         defer started.close_drain({ move handle => handle.release() })
         scope {
@@ -495,8 +497,8 @@ fn say_nothing(port: u16) -> str needs { std.sys.Net, std.sys.Clock } fails { st
 }
 
 test "connections that say nothing are closed, and a full house locks nobody out" {
-    provide { std.sys.Host, std.os.Libc, Sockets, std.tasks.PoolTasks } {
-        let limits = Limits { conns: 8, call_ms: 1_000 }
+    provide { std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
+        let limits = hagel.Limits { conns: 8, call_ms: 1_000, ..LIMITS }
         let started = std.sync.Channel.new<http.ServerHandle>(1)
         defer started.close_drain({ move handle => handle.release() })
         scope {
@@ -540,8 +542,8 @@ fn stay_after(port: u16) -> str needs { std.sys.Net, std.sys.Clock, std.os.Libc 
 }
 
 test "a connection has its place until its caller has read all" {
-    provide { std.sys.Host, std.os.Libc, Sockets, std.tasks.PoolTasks } {
-        let limits = Limits { conns: 7 }
+    provide { std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
+        let limits = hagel.Limits { conns: 7, ..LIMITS }
         let started = std.sync.Channel.new<http.ServerHandle>(1)
         defer started.close_drain({ move handle => handle.release() })
         scope {
@@ -583,8 +585,8 @@ fn read_late(port: u16) -> str needs { std.sys.Net, std.sys.Clock, std.os.Libc }
 }
 
 test "an answer read late comes whole, also in a full house" {
-    provide { std.sys.Host, std.os.Libc, Sockets, std.tasks.PoolTasks } {
-        let limits = Limits { conns: 8 }
+    provide { std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
+        let limits = hagel.Limits { conns: 8, ..LIMITS }
         let started = std.sync.Channel.new<http.ServerHandle>(1)
         defer started.close_drain({ move handle => handle.release() })
         scope {
@@ -616,8 +618,8 @@ fn sit(port: u16) -> str needs { std.sys.Net, std.sys.Clock, std.os.Libc } fails
 }
 
 test "an answer that is made has no place in the queue" {
-    provide { std.sys.Host, std.os.Libc, Sockets, std.tasks.PoolTasks } {
-        let limits = Limits { queue: 2, short_queue: 0 }
+    provide { std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
+        let limits = hagel.Limits { queue: 2, short_queue: 0, ..LIMITS }
         let started = std.sync.Channel.new<http.ServerHandle>(1)
         defer started.close_drain({ move handle => handle.release() })
         scope {
@@ -650,8 +652,8 @@ fn come_slowly(port: u16) -> str needs { std.sys.Net, std.sys.Clock } fails { st
 }
 
 test "a call that still arrives does not give way to connections without one" {
-    provide { std.sys.Host, std.os.Libc, Sockets, std.tasks.PoolTasks } {
-        let limits = Limits { conns: 16 }
+    provide { std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
+        let limits = hagel.Limits { conns: 16, ..LIMITS }
         let started = std.sync.Channel.new<http.ServerHandle>(1)
         defer started.close_drain({ move handle => handle.release() })
         scope {
@@ -680,8 +682,8 @@ fn hold_bodies(port: u16) -> str needs { std.sys.Net, std.sys.Clock } fails { st
 }
 
 test "a full house of calls that never end locks out nobody" {
-    provide { std.sys.Host, std.os.Libc, Sockets, std.tasks.PoolTasks } {
-        let limits = Limits { conns: 16 }
+    provide { std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
+        let limits = hagel.Limits { conns: 16, ..LIMITS }
         let started = std.sync.Channel.new<http.ServerHandle>(1)
         defer started.close_drain({ move handle => handle.release() })
         scope {
@@ -701,7 +703,7 @@ const SECOND: u64 = 1_000_000_000
 fn conn(n: u64) -> http.ConnId { http.ConnId { slot: n.to_u32(), gen: 1 } }
 
 test "by default 80 MB of bodies fit, and 16 MB more for short calls" {
-    let h = Held { limits: Limits {} }
+    let h = hagel.Held { limits: LIMITS }
     for fd in 0..10i32 { assert h.take(fd, 8_000_000) }
     assert !h.take(10, 65_537)
     for fd in 100..344i32 { assert h.take(fd, 65_536) }
@@ -713,17 +715,17 @@ test "by default 80 MB of bodies fit, and 16 MB more for short calls" {
 
 test "with pictures a body may hold 20 MB, four of them fit, and nothing else is different" {
     let l = limits_for(true)
-    assert l.body == 20_000_000 && l.pictures == 8
-    let h = Held { limits: l.clone() }
+    assert l.body == 20_000_000 && about(true, l).limit_fields == ",\"pictures\":8"
+    let h = hagel.Held { limits: l.clone() }
     for fd in 0..4i32 { assert h.take(fd, 20_000_000) }
     assert !h.take(4, 65_537)
-    let text = Limits {}
-    assert text.pictures == 0
-    assert std.json.encode(Limits { body: text.body, pictures: 0, ..l }) == std.json.encode(text)
+    let text = LIMITS
+    assert about(false, text).limit_fields == ",\"pictures\":0"
+    assert std.json.encode(hagel.Limits { body: text.body, ..l }) == std.json.encode(text)
 }
 
 test "a call that may hold a picture is a long one, however small" {
-    let (text, media) = (Limits {}, limits_for(true))
+    let (text, media) = (false, true)
     let small = std.bytes.of_str("{\"input\":[{\"content\":[]}]}")
     assert is_long(media, small) && !is_long(text, small)
     for l in [text, media] {
@@ -733,10 +735,10 @@ test "a call that may hold a picture is a long one, however small" {
 }
 
 test "by default four of the longest answers fit, each until its last byte is read" {
-    let h = Held { limits: Limits {} }
+    let h = hagel.Held { limits: LIMITS }
     let most = answer_size(MAX_TEXTS, 768, false)
     for i in 0..4u64 {
-        h.callers.push(Caller { fd: i.to_i32(), conn: conn(i) })
+        h.callers.push(hagel.Caller { fd: i.to_i32(), conn: conn(i) })
         assert h.reserve(conn(i), most)
         h.made(conn(i), most, SECOND)
     }
@@ -744,17 +746,17 @@ test "by default four of the longest answers fit, each until its last byte is re
     h.sent(0, 1, SECOND)
     assert !h.reserve(conn(4), most)
     let short = 0u64
-    while short < 10_000 && h.reserve(conn(100 + short), SHORT) { short += 1 }
-    assert short * SHORT > 16_000_000 && short * SHORT < 18_000_000
+    while short < 10_000 && h.reserve(conn(100 + short), hagel.SHORT) { short += 1 }
+    assert short * hagel.SHORT > 16_000_000 && short * hagel.SHORT < 18_000_000
     h.answers.retain({ a => a.made })
     h.sent(0, 0, SECOND)
     assert h.reserve(conn(4), most)
 }
 
 test "by default an answer ends after 60 seconds, however it is read, and after 10 without a byte" {
-    let h = Held { limits: Limits {} }
+    let h = hagel.Held { limits: LIMITS }
     for i in 0..2u64 {
-        h.callers.push(Caller { fd: i.to_i32(), conn: conn(i) })
+        h.callers.push(hagel.Caller { fd: i.to_i32(), conn: conn(i) })
         assert h.reserve(conn(i), 1_000_000)
         h.made(conn(i), 1_000_000, 0)
     }
@@ -768,24 +770,24 @@ test "by default an answer ends after 60 seconds, however it is read, and after 
 }
 
 test "by default a call waits 30 seconds, a long one 120, or 300 with media, and 64 have a place, and 16 more short ones" {
-    let l = Limits {}
-    for (limit, kind) in [(30 * SECOND, QueueKind.Short), (120 * SECOND, QueueKind.Long), (300 * SECOND, QueueKind.Media)] {
+    let l = LIMITS
+    for (limit, kind) in [(30 * SECOND, hagel.QueueKind.Short), (120 * SECOND, hagel.QueueKind.Long), (300 * SECOND, hagel.QueueKind.Media)] {
         assert !l.too_long(limit - 1, kind)
         assert !l.too_long(limit, kind)
         assert l.too_long(limit + 1, kind)
     }
-    let h = Held { limits: l }
+    let h = hagel.Held { limits: l }
     assert !h.is_full(63, true) && h.is_full(64, true)
     assert !h.is_full(79, false) && h.is_full(80, false)
 }
 
-fn check_media_queue(held: std.sync.Mutex<Held>) needs { std.test.Asserts, std.sys.Clock, std.sys.Clock.TestControl, http.WorkerLane } fails { http.Rejected, std.json.Bad } {
+fn check_media_queue(held: std.sync.Mutex<hagel.Held>) needs { std.test.Asserts, std.sys.Clock, std.sys.Clock.TestControl, http.WorkerLane } fails { http.Rejected, std.json.Bad } {
     let picture = r#"{"input":[{"content":[{"type":"im\u0061ge_url","image_url":{"url":"data:image/png;base64,AA=="}}]}]}"#
     let sound = r#"{"input":[{"content":[{"type":"input_audio","input_audio":{"data":"AA==","format":"wav"}}]}]}"#
     let video = r#"{"input":[{"content":[{"type":"video_url","video_url":{"url":"data:video/jpeg;base64,/9g="}}]}]}"#
     let text = r#"{"input":[{"content":[{"type":"text","text":"image_url"}]}]}"#
     let calls = [picture, "${sound}${" ".repeat(70_000)}", text, r#"{"input":"a"}"#, video]
-    provide { Queue(held, 0) } {
+    provide { hagel.Queue(held, 0), EmbeddingKinds(true) } {
         for i in 0..calls.len() {
             let body = calls[i]
             let head = head_of(body.len())
@@ -825,16 +827,16 @@ fn check_media_queue(held: std.sync.Mutex<Held>) needs { std.test.Asserts, std.s
 }
 
 test "media queue deadlines keep bodies charged until refusal" {
-    let held = std.sync.Mutex.new(Held { limits: Limits { all: 100_000, ..limits_for(true) } })
+    let held = std.sync.Mutex.new(hagel.Held { limits: hagel.Limits { all: 100_000, ..limits_for(true) } })
     defer { let _ = std.sync.Mutex.into_inner(move held) }
     provide { std.sys.Clock.Test, http.WorkerLane.None } { check_media_queue(held)? }
 }
 
 test "one without a call gives way first, then one with an answer, then one with a call that arrives, and never one with a call" {
-    let h = Held { limits: Limits { conns: 0 } }
-    for fd in 0..9i32 { h.open.push(Open { fd, moved_ns: 100 + fd.to_u64() }) }
+    let h = hagel.Held { limits: hagel.Limits { conns: 0, ..LIMITS } }
+    for fd in 0..9i32 { h.open.push(hagel.Open { fd, moved_ns: 100 + fd.to_u64() }) }
     // 0 waits, 1 is worked on. 2 has an answer that is being sent, 3 a refusal, 4 an answer in the kernel. A call arrives on 5 and 6.
-    for i in 0..4u64 { h.callers.push(Caller { fd: i.to_i32(), conn: conn(i) }) }
+    for i in 0..4u64 { h.callers.push(hagel.Caller { fd: i.to_i32(), conn: conn(i) }) }
     for i in 1..3u64 { assert h.reserve(conn(i), 100_000) }
     for i in 2..4u64 { h.made(conn(i), 100, 0) }
     h.callers.retain({ c => c.fd < 2 })
@@ -848,32 +850,33 @@ test "one without a call gives way first, then one with an answer, then one with
     }
     assert order == [7i32, 8, 2, 3, 4, 6, 5]
     // One that has just come is not the first, but goes before a call that has moved later.
-    h.open.push(Open { fd: 20, moved_ns: SECOND })
-    h.open.push(Open { fd: 21, moved_ns: SECOND + 1, arriving: true })
-    h.open.push(Open { fd: 22, moved_ns: 2 * SECOND - JUST_NS })
-    assert h.gives_way(SECOND + JUST_NS - 1, { _ => false }) == .Some(20)
-    h.open.push(Open { fd: 23, moved_ns: 5, arriving: true })
-    assert h.gives_way(SECOND + JUST_NS - 1, { _ => false }) == .Some(23)
-    assert h.gives_way(SECOND + JUST_NS, { _ => false }) == .Some(20)
+    h.open.push(hagel.Open { fd: 20, moved_ns: SECOND })
+    h.open.push(hagel.Open { fd: 21, moved_ns: SECOND + 1, arriving: true })
+    h.open.push(hagel.Open { fd: 22, moved_ns: 2 * SECOND - hagel.JUST_NS })
+    assert h.gives_way(SECOND + hagel.JUST_NS - 1, { _ => false }) == .Some(20)
+    h.open.push(hagel.Open { fd: 23, moved_ns: 5, arriving: true })
+    assert h.gives_way(SECOND + hagel.JUST_NS - 1, { _ => false }) == .Some(23)
+    assert h.gives_way(SECOND + hagel.JUST_NS, { _ => false }) == .Some(20)
 }
 
 test "by default the last eighth of 256 places is kept free" {
-    let h = Held { limits: Limits {} }
-    for fd in 0..224i32 { h.open.push(Open { fd, moved_ns: 0 }) }
+    let h = hagel.Held { limits: LIMITS }
+    for fd in 0..224i32 { h.open.push(hagel.Open { fd, moved_ns: 0 }) }
     assert h.gives_way(SECOND, { _ => false }) is .None
-    h.open.push(Open { fd: 224, moved_ns: 0 })
+    h.open.push(hagel.Open { fd: 224, moved_ns: 0 })
     assert h.gives_way(SECOND, { _ => false }) is .Some(_)
 }
 
 /// The first line hagel logs when it is started as main starts it, with nothing in the environment but a port.
-fn started_line(media: bool) -> str needs { std.sys.Host, std.os.Libc, Sockets, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed } {
+fn started_line(media: bool) -> str needs { std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.Tasks } fails { hagel.WrongTensor, std.sys.IoError, std.Malformed } {
     let probe = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
     let port = std.sys.Net.local_port(probe) ?? 0
     std.sys.Net.close(move probe)?
     let fd = std.sys.Fs.open(MODEL, std.sys.OpenHow.Read)?
     defer std.sys.close_quiet(move fd)
     let maps = hagel.open_maps(fd, 1)?
-    let m = hagel.open_model(model_bytes(maps[0]))
+    let size = maps[0].view_of().len()
+    let m = hagel.open_model(model_bytes(maps[0])) catch { err => { hagel.close_maps(move maps); fail err } }
     m.media = media
     let t = open_tokens(model_bytes(maps[0]), m)
     let free = std.sync.Mutex.new(move maps)
@@ -885,7 +888,7 @@ fn started_line(media: bool) -> str needs { std.sys.Host, std.os.Libc, Sockets, 
                 for _ in 0..1000 { if std.sys.Signals.Test.is_watching(.Term) { break }; pause(10) }
                 std.sys.Signals.Test.inject(.Term)
             }
-            serve(free, m, t) ?? 1
+            serve(free, Place { from: 0, to: size, media_at: 0 }, m, t) ?? 1
             std.tasks.Task.join_ok(move stop)
         }
         std.sys.Stdio.Capture.stdout_text()?
@@ -893,14 +896,14 @@ fn started_line(media: bool) -> str needs { std.sys.Host, std.os.Libc, Sockets, 
 }
 
 test "main starts the server with these limits" {
-    provide { std.sys.Host, std.os.Libc, Sockets, std.tasks.PoolTasks } {
-        assert started_line(false)?.contains("\"limits\":${std.json.encode(Limits {})},")
-        assert started_line(true)?.contains("\"limits\":${std.json.encode(limits_for(true))},")
+    provide { std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
+        assert started_line(false)?.contains("\"limits\":${hagel.limits_text(about(false, LIMITS))},")
+        assert started_line(true)?.contains("\"limits\":${hagel.limits_text(about(true, limits_for(true)))},")
     }
 }
 
 test "the server gets these limits" {
-    let c = server_config(Limits {}, http.LOOPBACK, 0)
+    let c = hagel.server_config(LIMITS, http.LOOPBACK, 0, 20_000)
     assert c.max_conns == 256
     assert c.config.idle_ms == 30_000 && c.config.read_progress_ms == 5_000 && c.config.write_ms == 60_000
 }
@@ -913,7 +916,7 @@ fn join(listener: std.os.Fd) -> (i32, i32) needs { std.sys.Net, std.sys.Clock } 
 }
 
 /// The server is done with the only connection. It must stay for a while, and then be closed.
-fn stays_a_while(held: std.sync.Mutex<Held>, raw: i32) -> str needs { std.sys.Net, std.sys.Clock, http.Ticker } {
+fn stays_a_while(held: std.sync.Mutex<hagel.Held>, raw: i32) -> str needs { std.sys.Net, std.sys.Clock, http.Ticker } {
     std.sys.Net.close_quiet(std.os.from_raw(raw))
     let _ = http.Ticker.on_tick(0)
     if held.with({ mut h => h.open.len() }) != 1 { return "it was closed at once" }
@@ -923,7 +926,7 @@ fn stays_a_while(held: std.sync.Mutex<Held>, raw: i32) -> str needs { std.sys.Ne
 }
 
 /// An answer that nobody reads, and then a call that is refused in the middle of its body.
-fn step_by_step(held: std.sync.Mutex<Held>, listener: std.os.Fd) -> str needs { std.sys.Net, std.sys.Clock, std.os.Libc, http.Ticker } fails { std.sys.IoError } {
+fn step_by_step(held: std.sync.Mutex<hagel.Held>, listener: std.os.Fd) -> str needs { std.sys.Net, std.sys.Clock, std.os.Libc, http.Ticker } fails { std.sys.IoError } {
     let (one, raw) = join(listener)?
     let come = std.bytes.Bytes.new()
     for (words, arriving) in [("POST /v1/embeddings HTTP/1.1\r\n", false), ("Content-Length: 9\r\n\r\n{", true)] {
@@ -934,7 +937,7 @@ fn step_by_step(held: std.sync.Mutex<Held>, listener: std.os.Fd) -> str needs { 
         pause(50)
         let server = std.os.from_raw(raw)
         // The kernel doubles what it is asked for.
-        let few = (std.os.get_option(server, std.os.SOL_SOCKET, std.os.SO_SNDBUF) ?? 0) == 2 * SEND_BUFFER
+        let few = (std.os.get_option(server, std.os.SOL_SOCKET, std.os.SO_SNDBUF) ?? 0) == 2 * hagel.SEND_BUFFER
         let _ = std.sys.Net.recv_upto(server, mut come, 4096) ?? 0
         let _ = std.os.into_raw(move server)
         let o = held.with({ mut h => h.open[0] })
@@ -974,16 +977,16 @@ fn step_by_step(held: std.sync.Mutex<Held>, listener: std.os.Fd) -> str needs { 
     if is_full(answer_on(caller)) { "" } else { "a refused caller cannot read why" }
 }
 
-fn through_the_layers(held: std.sync.Mutex<Held>, meters: Meters, listener: std.os.Fd) -> str needs { std.sys.Host, std.os.Libc, Sockets } fails { std.sys.IoError } {
-    provide { SeenOut(held) } { provide { CountedNet(held, meters) } { step_by_step(held, listener)? } }
+fn through_the_layers(held: std.sync.Mutex<hagel.Held>, meters: hagel.Meters, listener: std.os.Fd) -> str needs { std.sys.Host, std.os.Libc, hagel.Sockets } fails { std.sys.IoError } {
+    provide { hagel.SeenOut(held) } { provide { hagel.CountedNet(held, meters, [PATH]) } { step_by_step(held, listener)? } }
 }
 
 test "each connection has small buffers, shows signs of life, and ends in time when the server is done with it" {
-    provide { std.sys.Host, std.os.Libc, Sockets } {
-        let held = std.sync.Mutex.new(Held { limits: Limits { all: 10_000, short: 0, answer_ns: 300_000_000, leave_ns: 300_000_000 } })
+    provide { std.sys.Host, std.os.Libc, hagel.Sockets } {
+        let held = std.sync.Mutex.new(hagel.Held { limits: hagel.Limits { all: 10_000, short: 0, answer_ns: 300_000_000, leave_ns: 300_000_000, ..LIMITS } })
         defer { let _ = std.sync.Mutex.into_inner(move held) }
-        let meters = Meters.new(1)?
-        defer Meters.close(move meters)
+        let meters = hagel.Meters.new(1, about(false, LIMITS))?
+        defer hagel.Meters.close(move meters)
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
         defer std.sys.Net.close_quiet(move listener)
         assert through_the_layers(held, meters, listener)? == ""
@@ -992,53 +995,117 @@ test "each connection has small buffers, shows signs of life, and ends in time w
 
 test "a worker may hand over the longest answer" {
     provide { std.tasks.PoolTasks } {
-        let pool = open_pool(1, Limits {})?
+        let pool = hagel.open_pool(1, about(false, LIMITS))?
         defer pool.release()
         provide { http.SseHub.None, http.WorkerLane.FromPool(pool) } { assert http.WorkerLane.max_response_bytes() >= answer_size(MAX_TEXTS, 768, false) }
     }
 }
 
 test "a connection's bytes in the kernel are few" {
-    provide { std.sys.Host, std.os.Libc, Sockets } {
+    provide { std.sys.Host, std.os.Libc, hagel.Sockets } {
         let fd = std.sys.Net.socket(.V4, .Stream)?
         defer std.sys.Net.close_quiet(move fd)
-        small_buffers(fd)
+        hagel.small_buffers(fd)
         // The kernel doubles what it is asked for.
         assert std.os.get_option(fd, std.os.SOL_SOCKET, std.os.SO_SNDBUF)? == 131_072
         assert std.os.get_option(fd, std.os.SOL_SOCKET, std.os.SO_RCVBUF)? == 262_144
         // One that is cut off is let go at once, with all it holds.
-        let held = std.sync.Mutex.new(Held { limits: Limits {} })
-        cut(held, fd.borrow().raw_fd())
+        let held = std.sync.Mutex.new(hagel.Held { limits: LIMITS })
+        hagel.cut(held, fd.borrow().raw_fd())
         let _ = std.sync.Mutex.into_inner(move held)
-        assert std.os.get_option(fd, std.os.SOL_SOCKET, SO_LINGER)? == 1
+        assert std.os.get_option(fd, std.os.SOL_SOCKET, hagel.SO_LINGER)? == 1
     }
 }
 
 /// The most memory that can be needed when each ceiling is reached at once.
-fn all_full(l: Limits) -> u64 {
+fn all_full(media: bool, l: hagel.Limits) -> u64 {
     // Measured: hagel at rest. The work on one text grows with its tokens.
     let rest = 20_000_000u64
     // On 4 CPUs three long calls work, and one short one of 1 KB with a token for each byte.
-    let work = 3 * work_bytes(l) + TEXT_WORK_BYTES * LONG_CALL / MAX_TOKENS
+    let work = 3 * work_bytes(media, l) + TEXT_WORK_BYTES * LONG_CALL / MAX_TOKENS
     // Four bytes each, twice that while the list grows, and the last text can be all bytes.
     let numbers = 4 * 8 * (MAX_CALL_TOKENS + MAX_BYTES)
-    let bodies = l.all + l.short + l.conns * PAGE
+    let bodies = l.all + l.short + l.conns * hagel.PAGE
     let answers = l.answers + l.short
     // http copies an answer twice when it takes it over, and a body once when its room grows.
-    let copies = 2 * answer_size(MAX_TEXTS, 768, false) + l.body + MARGIN
+    let copies = 2 * answer_size(MAX_TEXTS, 768, false) + l.body + hagel.MARGIN
     // The kernel doubles what it is asked for, and goes over by up to a packet of 64 KB.
-    let sockets = l.conns * (2 * (SEND_BUFFER + READ_BUFFER).to_u64() + 65_536)
+    let sockets = l.conns * (2 * (hagel.SEND_BUFFER + hagel.READ_BUFFER).to_u64() + 65_536)
     // http keeps so much of small answers nobody reads, one answer more, and a block of 16 KB that came in.
     let unread = l.conns * (http.PIPE_CAP + 2 * 16_384)
-    // Connections the kernel has taken and hagel not yet.
-    let door = 128u64 * 131_072
-    rest + work + numbers + bodies + answers + copies + sockets + unread + door
+    // The kernel charges a waiting socket to the container only after accept. It then counts in sockets.
+    rest + work + numbers + bodies + answers + copies + sockets + unread
 }
 
 test "all ceilings together, each in full, leave 100 MB of what a container gets" {
     provide { std.sys.Host } { assert std.sys.Fs.read_text("deploy/1-hagel.yaml")?.contains("memory: 1500Mi }") }
     for media in [false, true] {
-        let all = all_full(limits_for(media))
+        let all = all_full(media, limits_for(media))
         assert (all <= 1_400_000_000, all) == (true, all)
+    }
+}
+
+fn steady_reply(reply: str, metrics: bool) -> str {
+    let parts: Vec<str> = []
+    for line in std.text.split(reply, "\n") {
+        if line.starts_with("Date: ") { parts.push("Date: *\r") }
+        else if metrics && line.starts_with("Content-Length: ") { parts.push("Content-Length: *\r") }
+        else if metrics && (line.starts_with("hagel_queue_seconds_") || line.starts_with("hagel_request_seconds_")) && !line.contains("_count ") {
+            let at = std.text.split_once(line, " ") ?? std.text.Pair { before: line.clone(), after: "" }
+            parts.push("${at.before} *")
+        } else { parts.push(line.clone()) }
+    }
+    std.text.join(parts, "\n")
+}
+
+fn steady_request_log(log: str) -> str {
+    let out = ""
+    for line in std.text.split(log, "\n") {
+        if !line.contains("\"msg\":\"request\"") { continue }
+        let fields: Vec<str> = []
+        for field in std.text.split(line, ",") {
+            if field.starts_with("{\"time\":") { fields.push("{\"time\":*") }
+            else if field.starts_with("\"ms\":") { fields.push(if field.ends_with("}") { "\"ms\":*}" } else { "\"ms\":*" }) }
+            else if field.starts_with("\"wait_ms\":") { fields.push("\"wait_ms\":*") }
+            else { fields.push(field.clone()) }
+        }
+        out.push(std.text.join(fields, ","))
+        out.push("\n")
+    }
+    out
+}
+
+fn replay(port: u16) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    let text = r#"{"input":"a","dimensions":128}"#
+    let wrong = r#"{"model":"other","input":"a"}"#
+    let replies = [
+        ask(port, "${head_of(text.len())}$text")?,
+        ask(port, "${head_of(wrong.len())}$wrong")?,
+        ask(port, get("/metrics"))?,
+        ask(port, get("/health"))?,
+        ask(port, get("/v1/models"))?
+    ]
+    let steady: Vec<str> = []
+    for i in 0..replies.len() { steady.push(steady_reply(replies[i], i == 2)) }
+    std.text.join(steady, "\n---\n")
+}
+
+test "text, refusal, metrics and request log are as before the split" {
+    provide { std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
+        provide { std.sys.Stdio.Capture } {
+            // Recorded from 8721eb1 over a real socket. Only the clock-dependent bytes are masked.
+            let before = std.json.decode<Vec<str>>(std.sys.Fs.read_text("embeddinggemma-2/tests/server.json")?)?
+            let started = std.sync.Channel.new<http.ServerHandle>(1)
+            defer started.close_drain({ move handle => handle.release() })
+            scope {
+                let caller = fork { talk(started, { port => replay(port) ?? "the server cannot be reached" }) }
+                let served = try { host(LIMITS, started)?; true } catch {
+                    _ => { std.sys.Stdio.eprintln("the replay server failed"); false }
+                }
+                let replies = std.tasks.Task.join_ok(move caller)
+                let log = steady_request_log(std.sys.Stdio.Capture.stdout_text()?)
+                assert served && "$replies\n---\n$log" == std.text.join(before, "\n---\n")
+            }
+        }
     }
 }

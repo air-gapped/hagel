@@ -93,7 +93,7 @@ fn look_at(b: [u8], m: hagel.Model, move picture: image.Image, way: u64, gone: |
             }
         }
     }
-    let room = hagel.Room.new(n, 3072)
+    let room = hagel.Room.for_matrix(n, block(m, 0, "ffn_up"))
     let part: Vec<f32> = Vec.filled(n * SIDE, 0.0f32)
     let q: Vec<f32> = Vec.filled(n * SIDE, 0.0f32)
     let k: Vec<f32> = Vec.filled(n * SIDE, 0.0f32)

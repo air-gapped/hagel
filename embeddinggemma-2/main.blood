@@ -50,21 +50,28 @@ fn print(b: [u8], m: hagel.Model, t: Tokens, texts: [str]) needs { std.sys.Stdio
 
 /// `hagel` serves; `hagel TEXT...` prints the embeddings and ends.
 pub fn main() fails { std.sys.IoError } {
-    provide { std.sys.Host, std.os.Libc, Sockets, std.tasks.PoolTasks, http.SseHub.None, http.PipeLane.None } {
+    provide { std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks, http.SseHub.None, http.PipeLane.None } {
         let fd = std.sys.Fs.open("/proc/self/exe", std.sys.OpenHow.Read)?
         defer std.sys.close_quiet(move fd)
         let maps = hagel.open_maps(fd, std.tasks.Tasks.width())?
-        let media_at = find_models(maps[0].view_of()).media_at
+        let place = find_models(maps[0].view_of())
+        let media_at = place.media_at
         if !hagel.has_model(model_bytes(maps[0])) || !hagel.has_model(model_bytes(maps[0])[media_at..]) {
             hagel.log_error("no model in this file; build with ./build.sh")
             std.sys.Process.exit(2)
         }
-        let model = hagel.open_model(model_bytes(maps[0]), media_at)
+        let model = hagel.open_model(model_bytes(maps[0]), media_at) catch {
+            hagel.WrongTensor { name, kind } => {
+                hagel.log_error("cannot open the model: tensor $name uses unsupported GGUF number kind $kind")
+                hagel.close_maps(move maps)
+                return std.sys.Process.exit(2)
+            }
+        }
         let tokens = open_tokens(model_bytes(maps[0]), model)
         let texts = std.os.args()
         if texts.len() == 0 {
             let free = std.sync.Mutex.new(move maps)
-            let code = serve(free, model, tokens) catch {
+            let code = serve(free, place, model, tokens) catch {
                 std.sys.IoError { kind, path } => {
                     hagel.log_error("cannot serve: ${std.sys.IoError { kind, path: path.clone() }}")
                     1u8

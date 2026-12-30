@@ -2,67 +2,38 @@ namespace embeddinggemma_2
 
 const VERSION: str = "0.1.0" // the same as in embeddinggemma-2/package.blood
 
-/// A setting, and whether it was set or is the default.
-struct Setting { name: str, value: str, set: bool }
+const PATH: str = "/v1/embeddings"
 
-fn setting(name: str, otherwise: str) -> Setting needs { std.sys.Env } {
-    match std.sys.Env.var(name) {
-        .Some(value) => Setting { name: name.clone(), value, set: true }
-        .None => Setting { name: name.clone(), value: otherwise.clone(), set: false }
-    }
-}
-
-fn log_start(settings: [Setting], threads: u64, limits: Limits, media: bool) needs { std.sys.Clock, std.sys.Stdio } {
-    let l = hagel.line("info", "start")
-    l.text("version", VERSION)
-    l.text("model", NAME)
-    l.text("model_origin", MODEL_ORIGIN)
-    l.text("model_file", MODEL_FILE)
-    l.text("model_format", MODEL_FORMAT)
-    l.text("model_sha256", MODEL_SHA256)
-    l.text("model_license", MODEL_LICENSE)
-    l.text("takes", if media { "text and pictures" } else { "text" })
+fn about(media: bool, limits: hagel.Limits) -> hagel.About {
+    let pictures = if media { embeddinggemma_2.parts.MAX_PICTURES } else { 0 }
+    let extra = hagel.Line { out: "" }
     if media {
-        l.text("media_file", MEDIA_FILE)
-        l.text("media_sha256", MEDIA_SHA256)
+        extra.text("media_file", MEDIA_FILE)
+        extra.text("media_sha256", MEDIA_SHA256)
     }
-    l.number("threads", threads)
-    l.key("limits")
-    l.out.push(std.json.encode(limits.clone()))
-    l.key("config")
-    l.out.push("{")
-    for i in 0..settings.len() {
-        if i > 0 { l.out.push(",") }
-        l.out.push("\"${settings[i].name}\":{\"value\":${std.json.encode(settings[i].value.clone())},\"from\":\"${if settings[i].set { "environment" } else { "default" }}\"}")
+    hagel.About {
+        name: NAME, origin: MODEL_ORIGIN, owner: "google", file: MODEL_FILE, format: MODEL_FORMAT,
+        sha256: MODEL_SHA256, license: MODEL_LICENSE, version: VERSION, paths: [PATH],
+        takes: if media { "text and pictures" } else { "text" },
+        start_fields: move extra.out, limit_fields: ",\"pictures\":$pictures", limits: limits.clone(),
+        drain_ms: 20_000, response_bytes: 64_000_000,
+        counters: [("hagel_tokens_total", "Tokens worked on"), ("hagel_texts_total", "Texts worked on"), ("hagel_pictures_total", "Pictures worked on")]
     }
-    l.out.push("}")
-    l.write()
 }
 
 /// What is worth knowing about a request for embeddings, but not what it says.
 struct Facts { texts: u64 = 0, pictures: u64 = 0, sounds: u64 = 0, frames: u64 = 0, tokens: u64 = 0, longest: u64 = 0, size: u64 = 0, base64: bool = false, wrong: str = "", room: u64 = 0 }
 
-fn log_request(meta: http.RequestMeta, method: str, path: str, status: u16, facts: Option<Facts>, work_ns: u64) needs { std.sys.Clock, std.sys.Stdio } {
-    let l = hagel.line(if status >= 500 { "error" } else if status >= 400 { "warn" } else { "info" }, "request")
-    l.number("request_id", meta.request_id)
-    if meta.trace is .Some(trace) { l.text("trace_id", trace.trace_id.to_hex()) }
-    l.text("method", method)
-    l.text("path", path)
-    l.number("status", status.to_u64())
-    let whole = std.u64.saturating_sub(std.sys.Clock.now(), meta.start_ns)
-    l.ms("ms", whole)
-    if facts is .Some(f) {
-        l.ms("wait_ms", std.u64.saturating_sub(whole, work_ns))
-        if f.wrong.len() > 0 { l.text("error", f.wrong) } else {
-            l.number("texts", f.texts)
-            if f.pictures > 0 { l.number("pictures", f.pictures) }
-            if f.sounds > 0 { l.number("sounds", f.sounds) }
-            if f.frames > 0 { l.number("frames", f.frames) }
-            l.number("tokens", f.tokens)
-            l.number("longest", f.longest)
-            l.number("dimensions", f.size)
-            l.text("encoding", if f.base64 { "base64" } else { "float" })
-        }
-    }
-    l.write()
+fn Facts.fields(f: Facts) -> str {
+    if f.wrong.len() > 0 { return "" }
+    let l = hagel.Line { out: "" }
+    l.number("texts", f.texts)
+    if f.pictures > 0 { l.number("pictures", f.pictures) }
+    if f.sounds > 0 { l.number("sounds", f.sounds) }
+    if f.frames > 0 { l.number("frames", f.frames) }
+    l.number("tokens", f.tokens)
+    l.number("longest", f.longest)
+    l.number("dimensions", f.size)
+    l.text("encoding", if f.base64 { "base64" } else { "float" })
+    l.out
 }

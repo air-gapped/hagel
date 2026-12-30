@@ -92,7 +92,7 @@ test "video rows match Google before the model runs" {
 }
 
 test "HTTP refuses differently sized JPEG frames in one video" {
-    provide { std.sys.Host, std.os.Libc, Sockets, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
         let joined = "$TEST_VIDEO_URL${frame_text("first-frame-0.jpg")?},${frame_text("tiny-frame-0.jpg")?}"
         let reply = media_reply(message([test_video(joined)]))
         assert reply.starts_with("HTTP/1.1 400 ")
@@ -102,7 +102,7 @@ test "HTTP refuses differently sized JPEG frames in one video" {
 }
 
 fn check_video_cases(multiple: bool)
-    needs { std.sys.Host, std.os.Libc, Sockets, std.tasks.Tasks, std.test.Asserts }
+    needs { std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.Tasks, std.test.Asserts }
     fails { std.sys.IoError, std.NotFound, std.Malformed, std.json.Bad } {
     let least = 1.0f32
     for v in video_cases()? {
@@ -120,12 +120,12 @@ fn check_video_cases(multiple: bool)
 
 @timeout(ms: 180000)
 test "HTTP embeds single-frame videos at the expected sizes" {
-    provide { std.sys.Host, std.os.Libc, Sockets, std.tasks.PoolTasks } { check_video_cases(false)? }
+    provide { std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } { check_video_cases(false)? }
 }
 
 @timeout(ms: 180000)
 test "HTTP embeds multiple JPEG frames as one video" {
-    provide { std.sys.Host, std.os.Libc, Sockets, std.tasks.PoolTasks } { check_video_cases(true)? }
+    provide { std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } { check_video_cases(true)? }
 }
 
 test "video frames do not spend the still-picture allowance" {

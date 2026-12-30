@@ -137,7 +137,7 @@ test "parts read 100,000 parts iteratively" {
 }
 
 /// Starts the same router and worker as a media build on an unused loopback port.
-fn media_test_host(started: std.sync.Channel<http.ServerHandle>) needs { std.sys.Host, std.os.Libc, Sockets, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded, metrics.Error } {
+fn media_test_host(started: std.sync.Channel<http.ServerHandle>) needs { std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.Tasks } fails { hagel.WrongTensor, std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded, metrics.Error } {
     defer started.close()
     let temp = std.r#test.TempDir.with_prefix("hagel-media-http")?
     defer std.r#test.TempDir.close_quiet(move temp)
@@ -150,28 +150,30 @@ fn media_test_host(started: std.sync.Channel<http.ServerHandle>) needs { std.sys
     let fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
     defer std.sys.close_quiet(move fd)
     let maps = hagel.open_maps(fd, 1)?
+    let size = maps[0].view_of().len()
     let t = open_tokens(model_bytes(maps[0]), m)
     let free = std.sync.Mutex.new(move maps)
     defer hagel.close_maps(std.sync.Mutex.into_inner(move free))
     let limits = limits_for(true)
-    let pool = open_pool(1, limits)?
+    let info = about(true, limits)
+    let pool = hagel.open_pool(1, info)?
     defer pool.release()
-    let meters = Meters.new(1)?
-    defer Meters.close(move meters)
-    let held = std.sync.Mutex.new(Held { limits: limits.clone() })
+    let meters = hagel.Meters.new(1, info)?
+    defer hagel.Meters.close(move meters)
+    let held = std.sync.Mutex.new(hagel.Held { limits: limits.clone() })
     defer { let _ = std.sync.Mutex.into_inner(move held) }
     let signals = std.sys.Signals.open([.Term])?
     defer signals.close() ?? ()
-    let (server, handle) = http.BoundServer.bind(server_config(limits, http.LOOPBACK, 0))?
+    let (server, handle) = http.BoundServer.bind(hagel.server_config(limits, http.LOOPBACK, 0, info.drain_ms))?
     match move started.send(move handle) {
         .Ok(_) => ()
         .Err(.Full { item }) => item.release()
         .Err(.Closed { item }) => item.release()
     }
-    provide { http.SseHub.None, http.PipeLane.None } { answer_calls(move server, signals, pool, free, m, t, meters, held, 1)? }
+    provide { http.SseHub.None, http.PipeLane.None, Embeddings(m, t), EmbeddingKinds(true) } { hagel.answer_calls(move server, signals, pool, free, 0, size, info, meters, held, 1)? }
 }
 
-fn media_call(call: |u16| -> str) -> str needs { std.sys.Host, std.os.Libc, Sockets, std.tasks.Tasks, std.test.Asserts } {
+fn media_call(call: |u16| -> str) -> str needs { std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.Tasks, std.test.Asserts } {
     let started = std.sync.Channel.new<http.ServerHandle>(1)
     defer started.close_drain({ move handle => handle.release() })
     let response = ""
@@ -192,12 +194,12 @@ fn media_call(call: |u16| -> str) -> str needs { std.sys.Host, std.os.Libc, Sock
     response
 }
 
-fn media_reply(body: str) -> str needs { std.sys.Host, std.os.Libc, Sockets, std.tasks.Tasks, std.test.Asserts } {
+fn media_reply(body: str) -> str needs { std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.Tasks, std.test.Asserts } {
     let request = "${head_of(body.len())}$body"
     media_call({ port => ask(port, request) ?? "the server cannot be reached" })
 }
 
-fn post_media(parts: Vec<str>) -> Reply needs { std.sys.Host, std.os.Libc, Sockets, std.tasks.Tasks, std.test.Asserts } fails { std.NotFound, std.json.Bad } {
+fn post_media(parts: Vec<str>) -> Reply needs { std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.Tasks, std.test.Asserts } fails { std.NotFound, std.json.Bad } {
     let response = media_reply(message(parts))
     assert response.starts_with("HTTP/1.1 200 ")
     let at = response.find("\r\n\r\n")? + 4
@@ -257,7 +259,7 @@ fn sound_cosine(label: str, got: [f32], want: [f32]) -> f32 needs { std.sys.Stdi
 
 @timeout(ms: 180000)
 test "HTTP sound embeddings match Google with the same weights" {
-    provide { std.sys.Host, std.os.Libc, Sockets, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
         let answers = sound_answers()?
         assert answers.calls.len() == 7
         assert answers.calls.count({ want => want.full.len() == 768 }) == 7
@@ -281,7 +283,7 @@ test "HTTP sound embeddings match Google with the same weights" {
 }
 
 test "HTTP refuses a cut-off sound with its field and a reason" {
-    provide { std.sys.Host, std.os.Libc, Sockets, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
         let reply = media_reply(message([test_audio("wav", "UklGRg==")]))
         assert reply.starts_with("HTTP/1.1 400 ")
         assert reply.contains("invalid_request_error")
@@ -334,21 +336,21 @@ fn hang_up_sound(port: u16, body: str) -> str needs { std.sys.Net, std.sys.Clock
 }
 
 test "HTTP logs 499 for a caller who hangs up during sound and serves the next call" {
-    provide { std.sys.Host, std.os.Libc, Sockets, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
         let pcm: Vec<u8> = Vec.filled(16000 * 30, 128u8)
         let body = message([test_audio("wav", std.enc.base64_str(sound_wav(16000, 1, 8, 1, pcm), .Standard))])
         provide { std.sys.Stdio.Capture } {
             let reply = media_call({ port => hang_up_sound(port, body) ?? "the server cannot be reached" })
             assert is_fine(reply)
             let log = std.sys.Stdio.Capture.stdout_text()?
-            assert log.contains("\"status\":499") && log.contains(HUNG_UP)
+            assert log.contains("\"status\":499") && log.contains(hagel.HUNG_UP)
             assert !log.contains("\"sounds\":") && !log.contains("\"frames\":")
         }
     }
 }
 
 test "HTTP logs sounds and frames when present" {
-    provide { std.sys.Host, std.os.Libc, Sockets, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
         let audio = sound_part("embeddinggemma-2/tests/sound/first.wav")?
         let frame = frame_text("tiny-frame-0.jpg")?
         provide { std.sys.Stdio.Capture } {
