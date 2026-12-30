@@ -122,23 +122,36 @@ pub fn Room.new(n: u64, most: u64) -> Room {
 /// Scratch for the widest matrix in this part of the model.
 pub fn Room.for_matrix(n: u64, w: Tensor) -> Room { Room.new(n, std.num.max(w.k, w.m)) }
 
+/// Keep a short pair on its worker while using the same chunks as the pool.
+@inline(always)
+pub fn chunks(mut out: [f32], size: u64, alone: bool, f: |u64, mut [f32]| -> () from {}) needs { std.tasks.Tasks } {
+    if !alone {
+        std.tasks.par_for_chunks_mut(mut out, size, f)
+    } else {
+        let n = out.len()
+        for i in 0..(n + size - 1) / size {
+            f(i, mut out[i * size..std.num.min((i + 1) * size, n)])
+        }
+    }
+}
+
 /// x holds n tokens of w.k numbers; y gets n tokens of w.m numbers.
-pub fn times(b: [u8], w: Tensor, x: [f32], n: u64, mut room: Room, mut y: [f32]) needs { std.tasks.Tasks } {
+pub fn times(b: [u8], w: Tensor, x: [f32], n: u64, mut room: Room, mut y: [f32], alone: bool = false) needs { std.tasks.Tasks } {
     let at = 0u64
     while at < n {
         let end = if at + STEP < n { at + STEP } else { n }
-        times_step(b, w, x[at * w.k..end * w.k], end - at, mut room, mut y[at * w.m..end * w.m])
+        times_step(b, w, x[at * w.k..end * w.k], end - at, mut room, mut y[at * w.m..end * w.m], alone)
         at = end
     }
 }
 
-priv fn times_step(b: [u8], w: Tensor, x: [f32], n: u64, mut room: Room, mut y: [f32]) needs { std.tasks.Tasks } {
+priv fn times_step(b: [u8], w: Tensor, x: [f32], n: u64, mut room: Room, mut y: [f32], alone: bool) needs { std.tasks.Tasks } {
     let (k, m) = (w.k, w.m)
     let four = (n + 3) / 4 * 4
     let whole = w.kind == 8
     if whole { for t in 0..n { room.scale[t] = shrink(x[t * k..t * k + k], mut room.q.items.slice_mut(t * k, t * k + k)) } }
     let (q, scale) = (room.q.view_of(), room.scale.view_of())
-    std.tasks.par_for_chunks_mut(mut room.side.items.slice_mut(0, four * m), PART * four) { part, mut out =>
+    chunks(mut room.side.items.slice_mut(0, four * m), PART * four, alone) { part, mut out =>
         let rows = out.len() / four
         if whole {
             let line = k / 32 * BLOCK
@@ -164,7 +177,7 @@ priv fn times_step(b: [u8], w: Tensor, x: [f32], n: u64, mut room: Room, mut y: 
     }
     let side = room.side.view_of()
     if n < 32 { turn_over(side, four, m, 0, mut y[0..n * m]) } else {
-        std.tasks.par_for_chunks_mut(mut y[0..n * m], 32 * m) { part, mut out => turn_over(side, four, m, part * 32, mut out) }
+        chunks(mut y[0..n * m], 32 * m, alone) { part, mut out => turn_over(side, four, m, part * 32, mut out) }
     }
 }
 
@@ -290,8 +303,8 @@ priv const NEAR: u64 = 16
 /// Each token looks at the others within the window and takes in some of their values.
 /// Sixteen tokens at a time share each stretch of 16 keys, while it lies in the nearest memory.
 /// Tokens outside the window, and the empty places that fill up the last four, get no share.
-pub fn attend(q: [f32], k: [f32], v: [f32], n: u64, heads: u64, kv: u64, d: u64, window: u64, mut out: [f32]) needs { std.tasks.Tasks } {
-    std.tasks.par_for_chunks_mut(mut out[0..n * heads * d], NEAR * heads * d) { part, mut o =>
+pub fn attend(q: [f32], k: [f32], v: [f32], n: u64, heads: u64, kv: u64, d: u64, window: u64, mut out: [f32], alone: bool = false) needs { std.tasks.Tasks } {
+    chunks(mut out[0..n * heads * d], NEAR * heads * d, alone) { part, mut o =>
         let first = part * NEAR
         let count = o.len() / (heads * d)
         let lo = if first > window { (first - window) / 4 * 4 } else { 0 }

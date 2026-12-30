@@ -5,39 +5,104 @@ const WIDTH: u64 = 384
 const HEADS: u64 = 6
 const HEAD: u64 = 64
 const WIDE: u64 = 1152
+const SHORT: u64 = 64
+const WORKERS: u64 = 4
+const TURN: u64 = 4
 
-/// Working arrays for one pair, including up to 64 simultaneous attention chunks.
 /// The caller already holds the token lists and accounts for the reply.
 pub fn work_bytes(longest: u64) -> u64 {
-    let four = (longest + 3) / 4 * 4
-    let rows = std.num.min(four, 512u64)
+    let short = std.num.min(longest, SHORT)
     let chunks = std.num.min((longest + 15) / 16, 64u64)
-    longest * (9 * WIDTH + 3 * WIDE + 2 * HEAD) * 4 +
-        rows * (2 * WIDE * 6 + 4) + chunks * 16 * four * 4 + 4 * WIDTH * 4
+    // The first worker also handles long pairs. Other workers need only short-pair scratch.
+    scratch_bytes(longest, chunks) + (WORKERS - 1) * scratch_bytes(short, 1) +
+        longest * 2 * HEAD * 4 + 4096
 }
 
-/// Finish each pair at its own length, sharing the matrix and attention blocks over the pool.
-/// If the caller leaves, stop at the next layer boundary and discard the unfinished result.
-pub fn score(b: [u8], m: hagel.Model, pairs: Vec<Vec<u32>>, gone: || -> bool) -> Vec<f32> needs { std.tasks.Tasks } {
-    let logits: Vec<f32> = Vec.with_capacity(pairs.len())
-    for ids in pairs {
-        let logit = score_pair(b, m, ids, gone, { _, _ => () })
-        if logit is .Some(value) { logits.push(value) } else { return [] }
-    }
-    logits
+priv fn scratch_bytes(n: u64, chunks: u64) -> u64 {
+    let four = (n + 3) / 4 * 4
+    let rows = std.num.min(four, 512u64)
+    n * (8 * WIDTH + 2 * WIDE) * 4 + rows * (2 * WIDE * 6 + 4) + chunks * 16 * four * 4 + 4 * WIDTH * 4
 }
 
 priv fn tensor(m: hagel.Model, name: str) -> view hagel.Tensor { m.tensors[m.find(name)] }
 
 priv fn layer(m: hagel.Model, l: u64, name: str) -> view hagel.Tensor { tensor(m, "model.layers.$l.$name.weight") }
 
+priv struct Angles { near: Vec<f32>, far: Vec<f32> }
+
+priv fn angles(n: u64) -> Angles {
+    Angles { near: hagel.angles(n, HEAD, 10000.0), far: hagel.angles(n, HEAD, 160000.0) }
+}
+
+priv struct Scratch {
+    room: hagel.Room, x: Vec<f32>, h: Vec<f32>,
+    qkv: Vec<f32>, q: Vec<f32>, k: Vec<f32>, v: Vec<f32>, wide: Vec<f32>,
+    mean: Vec<f32>, logits: Vec<f32>
+}
+
+priv fn scratch(n: u64) -> Scratch {
+    Scratch {
+        room: hagel.Room.new(n, 2 * WIDE),
+        x: Vec.with_capacity(n * WIDTH),
+        h: Vec.filled(n * WIDTH, 0.0f32),
+        qkv: Vec.filled(n * 3 * WIDTH, 0.0f32),
+        q: Vec.filled(n * WIDTH, 0.0f32), k: Vec.filled(n * WIDTH, 0.0f32),
+        v: Vec.filled(n * WIDTH, 0.0f32),
+        wide: Vec.filled(n * 2 * WIDE, 0.0f32),
+        mean: Vec.filled(WIDTH, 0.0f32), logits: Vec.filled(TURN, 0.0f32)
+    }
+}
+
+/// Short pairs run whole when they fill the pool. Other pairs share matrix and attention blocks.
+/// At most TURN short pairs per worker run between checks of the caller.
+pub fn score(b: [u8], m: hagel.Model, pairs: Vec<Vec<u32>>, gone: || -> bool) -> Vec<f32> needs { std.tasks.Tasks } {
+    if pairs.len() == 0 || gone() { return [] }
+    let (longest, short, shorts) = (0u64, 0u64, 0u64)
+    for ids in pairs {
+        let n = ids.len()
+        longest = std.num.max(longest, n)
+        if n <= SHORT { short = std.num.max(short, n); shorts += 1 }
+    }
+    let place = angles(longest)
+    let workers = std.num.min(WORKERS, std.tasks.Tasks.width())
+    let count = std.num.min(workers, std.num.max(1u64, shorts))
+    let rooms: Vec<Scratch> = Vec.with_capacity(count)
+    rooms.push(scratch(longest))
+    for _ in 1..count { rooms.push(scratch(short)) }
+    let logits: Vec<f32> = Vec.filled(pairs.len(), 0.0f32)
+    let at = 0u64
+    while at < pairs.len() {
+        let n = 0u64
+        while n < count * TURN && at + n < pairs.len() && pairs[at + n].len() <= SHORT { n += 1 }
+        if n < workers || count == 1 {
+            let logit = score_pair(b, m, place, pairs[at], mut rooms[0], gone, { _, _ => () }, workers == 1)
+            if logit is .Some(value) { logits[at] = value } else { return [] }
+            at += 1
+        } else {
+            if gone() { return [] }
+            let run = std.num.min(n, count)
+            let first = at
+            std.tasks.par_for_chunks_mut(mut rooms[0..run], 1) { lane, mut part =>
+                for i in 0..(n - lane + run - 1) / run {
+                    let j = first + i * run + lane
+                    let logit = score_pair(b, m, place, pairs[j], mut part[0], { => false }, { _, _ => () }, true) ?? 0.0f32
+                    part[0].logits[i] = logit
+                }
+            }
+            for i in 0..n { logits[at + i] = rooms[i % run].logits[i / run] }
+            at += n
+        }
+    }
+    if gone() { [] } else { logits }
+}
+
 /// Center each token, scale by its standard deviation and apply the learned weights.
 priv fn layer_norm(mut x: [f32], weight: [f32]) {
     for t in 0..x.len() / WIDTH {
         let from = t * WIDTH
-        let mean = 0.0f32
-        for i in 0..WIDTH { mean = mean + x[from + i] }
-        mean = mean / WIDTH.to_f32()
+        let sum = std.simd.f32x8.splat(0.0f32)
+        for i in 0..WIDTH / 8 { sum = sum + std.simd.f32x8.load_slice(x, from + 8 * i) }
+        let mean = std.simd.f32x8.reduce_add(sum) / WIDTH.to_f32()
         for i in 0..WIDTH { x[from + i] = x[from + i] - mean }
         let row = x[from..from + WIDTH]
         let scale = 1.0f32 / (hagel.dot(row, row) / WIDTH.to_f32() + 0.00001f32).sqrt()
@@ -48,33 +113,30 @@ priv fn layer_norm(mut x: [f32], weight: [f32]) {
 @inline
 priv fn gelu(x: f32) -> f32 { 0.5f32 * x * (1.0f32 + (x * 0.7071067812f32).erf()) }
 
-priv fn score_pair(b: [u8], m: hagel.Model, ids: [u32], gone: || -> bool, observe: |u64, [f32]| -> ()) -> Option<f32> needs { std.tasks.Tasks } {
+priv fn score_pair(b: [u8], m: hagel.Model, angles: Angles, ids: [u32], mut s: Scratch, gone: || -> bool, observe: |u64, [f32]| -> (), alone: bool = false) -> Option<f32> needs { std.tasks.Tasks } {
     if gone() { return .None }
     let n = ids.len()
-    let x: Vec<f32> = Vec.with_capacity(n * WIDTH)
-    hagel.word_rows(b, tensor(m, "model.embeddings.tok_embeddings.weight"), ids, 1.0f32, mut x)
+    s.x.clear()
+    hagel.word_rows(b, tensor(m, "model.embeddings.tok_embeddings.weight"), ids, 1.0f32, mut s.x)
+    let x = s.x.items.slice_mut(0, n * WIDTH)
+    let h = s.h.items.slice_mut(0, n * WIDTH)
+    let qkv = s.qkv.items.slice_mut(0, n * 3 * WIDTH)
+    let q = s.q.items.slice_mut(0, n * WIDTH)
+    let k = s.k.items.slice_mut(0, n * WIDTH)
+    let v = s.v.items.slice_mut(0, n * WIDTH)
+    let wide = s.wide.items.slice_mut(0, n * 2 * WIDE)
+    let mean = s.mean.items.slice_mut(0, WIDTH)
     layer_norm(mut x, hagel.numbers(b, tensor(m, "model.embeddings.norm.weight")))
     observe(0, x)
-    let room = hagel.Room.new(n, 2 * WIDE)
-    let h: Vec<f32> = Vec.filled(n * WIDTH, 0.0f32)
-    let attn: Vec<f32> = Vec.filled(n * WIDTH, 0.0f32)
-    let qkv: Vec<f32> = Vec.filled(n * 3 * WIDTH, 0.0f32)
-    let q: Vec<f32> = Vec.filled(n * WIDTH, 0.0f32)
-    let k: Vec<f32> = Vec.filled(n * WIDTH, 0.0f32)
-    let v: Vec<f32> = Vec.filled(n * WIDTH, 0.0f32)
-    let wide: Vec<f32> = Vec.filled(n * 2 * WIDE, 0.0f32)
-    let gate: Vec<f32> = Vec.filled(n * WIDE, 0.0f32)
-    let near = hagel.angles(n, HEAD, 10000.0)
-    let far = hagel.angles(n, HEAD, 160000.0)
     for l in 0..LAYERS {
         if gone() { return .None }
         if l > 0 {
             hagel.copy(mut h, x)
             layer_norm(mut h, hagel.numbers(b, layer(m, l, "attn_norm")))
         }
-        hagel.times(b, layer(m, l, "attn.Wqkv"), if l == 0 { x.view_of() } else { h.view_of() }, n, mut room, mut qkv)
+        hagel.times(b, layer(m, l, "attn.Wqkv"), if l == 0 { x } else { h }, n, mut s.room, mut qkv, alone)
         let full = l % 3 == 0
-        let place = if full { far.view_of() } else { near.view_of() }
+        let place = if full { angles.far[0..n * HEAD] } else { angles.near[0..n * HEAD] }
         for t in 0..n {
             let (at, to) = (t * 3 * WIDTH, t * WIDTH)
             // Scale the query by 1/sqrt(HEAD) before the shared attention dot product.
@@ -84,21 +146,22 @@ priv fn score_pair(b: [u8], m: hagel.Model, ids: [u32], gone: || -> bool, observ
         }
         hagel.turn(mut q, place, HEADS, HEAD)
         hagel.turn(mut k, place, HEADS, HEAD)
-        hagel.attend(q, k, v, n, HEADS, HEADS, HEAD, if full { n } else { 64 }, mut attn)
-        hagel.times(b, layer(m, l, "attn.Wo"), attn, n, mut room, mut h)
+        // The joined rows can hold the attention result once the heads are split out.
+        hagel.attend(q, k, v, n, HEADS, HEADS, HEAD, if full { n } else { 64 }, mut qkv[0..n * WIDTH], alone)
+        hagel.times(b, layer(m, l, "attn.Wo"), qkv[0..n * WIDTH], n, mut s.room, mut h, alone)
         hagel.add(mut x, h)
 
         hagel.copy(mut h, x)
         layer_norm(mut h, hagel.numbers(b, layer(m, l, "mlp_norm")))
-        hagel.times(b, layer(m, l, "mlp.Wi"), h, n, mut room, mut wide)
-        std.tasks.par_for_chunks_mut(mut gate, 16 * WIDE) { part, mut out =>
+        hagel.times(b, layer(m, l, "mlp.Wi"), h, n, mut s.room, mut wide, alone)
+        hagel.chunks(mut qkv[0..n * WIDE], 16 * WIDE, alone) { part, mut out =>
             let first = part * 32 * WIDE
             for t in 0..out.len() / WIDE {
                 let at = first + t * 2 * WIDE
                 for i in 0..WIDE { out[t * WIDE + i] = gelu(wide[at + i]) * wide[at + WIDE + i] }
             }
         }
-        hagel.times(b, layer(m, l, "mlp.Wo"), gate, n, mut room, mut h)
+        hagel.times(b, layer(m, l, "mlp.Wo"), qkv[0..n * WIDE], n, mut s.room, mut h, alone)
         hagel.add(mut x, h)
         observe(l + 1, x)
     }
@@ -106,14 +169,14 @@ priv fn score_pair(b: [u8], m: hagel.Model, ids: [u32], gone: || -> bool, observ
     if gone() { return .None }
     layer_norm(mut x, hagel.numbers(b, tensor(m, "model.final_norm.weight")))
     observe(LAYERS + 1, x)
-    let mean: Vec<f32> = Vec.filled(WIDTH, 0.0f32)
+    for i in 0..WIDTH { mean[i] = 0.0f32 }
     for t in 0..n { hagel.add(mut mean, x[t * WIDTH..(t + 1) * WIDTH]) }
     for i in 0..WIDTH { mean[i] = mean[i] / n.to_f32() }
-    hagel.times(b, tensor(m, "head.dense.weight"), mean, 1, mut room, mut h[0..WIDTH])
+    hagel.times(b, tensor(m, "head.dense.weight"), mean, 1, mut s.room, mut h[0..WIDTH], alone)
     for i in 0..WIDTH { h[i] = gelu(h[i]) }
     layer_norm(mut h[0..WIDTH], hagel.numbers(b, tensor(m, "head.norm.weight")))
-    let weights = hagel.numbers(b, tensor(m, "classifier.weight"))
-    .Some(hagel.dot(h[0..WIDTH], weights) + hagel.real(b, tensor(m, "classifier.bias").at))
+    let classifier = hagel.numbers(b, tensor(m, "classifier.weight"))
+    .Some(hagel.dot(h[0..WIDTH], classifier) + hagel.real(b, tensor(m, "classifier.bias").at))
 }
 
 test "Lupe gives the maker's logit on the short layer example" {
@@ -135,5 +198,31 @@ test "Lupe stops between layers when the caller leaves" {
         let logits = score(b, m, [[2, 19022, 1, 82412, 1]], { => { asked += 1; asked > 4 } })
         assert logits.len() == 0
         assert asked == 5
+    }
+}
+
+test "Lupe gives mixed pairs back in order when workers reuse their scratch" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let b = std.sys.Fs.read("models/lupe-multilingual-reranker-small-Q8_0.gguf")?
+        let m = hagel.open_model(b)?
+        let a: Vec<u32> = [2, 19022, 1, 82412, 1]
+        let z: Vec<u32> = [2, 82412, 7121, 1, 53319, 510, 1161, 1]
+        let long: Vec<u32> = Vec.filled(SHORT + 1, 82412u32)
+        long[0] = 2
+        long[3] = 1
+        long[SHORT] = 1
+        let examples = [a, z, long]
+        let want: Vec<f32> = Vec.new()
+        for ids in examples { want.push(score(b, m, [ids.clone()], { => false })[0]) }
+        assert (want[0] - want[1]).abs() > 0.02f32
+
+        let order: Vec<u64> = [1, 0, 1, 2]
+        for i in 0..WORKERS * TURN + 1 { order.push(i % 2) }
+        order.push(2)
+        let pairs: Vec<Vec<u32>> = Vec.with_capacity(order.len())
+        for i in order { pairs.push(examples[i].clone()) }
+        let got = score(b, m, pairs, { => false })
+        assert got.len() == order.len()
+        for i in 0..order.len() { assert (got[i] - want[order[i]]).abs() < 0.00001f32 }
     }
 }
