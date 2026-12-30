@@ -99,3 +99,16 @@ pub fn limits_text(about: About) -> str {
     let comma = std.bytes.find(std.bytes.of_str(limits), 0, limits.len(), b",")
     "${std.text.from_utf8_slice(std.bytes.of_str(limits)[0..comma]) ?? ""}${about.limit_fields}${std.text.from_utf8_slice(std.bytes.of_str(limits)[comma..]) ?? ""}"
 }
+
+/// Names for the log only. A scan that fails leaves the usual answer to the program.
+pub fn unknown_fields(body: [u8], known: |std.json.Field| -> bool) -> str {
+    let c = std.json.Cursor.new(body)
+    let names: Vec<str> = []
+    while names.len() < 3 {
+        let .Some(f) = c.next_field() catch { std.json.Bad { .. } => break } else { break }
+        if known(f) { continue }
+        let name = f.key_str() catch { std.json.Bad { .. } => break }
+        names.push(name[0..name.floor_char_boundary(64)].clone())
+    }
+    if names.is_empty() { "" } else { ",\"unknown_fields\":${std.json.encode(names)}" }
+}

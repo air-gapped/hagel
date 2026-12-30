@@ -19,3 +19,11 @@ pub fn lend<R>(free: std.sync.Mutex<Vec<std.ReadMap>>, f: |std.ReadMap| -> R) ->
 }
 
 pub fn has_model(b: [u8]) -> bool { b.len() > 24 && b[0..4] == std.bytes.of_str("GGUF") }
+
+/// Where one model lies in a program file that ends with the model's length in eight bytes.
+pub fn model_range(whole: [u8]) -> (u64, u64) {
+    if whole.len() < 8 { return (0, 0) }
+    let end = whole.len() - 8
+    let size = le(whole, end, 8)
+    if size > end { (0, 0) } else { (end - size, end) }
+}

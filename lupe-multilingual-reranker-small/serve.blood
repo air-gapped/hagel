@@ -1,0 +1,187 @@
+namespace lupe
+
+const NAME: str = "lupe-multilingual-reranker-small"
+const MODEL_FILE: str = "lupe-multilingual-reranker-small-Q8_0.gguf"
+const MODEL_SHA256: str = "afc80b97f60b5414be43b27926d360621c462f58466aeb7e375306f5cf354cb4"
+const REVISION: str = "b61c95d623db5627c7839911f91b2c9542871de7"
+const MAX_DOCUMENTS: u64 = 1_000
+const MAX_CALL_TOKENS: u64 = 131_072
+const MAX_QUERY: u64 = 256
+const MAX_PAIR: u64 = 512
+const MARKS: u64 = 3
+
+struct Order {
+    pairs: Vec<Vec<u32>>
+    texts: Vec<str> = []
+    top: u64
+    echo: bool
+    tokens: u64 = 0
+    longest: u64 = 0
+    cut: u64 = 0
+    passage_limit: u64
+    bytes: u64 = 0
+}
+
+const UNSUPPORTED: [str; 10] = ["instruction", "image", "image_url", "images", "max_chunks_per_doc", "max_doc_length",
+    "max_tokens_per_query", "truncate_prompt_tokens", "relevant_spans", "return_embeddings"]
+
+fn text_field(c: std.json.Cursor, path: str) -> std.json.Cursor fails { hagel.Wrong, std.json.Bad } {
+    if c.kind()? is .Object {
+        for name in ["image", "image_url", "images"] {
+            if c.opt_field(name)? is .Some(_) { fail hagel.wrong("only text is supported", "$path.$name") }
+        }
+        if c.opt_field("text")? is .Some(text) && text.kind()? is .Str { return text }
+    }
+    if c.kind()? is .Str { return c }
+    fail hagel.wrong("$path must be text", path)
+}
+
+fn check_picture(text: str, path: str) fails { hagel.Wrong } {
+    let raw: [u8] = text
+    let image = "data:image/"
+    if raw.len() >= image.len() && std.bytes.eq_ignore_ascii_case(raw, 0, image.len(), image) {
+        fail hagel.wrong("$path must be text", path)
+    }
+}
+
+fn check_options(c: std.json.Cursor) fails { hagel.Wrong, std.json.Bad } {
+    let scan = c
+    while scan.next_field()? is .Some(f) {
+        for name in UNSUPPORTED {
+            if !f.key_eq(name) || f.value.kind()? is .Null { continue }
+            if name == "return_embeddings" && (try f.value.as_bool()).ok() == .Some(false) { continue }
+            fail hagel.wrong("$name is not supported", name)
+        }
+        if !f.key_eq("rank_fields") || f.value.kind()? is .Null { continue }
+        let rank = f.value
+        if !(rank.kind()? is .Array) || !(rank.next_elem()? is .Some(first) && first.kind()? is .Str && first.as_str()? == "text") || rank.next_elem()? is .Some(_) {
+            fail hagel.wrong("rank_fields must be [\"text\"] or omitted", "rank_fields")
+        }
+    }
+    if !scan.at_end() { fail hagel.wrong("the body must be one JSON object", "body") }
+}
+
+fn read_order(b: [u8], m: hagel.Model, t: Tokens, body: [u8], gone: || -> bool) -> Order fails { hagel.Wrong, std.json.Bad } {
+    let c = std.json.Cursor.new(body)
+    if !(c.kind()? is .Object) { fail hagel.wrong("the body must be a JSON object", "body") }
+    hagel.check_model(NAME, c.str_or("model", NAME)?)?
+    check_options(c)?
+    let top = c.u64_or("top_n", 0)?
+    let echo = c.bool_or("return_documents", false)?
+    let cap = c.u64_or("max_tokens_per_doc", MAX_PAIR)?
+    if cap == 0 { fail hagel.wrong("max_tokens_per_doc must be positive", "max_tokens_per_doc") }
+    let .Some(q) = c.opt_field("query")? else { fail hagel.wrong("query is missing", "query") }
+    if q.kind()? is .Object { let _ = text_field(q, "query")? }
+    if !(q.kind()? is .Str) { fail hagel.wrong("query must be text", "query") }
+    let question = q.as_str()?
+    if question.len() == 0 { fail hagel.wrong("query is empty", "query") }
+    check_picture(question, "query")?
+    if gone() { fail hagel.wrong(hagel.HUNG_UP, "") }
+    let query = numbers(b, t, m, std.bytes.of_str(question))
+    if query.len() > MAX_QUERY {
+        fail hagel.wrong("query is longer than $MAX_QUERY tokens. Shorten the query and try again.", "query")
+    }
+    let .Some(docs) = c.opt_field("documents")? else { fail hagel.wrong("documents is missing", "documents") }
+    if !(docs.kind()? is .Array) { fail hagel.wrong("documents must be a list of texts", "documents") }
+    let limit = std.num.min(MAX_PAIR - query.len() - MARKS, cap)
+    let o = Order { pairs: [], top, echo, passage_limit: limit }
+    while docs.next_elem()? is .Some(doc) {
+        if gone() { fail hagel.wrong(hagel.HUNG_UP, "") }
+        if o.pairs.len() == MAX_DOCUMENTS {
+            fail hagel.wrong("a call may hold 1,000 documents. Split documents across several calls.", "documents")
+        }
+        let path = "documents[${o.pairs.len()}]"
+        let field = text_field(doc, path)?
+        let text = field.as_str()?
+        check_picture(text, path)?
+        let passage = numbers(b, t, m, std.bytes.of_str(text))
+        let ids = pair(query, passage, query.len() + MARKS + limit)
+        o.tokens += ids.len()
+        if o.tokens > MAX_CALL_TOKENS {
+            fail hagel.wrong("a call may hold 131,072 tokens in its pairs. Use fewer documents or a smaller max_tokens_per_doc.", "documents")
+        }
+        o.longest = std.num.max(o.longest, ids.len())
+        if passage.len() > limit { o.cut += 1 }
+        o.pairs.push(move ids)
+        if echo {
+            let raw = field.raw()?
+            o.texts.push(std.text.from_utf8_slice(raw) ?? fail hagel.wrong("document text must be UTF-8", path))
+            o.bytes += raw.len()
+        }
+    }
+    if o.pairs.len() == 0 { fail hagel.wrong("documents is empty", "documents") }
+    o.top = if top == 0 { o.pairs.len() } else { std.num.min(top, o.pairs.len()) }
+    o
+}
+
+fn known_field(f: std.json.Field) -> bool {
+    for name in ["model", "query", "documents", "top_n", "return_documents", "max_tokens_per_doc", "rank_fields"] {
+        if f.key_eq(name) { return true }
+    }
+    for name in UNSUPPORTED { if f.key_eq(name) { return true } }
+    false
+}
+
+fn ranked(logits: [f32]) -> Vec<(u64, f64)> {
+    let rows: Vec<(u64, f64)> = []
+    for i in 0..logits.len() { rows.push((i, 1.0 / (1.0 + (-logits[i].to_f64()).exp()))) }
+    // Positive float bits have the same ordering as their values. The sort keeps ties in input order.
+    rows.sort_by_key({ r => std.u64.MAX - r.1.to_bits() })
+    rows
+}
+
+fn answer(b: [u8], m: hagel.Model, t: Tokens, path: str, body: [u8], id: u64, room: |u64| -> bool, gone: || -> bool) -> hagel.Done needs { std.tasks.Tasks } {
+    let unknown = hagel.unknown_fields(body, { f => known_field(f) })
+    let o = try { read_order(b, m, t, body, gone)? } catch {
+        hagel.Wrong { say, param } => {
+            let status = if param == "model" { 404u16 } else if param == "" { 499u16 } else { 400u16 }
+            let reply = hagel.refuse(status, hagel.wrong(say, if param == "" { "documents" } else { param }))
+            return hagel.Done { reply: move reply, fields: move unknown, error: move say }
+        }
+        std.json.Bad { .. } => {
+            let say = "the body is not the JSON this call takes"
+            return hagel.Done { reply: hagel.refuse(400, hagel.wrong(say, "body")), fields: move unknown, error: move say }
+        }
+    }
+    let bytes = 512 + o.top * 128 + o.bytes
+    if !room(bytes) { return hagel.Done { reply: hagel.overloaded("documents") } }
+    let logits = score(b, m, o.pairs, gone)
+    let docs = o.pairs.len()
+    if gone() || logits.len() != docs {
+        return hagel.Done { reply: hagel.refuse(499, hagel.wrong(hagel.HUNG_UP, "documents")), fields: move unknown, error: hagel.HUNG_UP }
+    }
+    let rows = ranked(logits)
+    let out = std.text.Builder.with_capacity(bytes)
+    out.push_str("{\"id\":\"rerank-$id\",\"model\":\"$NAME\",\"object\":\"list\",\"results\":[")
+    for i in 0..o.top {
+        let (index, relevance) = rows[i]
+        if i > 0 { out.push_str(",") }
+        out.push_str("{\"index\":$index,\"relevance_score\":$relevance")
+        if o.echo {
+            out.push_str(",\"document\":{\"text\":")
+            out.push_str(o.texts[index])
+            out.push_str("}")
+        }
+        out.push_str("}")
+    }
+    let version = if path == "/v2/rerank" { "2" } else { "1" }
+    out.push_str("],\"usage\":{\"prompt_tokens\":${o.tokens},\"total_tokens\":${o.tokens}},\"meta\":{\"api_version\":{\"version\":\"$version\"},\"billed_units\":{\"search_units\":1}}")
+    if o.cut > 0 { out.push_str(",\"truncation\":{\"documents\":${o.cut},\"max_tokens_per_doc\":${o.passage_limit},\"max_pair_tokens\":$MAX_PAIR}") }
+    out.push_str("}")
+    let fields = hagel.Line { out: "" }
+    fields.number("documents", docs)
+    fields.number("tokens", o.tokens)
+    fields.number("longest", o.longest)
+    if o.cut > 0 {
+        fields.number("truncated_documents", o.cut)
+        fields.number("max_tokens_per_doc", o.passage_limit)
+    }
+    fields.out.push(unknown)
+    hagel.Done { reply: http.Response.text(200, out.finish()).with_content_type("application/json"), counts: [docs, o.tokens], fields: move fields.out }
+}
+
+layer Rerank(m: hagel.Model, t: Tokens): hagel.Work needs { std.tasks.Tasks } {
+    fn answer(b: [u8], path: str, req: http.Request, call: hagel.Call) -> hagel.Done {
+        lupe.answer(b, m, t, path, req.body_bytes(), call.request_id, { bytes => call.reserve(bytes) }, { => call.gone() })
+    }
+}

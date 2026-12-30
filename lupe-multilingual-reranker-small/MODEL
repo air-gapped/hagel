@@ -1,0 +1,8 @@
+Syntriq Lupe Multilingual Reranker Small
+https://huggingface.co/syntriq/lupe-multilingual-reranker-small/tree/b61c95d623db5627c7839911f91b2c9542871de7
+Revision b61c95d623db5627c7839911f91b2c9542871de7
+License Apache-2.0. See LICENSE.
+
+Hagel converted the model to lupe-multilingual-reranker-small-Q8_0.gguf and rounded
+the matrices to eight bits (Q8_0). Norms and the classifier are stored as F32.
+The single build contains this GGUF.

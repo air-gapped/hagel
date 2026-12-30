@@ -8,6 +8,18 @@ pub fn half(b: [u8], at: u64) -> f32 { std.f16.from_bits(b[at].to_u16() | b[at +
 @inline(always)
 pub fn real(b: [u8], at: u64) -> f32 { std.f32.from_bits(le(b, at, 4).to_u32()) }
 
+/// Append the Q8_0 row for each token, with the embedding scale used by the model.
+pub fn word_rows(b: [u8], w: Tensor, ids: [u32], root: f32, mut x: Vec<f32>) {
+    let blocks = w.k / 32
+    for id in ids {
+        for p in 0..blocks {
+            let at = w.at + (id.to_u64() * blocks + p) * BLOCK
+            let scale = half(b, at) * root
+            for i in 0..32u64 { x.push(b[at + 2 + i].to_i8().to_f32() * scale) }
+        }
+    }
+}
+
 pub fn dot(a: [f32], c: [f32]) -> f32 requires a.len() == c.len() {
     let n = a.len()
     let (s0, s1) = (std.simd.f32x8.splat(0.0f32), std.simd.f32x8.splat(0.0f32))
@@ -92,7 +104,7 @@ priv fn shrink(x: [f32], mut q: [i16]) -> f32 requires x.len() == q.len() {
     d
 }
 
-priv const PART: u64 = 64
+priv const PART: u64 = 32
 pub const SHARE: u64 = 65_536
 
 /// So many tokens at a time are multiplied, so that a long text does not need much more memory than a short one.
@@ -242,4 +254,109 @@ pub fn mix_four(mut o: [f32], p: [f32], v: [f32], step: u64) requires p.len() ==
         s = std.simd.f32x8.fma(p3, std.simd.f32x8.load_slice(v3, i * 8), s)
         std.simd.f32x8.store_slice(s, mut o, i * 8)
     }
+}
+
+/// The place of a token: turn each pair of numbers by an angle that grows with the place.
+pub fn turn(mut x: [f32], angles: [f32], heads: u64, d: u64) {
+    for g in 0..x.len() / d {
+        turn_one(mut x[g * d..g * d + d], angles[g / heads * d..g / heads * d + d])
+    }
+}
+
+pub fn turn_one(mut x: [f32], angles: [f32]) {
+    let h = x.len() / 2
+    for z in 0..h {
+        let (p, q, c, s) = (x[z], x[h + z], angles[z], angles[h + z])
+        x[z] = p * c - q * s
+        x[h + z] = p * s + q * c
+    }
+}
+
+pub fn angles(n: u64, d: u64, base: f64) -> Vec<f32> {
+    let out: Vec<f32> = Vec.filled(n * d, 0.0f32)
+    for z in 0..d / 2 {
+        let step = base.pow(-2.0 * z.to_f64() / d.to_f64())
+        for t in 0..n {
+            let angle = t.to_f64() * step
+            out[t * d + z] = angle.cos().to_f32()
+            out[t * d + d / 2 + z] = angle.sin().to_f32()
+        }
+    }
+    out
+}
+
+priv const NEAR: u64 = 16
+
+/// Each token looks at the others within the window and takes in some of their values.
+/// Sixteen tokens at a time share each stretch of 16 keys, while it lies in the nearest memory.
+/// Tokens outside the window, and the empty places that fill up the last four, get no share.
+pub fn attend(q: [f32], k: [f32], v: [f32], n: u64, heads: u64, kv: u64, d: u64, window: u64, mut out: [f32]) needs { std.tasks.Tasks } {
+    std.tasks.par_for_chunks_mut(mut out[0..n * heads * d], NEAR * heads * d) { part, mut o =>
+        let first = part * NEAR
+        let count = o.len() / (heads * d)
+        let lo = if first > window { (first - window) / 4 * 4 } else { 0 }
+        let hi = if first + count + window < n { first + count + window } else { n }
+        let wide = (hi - lo + 3) / 4 * 4
+        let score: Vec<f32> = Vec.filled(NEAR * wide, 0.0f32)
+        for i in 0..o.len() { o[i] = 0.0f32 }
+        for head in 0..heads {
+            let side = head / (heads / kv)
+            let at = 0u64
+            while at < hi - lo {
+                let end = if at + 16 < hi - lo { at + 16 } else { hi - lo }
+                for g in 0..count / 4 {
+                    let from = ((first + g * 4) * heads + head) * d
+                    let s = at
+                    while s + 2 <= end {
+                        let x = dot_eight(q[from..], heads * d, k[((lo + s) * kv + side) * d..], kv * d, d)
+                        for i in 0..4 {
+                            score[(g * 4 + i) * wide + s] = x[i]
+                            score[(g * 4 + i) * wide + s + 1] = x[i + 4]
+                        }
+                        s = s + 2
+                    }
+                    if s < end { for i in 0..4 { score[(g * 4 + i) * wide + s] = dot(q[from + i * heads * d..from + i * heads * d + d], k[((lo + s) * kv + side) * d..((lo + s) * kv + side) * d + d]) } }
+                }
+                for t in count / 4 * 4..count {
+                    let from = ((first + t) * heads + head) * d
+                    for s in at..end { score[t * wide + s] = dot(q[from..from + d], k[((lo + s) * kv + side) * d..((lo + s) * kv + side) * d + d]) }
+                }
+                at = end
+            }
+            for t in 0..count {
+                let me = first + t
+                let a = if me > lo + window { me - window - lo } else { 0 }
+                let z = if me + window + 1 < hi { me + window + 1 - lo } else { hi - lo }
+                share(mut score[t * wide..t * wide + wide], a, z)
+            }
+            at = 0
+            while at < wide {
+                for t in 0..count {
+                    let to = (t * heads + head) * d
+                    let s = at
+                    while s < at + 16 && s + 4 <= wide {
+                        if lo + s + 4 <= n { mix_four(mut o[to..to + d], score[t * wide + s..t * wide + s + 4], v[((lo + s) * kv + side) * d..], kv * d) } else {
+                            for j in lo + s..n { for i in 0..d { o[to + i] = o[to + i] + score[t * wide + j - lo] * v[(j * kv + side) * d + i] } }
+                        }
+                        s = s + 4
+                    }
+                }
+                at = at + 16
+            }
+        }
+    }
+}
+
+/// Scores to shares that add up to one, for the places from a to z; the others get none.
+priv fn share(mut score: [f32], a: u64, z: u64) {
+    let top = -1.0e30f32
+    for i in a..z { if score[i] > top { top = score[i] } }
+    for i in 0..a { score[i] = 0.0f32 }
+    for i in z..score.len() { score[i] = 0.0f32 }
+    let total = 0.0f32
+    for i in a..z {
+        score[i] = exp_fast(score[i] - top)
+        total = total + score[i]
+    }
+    for i in a..z { score[i] = score[i] / total }
 }

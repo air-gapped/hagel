@@ -89,6 +89,7 @@ pub const PAGE: u64 = 4096
 pub struct Held {
     pub limits: Limits
     pub body_refusal: Option<(str, str)> = .None
+    pub refusal_param: str = "input"
     pub queue_waiting_only: bool = false
     pub total: u64 = 0
     pub each: Map<i32, u64> = Map.new()
@@ -318,7 +319,7 @@ pub layer CountedNet(held: std.sync.Mutex<Held>, meters: Meters, paths: Vec<str>
         }) { return n }
         held.with({ mut h => h.stay(raw, now + h.limits.leave_ns) })
         let status = if too_long { 413u16 } else { 503u16 }
-        let no = if too_long { held.with({ mut h => h.too_large(into.len()) }) } else { overloaded() }
+        let no = if too_long { held.with({ mut h => h.too_large(into.len()) }) } else { overloaded(held.with({ mut h => h.refusal_param.clone() })) }
         std.sys.Net.send(fd, std.bytes.of_str(on_the_wire(no))) ?? ()
         std.sys.Net.shutdown_write(fd) ?? ()
         meters.count(path, status)
@@ -423,13 +424,13 @@ pub layer Queue(held: std.sync.Mutex<Held>, workers: u64): http.WorkerLane needs
                 h.done(conn, bytes)
                 gone
             })
-            out.push(http.OffloadResult { conn, value: if gone { http.Outcome.Abort } else { http.Outcome.Reply(wait_expired(std.u64.saturating_sub(now, one.meta.start_ns))) } })
+            out.push(http.OffloadResult { conn, value: if gone { http.Outcome.Abort } else { http.Outcome.Reply(wait_expired(std.u64.saturating_sub(now, one.meta.start_ns), held.with({ mut h => h.refusal_param.clone() }))) } })
             n += 1
         }
         // Start work after removing calls whose wait has expired.
         start_waiting(held, workers, reactor_id, now)
         for conn in held.with({ mut h => std.mem.replace(mut h.turned_away, []) }) {
-            out.push(http.OffloadResult { conn, value: http.Outcome.Reply(overloaded()) })
+            out.push(http.OffloadResult { conn, value: http.Outcome.Reply(overloaded(held.with({ mut h => h.refusal_param.clone() }))) })
             n += 1
         }
         n

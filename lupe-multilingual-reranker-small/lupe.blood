@@ -1,0 +1,139 @@
+namespace lupe
+
+const LAYERS: u64 = 22
+const WIDTH: u64 = 384
+const HEADS: u64 = 6
+const HEAD: u64 = 64
+const WIDE: u64 = 1152
+
+/// Working arrays for one pair, including up to 64 simultaneous attention chunks.
+/// The caller already holds the token lists and accounts for the reply.
+pub fn work_bytes(longest: u64) -> u64 {
+    let four = (longest + 3) / 4 * 4
+    let rows = std.num.min(four, 512u64)
+    let chunks = std.num.min((longest + 15) / 16, 64u64)
+    longest * (9 * WIDTH + 3 * WIDE + 2 * HEAD) * 4 +
+        rows * (2 * WIDE * 6 + 4) + chunks * 16 * four * 4 + 4 * WIDTH * 4
+}
+
+/// Finish each pair at its own length, sharing the matrix and attention blocks over the pool.
+/// If the caller leaves, stop at the next layer boundary and discard the unfinished result.
+pub fn score(b: [u8], m: hagel.Model, pairs: Vec<Vec<u32>>, gone: || -> bool) -> Vec<f32> needs { std.tasks.Tasks } {
+    let logits: Vec<f32> = Vec.with_capacity(pairs.len())
+    for ids in pairs {
+        let logit = score_pair(b, m, ids, gone, { _, _ => () })
+        if logit is .Some(value) { logits.push(value) } else { return [] }
+    }
+    logits
+}
+
+priv fn tensor(m: hagel.Model, name: str) -> view hagel.Tensor { m.tensors[m.find(name)] }
+
+priv fn layer(m: hagel.Model, l: u64, name: str) -> view hagel.Tensor { tensor(m, "model.layers.$l.$name.weight") }
+
+/// Center each token, scale by its standard deviation and apply the learned weights.
+priv fn layer_norm(mut x: [f32], weight: [f32]) {
+    for t in 0..x.len() / WIDTH {
+        let from = t * WIDTH
+        let mean = 0.0f32
+        for i in 0..WIDTH { mean = mean + x[from + i] }
+        mean = mean / WIDTH.to_f32()
+        for i in 0..WIDTH { x[from + i] = x[from + i] - mean }
+        let row = x[from..from + WIDTH]
+        let scale = 1.0f32 / (hagel.dot(row, row) / WIDTH.to_f32() + 0.00001f32).sqrt()
+        for i in 0..WIDTH { x[from + i] = x[from + i] * scale * weight[i] }
+    }
+}
+
+@inline
+priv fn gelu(x: f32) -> f32 { 0.5f32 * x * (1.0f32 + (x * 0.7071067812f32).erf()) }
+
+priv fn score_pair(b: [u8], m: hagel.Model, ids: [u32], gone: || -> bool, observe: |u64, [f32]| -> ()) -> Option<f32> needs { std.tasks.Tasks } {
+    if gone() { return .None }
+    let n = ids.len()
+    let x: Vec<f32> = Vec.with_capacity(n * WIDTH)
+    hagel.word_rows(b, tensor(m, "model.embeddings.tok_embeddings.weight"), ids, 1.0f32, mut x)
+    layer_norm(mut x, hagel.numbers(b, tensor(m, "model.embeddings.norm.weight")))
+    observe(0, x)
+    let room = hagel.Room.new(n, 2 * WIDE)
+    let h: Vec<f32> = Vec.filled(n * WIDTH, 0.0f32)
+    let attn: Vec<f32> = Vec.filled(n * WIDTH, 0.0f32)
+    let qkv: Vec<f32> = Vec.filled(n * 3 * WIDTH, 0.0f32)
+    let q: Vec<f32> = Vec.filled(n * WIDTH, 0.0f32)
+    let k: Vec<f32> = Vec.filled(n * WIDTH, 0.0f32)
+    let v: Vec<f32> = Vec.filled(n * WIDTH, 0.0f32)
+    let wide: Vec<f32> = Vec.filled(n * 2 * WIDE, 0.0f32)
+    let gate: Vec<f32> = Vec.filled(n * WIDE, 0.0f32)
+    let near = hagel.angles(n, HEAD, 10000.0)
+    let far = hagel.angles(n, HEAD, 160000.0)
+    for l in 0..LAYERS {
+        if gone() { return .None }
+        if l > 0 {
+            hagel.copy(mut h, x)
+            layer_norm(mut h, hagel.numbers(b, layer(m, l, "attn_norm")))
+        }
+        hagel.times(b, layer(m, l, "attn.Wqkv"), if l == 0 { x.view_of() } else { h.view_of() }, n, mut room, mut qkv)
+        let full = l % 3 == 0
+        let place = if full { far.view_of() } else { near.view_of() }
+        for t in 0..n {
+            let (at, to) = (t * 3 * WIDTH, t * WIDTH)
+            // Scale the query by 1/sqrt(HEAD) before the shared attention dot product.
+            for i in 0..WIDTH { q[to + i] = qkv[at + i] * 0.125f32 }
+            hagel.copy(mut k[to..to + WIDTH], qkv[at + WIDTH..at + 2 * WIDTH])
+            hagel.copy(mut v[to..to + WIDTH], qkv[at + 2 * WIDTH..at + 3 * WIDTH])
+        }
+        hagel.turn(mut q, place, HEADS, HEAD)
+        hagel.turn(mut k, place, HEADS, HEAD)
+        hagel.attend(q, k, v, n, HEADS, HEADS, HEAD, if full { n } else { 64 }, mut attn)
+        hagel.times(b, layer(m, l, "attn.Wo"), attn, n, mut room, mut h)
+        hagel.add(mut x, h)
+
+        hagel.copy(mut h, x)
+        layer_norm(mut h, hagel.numbers(b, layer(m, l, "mlp_norm")))
+        hagel.times(b, layer(m, l, "mlp.Wi"), h, n, mut room, mut wide)
+        std.tasks.par_for_chunks_mut(mut gate, 16 * WIDE) { part, mut out =>
+            let first = part * 32 * WIDE
+            for t in 0..out.len() / WIDE {
+                let at = first + t * 2 * WIDE
+                for i in 0..WIDE { out[t * WIDE + i] = gelu(wide[at + i]) * wide[at + WIDE + i] }
+            }
+        }
+        hagel.times(b, layer(m, l, "mlp.Wo"), gate, n, mut room, mut h)
+        hagel.add(mut x, h)
+        observe(l + 1, x)
+    }
+
+    if gone() { return .None }
+    layer_norm(mut x, hagel.numbers(b, tensor(m, "model.final_norm.weight")))
+    observe(LAYERS + 1, x)
+    let mean: Vec<f32> = Vec.filled(WIDTH, 0.0f32)
+    for t in 0..n { hagel.add(mut mean, x[t * WIDTH..(t + 1) * WIDTH]) }
+    for i in 0..WIDTH { mean[i] = mean[i] / n.to_f32() }
+    hagel.times(b, tensor(m, "head.dense.weight"), mean, 1, mut room, mut h[0..WIDTH])
+    for i in 0..WIDTH { h[i] = gelu(h[i]) }
+    layer_norm(mut h[0..WIDTH], hagel.numbers(b, tensor(m, "head.norm.weight")))
+    let weights = hagel.numbers(b, tensor(m, "classifier.weight"))
+    .Some(hagel.dot(h[0..WIDTH], weights) + hagel.real(b, tensor(m, "classifier.bias").at))
+}
+
+test "Lupe gives the maker's logit on the short layer example" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let b = std.sys.Fs.read("models/lupe-multilingual-reranker-small-Q8_0.gguf")?
+        let m = hagel.open_model(b)?
+        let ids: Vec<u32> = [2, 19022, 82412, 7121, 53319, 510, 1161, 1371, 235336, 1, 53319, 510, 1161, 1371, 7121, 176643, 82412, 2750, 62893, 235265, 1]
+        let logits = score(b, m, [ids], { => false })
+        assert logits.len() == 1
+        assert (logits[0] - 5.8335209f32).abs() <= 0.02f32
+    }
+}
+
+test "Lupe stops between layers when the caller leaves" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let b = std.sys.Fs.read("models/lupe-multilingual-reranker-small-Q8_0.gguf")?
+        let m = hagel.open_model(b)?
+        let asked = 0u64
+        let logits = score(b, m, [[2, 19022, 1, 82412, 1]], { => { asked += 1; asked > 4 } })
+        assert logits.len() == 0
+        assert asked == 5
+    }
+}

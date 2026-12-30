@@ -7,6 +7,7 @@ One model, one file, one job. A hagel is a small program for Linux x86-64, writt
 | Program | What it does |
 |---|---|
 | [EmbeddingGemma 2](embeddinggemma-2/README.md) | Makes embeddings |
+| [Lupe Multilingual Reranker Small](lupe-multilingual-reranker-small/README.md) | Reranks passages for a question |
 
 ## Use
 
@@ -61,7 +62,7 @@ The queue uses vLLM's names too (`vllm:num_requests_waiting`, `vllm:num_requests
 
 ## In Kubernetes
 
-Apply the program's `deploy.yaml` first. The files below apply to its Deployment.
+Apply the program’s `deploy.yaml` first. The examples below use EmbeddingGemma 2’s `hagel` Deployment name.
 
 | File | What it does |
 |---|---|

@@ -1,0 +1,114 @@
+namespace lupe
+
+fn call(body: [u8]) -> hagel.Done needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, hagel.WrongTensor } {
+    let b = std.sys.Fs.read("models/lupe-multilingual-reranker-small-Q8_0.gguf")?
+    let m = hagel.open_model(b)?
+    answer(b, m, open_tokens(b, m), "/v2/rerank", body, 1, { _ => true }, { => false })
+}
+
+test "rerank echoes text, keeps tied documents in order, and reports paired tokens" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let reply = call(b"{\"query\":\"a\",\"documents\":[{\"text\":\"b\",\"title\":\"ignored\"},\"b\"],\"return_documents\":true}")?
+        assert reply.reply.status == 200
+        let text = match reply.reply.body { .Text(s) => s.clone(), _ => "" }
+        let c = std.json.Cursor.new(std.bytes.of_str(text))
+        let rows = c.field("results")?
+        let first = rows.index(0)?
+        let second = rows.index(1)?
+        assert first.u64_or("index", 9)? == 0
+        assert second.u64_or("index", 9)? == 1
+        let relevance = first.field("relevance_score")?.as_f64()?
+        assert relevance >= 0.0 && relevance <= 1.0
+        assert relevance == second.field("relevance_score")?.as_f64()?
+        assert first.field("document")?.str_or("text", "")? == "b"
+        assert first.field("document")?.opt_field("title")? is .None
+        assert c.field("usage")?.u64_or("total_tokens", 0)? == 10
+        assert c.field("meta")?.field("api_version")?.str_or("version", "")? == "2"
+        assert reply.counts == [2u64, 10u64]
+    }
+}
+
+test "rerank sorts sigmoid scores stably even at the ends of the range" {
+    let rows = ranked([-1000.0f32, 1.0, 1.0, 1000.0, 0.0])
+    assert [r.0 for r: (u64, f64) in rows] == [3u64, 1, 2, 4, 0]
+    assert rows[0].1 == 1.0
+    assert rows[3].1 == 0.5
+    assert rows[4].1 == 0.0
+}
+
+fn repeated_word(n: u64) -> str {
+    let text = ""
+    for _ in 0..n { text.push(" z") }
+    text
+}
+
+test "rerank reports passage cuts and returns only the requested results" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let reply = call(std.bytes.of_str("{\"query\":\"a\",\"documents\":[\"${repeated_word(4)}\",\"\"],\"max_tokens_per_doc\":2,\"top_n\":1,\"client_tag\":42}"))?
+        assert reply.reply.status == 200
+        let text = match reply.reply.body { .Text(s) => s.clone(), _ => "" }
+        let c = std.json.Cursor.new(std.bytes.of_str(text))
+        let rows = c.field("results")?
+        let .Some(row) = rows.next_elem()? else { assert false; return }
+        assert rows.next_elem()? is .None
+        assert row.opt_field("document")? is .None
+        let cut = c.field("truncation")?
+        assert cut.u64_or("documents", 0)? == 1
+        assert cut.u64_or("max_tokens_per_doc", 0)? == 2
+        assert cut.u64_or("max_pair_tokens", 0)? == 512
+        assert reply.counts == [2u64, 10u64]
+        assert reply.fields.contains("\"truncated_documents\":1")
+        assert reply.fields.contains("\"unknown_fields\":[\"client_tag\"]")
+    }
+}
+
+test "rerank names rejected fields and enforces token and document ceilings before scoring" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let b = std.sys.Fs.read("models/lupe-multilingual-reranker-small-Q8_0.gguf")?
+        let m = hagel.open_model(b)?
+        let t = open_tokens(b, m)
+        let docs = "\"\""
+        for _ in 0..999 { docs.push(",\"\"") }
+        let examples: Vec<(str, str, u16)> = [
+            (r#"{"model":"other","query":"q","documents":["d"]}"#, "model", 404),
+            (r#"{"query":"","documents":["d"]}"#, "query", 400),
+            (r#"{"query":"q","documents":[]}"#, "documents", 400),
+            (r#"{"query":"q","documents":["d",{"text":1}]}"#, "documents[1]", 400),
+            (r#"{"query":"q","documents":[{"image":"a","text":"d"}]}"#, "documents[0].image", 400),
+            (r#"{"query":"q","documents":["d"],"instruction":"answer"}"#, "instruction", 400),
+            (r#"{"query":"q","documents":["d"],"rank_fields":["title"]}"#, "rank_fields", 400),
+            (r#"{"query":"q","documents":["d"],"rank_fields":"text"}"#, "rank_fields", 400),
+            ("{\"query\":\"${repeated_word(300)}\",\"documents\":[\"d\"]}", "query", 400),
+            ("{\"query\":\"q\",\"documents\":[$docs,\"\"]}", "documents", 400),
+            ("{\"query\":\"${repeated_word(200)}\",\"documents\":[$docs]}", "documents", 400)
+        ]
+        for (body, param, status) in examples {
+            let r = answer(b, m, t, "/rerank", std.bytes.of_str(body), 1, { _ => false }, { => false })
+            assert r.reply.status == status
+            let text = match r.reply.body { .Text(s) => s.clone(), _ => "" }
+            let err = std.json.Cursor.new(std.bytes.of_str(text)).field("error")?
+            assert err.str_or("param", "")? == param
+        }
+    }
+}
+
+test "rerank estimates repeated query work and the number of passages in the short queue" {
+    assert short_call(b"{\"query\":\"q\",\"documents\":[{\"text\":\"passage\"}]}")?
+    assert !short_call(b"{\"query\":\"q\",\"documents\":[\"\",\"\",\"\",\"\",\"\",\"\",\"\",\"\",\"\"]}")?
+    let text = repeated_word(100)
+    assert !short_call(std.bytes.of_str("{\"query\":\"$text\",\"documents\":[\"\",\"\",\"\"]}"))?
+    assert short_call(std.bytes.of_str("{\"query\":\"q\",\"documents\":[\"$text\",\"$text\",\"$text\"],\"max_tokens_per_doc\":2}"))?
+}
+
+test "the default passage allowance leaves room for the query and all three marks" {
+    provide { std.sys.Host } {
+        let b = std.sys.Fs.read("models/lupe-multilingual-reranker-small-Q8_0.gguf")?
+        let m = hagel.open_model(b)?
+        let t = open_tokens(b, m)
+        let body = "{\"query\":\"a\",\"documents\":[\"${repeated_word(520)}\"],\"max_tokens_per_doc\":1000}"
+        let order = read_order(b, m, t, std.bytes.of_str(body), { => false })?
+        assert order.passage_limit == 508
+        assert order.tokens == 512 && order.pairs[0].len() == 512
+        assert order.cut == 1
+    }
+}

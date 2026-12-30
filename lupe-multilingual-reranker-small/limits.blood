@@ -1,0 +1,50 @@
+namespace lupe
+
+const MAX_BODY: u64 = 20_000_000
+const SHORT_WORK: u64 = 512
+const SHORT_DOCS: u64 = 8
+const SHORT_SCAN: u64 = 4096
+
+/// Estimate paired work without tokenizing on the HTTP thread. Count bytes in the JSON strings,
+/// including escapes, and charge for the question and template once per document.
+fn short_call(body: [u8]) -> bool fails { std.json.Bad } {
+    if body.len() > SHORT_SCAN { return false }
+    let c = std.json.Cursor.new(body)
+    let question = c.field("query")?.as_str_raw()?.len() + MARKS
+    let each = c.field("documents")?
+    let cap = std.num.min(c.u64_or("max_tokens_per_doc", MAX_PAIR)?, MAX_PAIR)
+    let (docs, work) = (0u64, 0u64)
+    while each.next_elem()? is .Some(doc) {
+        docs += 1
+        let text = if doc.kind()? is .Object { doc.field("text")? } else { doc }
+        work += question + std.num.min(text.as_str_raw()?.len(), cap)
+        if docs > SHORT_DOCS || work > SHORT_WORK { return false }
+    }
+    true
+}
+
+layer RerankKinds: hagel.Classify {
+    fn kind(req: http.Request, _check_media: bool) -> hagel.QueueKind {
+        if (try short_call(req.body_bytes())).ok() == .Some(true) { .Short } else { .Long }
+    }
+}
+
+fn about() -> hagel.About {
+    hagel.About {
+        name: NAME, origin: "syntriq/lupe-multilingual-reranker-small", owner: "syntriq", file: MODEL_FILE,
+        sha256: MODEL_SHA256, format: "GGUF Q8_0", license: "Apache-2.0", version: "0.1.0",
+        takes: "query and documents (text)", paths: ["/v1/rerank", "/rerank", "/v2/rerank"],
+        refusal_param: "documents", queue_waiting_only: true,
+        body_refusal: .Some(("{\"error\":{\"message\":\"a call may hold 20 MB (20,000,000 bytes). Send less in one call. Received ", " bytes\",\"type\":\"invalid_request_error\",\"param\":\"documents\",\"code\":null}}")),
+        start_fields: ",\"model_revision\":\"$REVISION\"",
+        limit_fields: ",\"documents\":$MAX_DOCUMENTS,\"tokens\":$MAX_CALL_TOKENS,\"query_tokens\":$MAX_QUERY,\"pair_tokens\":$MAX_PAIR,\"short_work\":$SHORT_WORK,\"short_documents\":$SHORT_DOCS,\"short_scan_bytes\":$SHORT_SCAN,\"work_bytes_per_worker\":${work_bytes(MAX_PAIR)}",
+        limits: hagel.Limits {
+            body: MAX_BODY, all: 80_000_000, short: 8_000_000, answers: 64_000_000,
+            stop_ms: 5_000, call_ms: 30_000, answer_ns: 60_000_000_000, read_ns: 10_000_000_000,
+            wait_ns: 30_000_000_000, long_wait_ns: 120_000_000_000, media_wait_ns: 120_000_000_000,
+            queue: 32, short_queue: 16, conns: 256, leave_ns: 3_000_000_000
+        },
+        drain_ms: 20_000, response_bytes: MAX_BODY + 160_000,
+        counters: [("hagel_documents_total", "Documents scored"), ("hagel_tokens_total", "Tokens worked on")]
+    }
+}

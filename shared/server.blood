@@ -29,6 +29,7 @@ pub struct About {
     pub paths: Vec<str>
     /// JSON before and after the rejected byte count.
     pub body_refusal: Option<(str, str)> = .None
+    pub refusal_param: str = "input"
     /// Count waiting calls separately from the workers.
     pub queue_waiting_only: bool = false
     pub counters: Vec<(str, str)> = []
@@ -44,7 +45,7 @@ pub struct Done { pub reply: http.Response, pub counts: Vec<u64> = [], pub field
 
 /// The caller can give up while work is running. Room for a large reply is set aside before making it.
 @derive(Copy)
-pub struct Call { priv held: view std.sync.Mutex<Held>, priv conn: http.ConnId }
+pub struct Call { priv held: view std.sync.Mutex<Held>, priv conn: http.ConnId, pub request_id: u64 }
 
 pub fn Call.gone(c: Call) -> bool { c.held.with({ mut h => h.is_gone(c.conn) }) }
 
@@ -74,10 +75,10 @@ fn path_of(paths: Vec<str>, id: u32) -> str {
     }
 }
 
-pub fn overloaded() -> http.Response { refuse(503, wrong("hagel has as much to do as it can hold: try again in a second", "input")).with_header("Retry-After", "1") }
+pub fn overloaded(param: str = "input") -> http.Response { refuse(503, wrong("hagel has as much to do as it can hold: try again in a second", param)).with_header("Retry-After", "1") }
 
-fn wait_expired(ns: u64) -> http.Response {
-    refuse(503, wrong("the call waited ${ns / 1_000_000} ms in the queue: try again in a second", "input")).with_header("Retry-After", "1")
+fn wait_expired(ns: u64, param: str) -> http.Response {
+    refuse(503, wrong("the call waited ${ns / 1_000_000} ms in the queue: try again in a second", param)).with_header("Retry-After", "1")
 }
 
 pub fn size_refusal(bytes: u64, body: (str, str)) -> http.Response {
@@ -87,7 +88,7 @@ pub fn size_refusal(bytes: u64, body: (str, str)) -> http.Response {
 fn Held.too_large(h: Held, bytes: u64) -> http.Response {
     if h.body_refusal is .Some(body) { return size_refusal(bytes, body) }
     let most = h.limits.body
-    refuse(413, wrong("a call may hold $most bytes: send less in one call", "input"))
+    refuse(413, wrong("a call may hold $most bytes: send less in one call", h.refusal_param))
 }
 
 /// The same answer, for a caller http has not heard to the end.
@@ -117,9 +118,9 @@ layer OnWorker(free: std.sync.Mutex<Vec<std.ReadMap>>, from: u64, to: u64, paths
         })
         meters.working.inc()
         let lock: view std.sync.Mutex<Held> = held
-        let call = Call { held: lock, conn: meta.conn_id }
+        let call = Call { held: lock, conn: meta.conn_id, request_id: meta.request_id }
         let done = if from == to { Work.answer([], path, req, call) } else {
-            lend(free, { map => Work.answer(map.view_of()[from..to], path, req, call) }) ?? Done { reply: overloaded() }
+            lend(free, { map => Work.answer(map.view_of()[from..to], path, req, call) }) ?? Done { reply: overloaded(held.with({ mut h => h.refusal_param.clone() })) }
         }
         meters.working.dec()
         let end = std.sys.Clock.now()
@@ -189,6 +190,7 @@ layer Logged(meters: Meters, most: u64, held: std.sync.Mutex<Held>, paths: Vec<s
 pub fn answer_calls(move server: http.BoundServer, signals: std.sys.SignalWatcher, pool: http.WorkerPool, free: std.sync.Mutex<Vec<std.ReadMap>>, from: u64, to: u64, about: About, meters: Meters, held: std.sync.Mutex<Held>, workers: u64) needs { std.sys.Host, std.os.Libc, http.SseHub, http.PipeLane, std.tasks.Tasks, Work, Sockets, Classify } fails { std.sys.IoError, http.RouteConflict } {
     held.with({ mut h =>
         h.body_refusal = about.body_refusal.clone()
+        h.refusal_param = about.refusal_param.clone()
         h.queue_waiting_only = about.queue_waiting_only
     })
     scope {
@@ -374,4 +376,18 @@ test "both short calls fit in a queue with one extra place" {
 
 test "a call refused by the pool is answered and let go" {
     provide { std.sys.Host, std.os.Libc, Sockets, std.tasks.PoolTasks } { check_short_queue(true)? }
+}
+
+test "a program can name its request field in body and queue refusals" {
+    let limits = Limits {
+        body: 20_000_000, all: 20_000_000, short: 0, answers: 4096,
+        stop_ms: 1000, call_ms: 1000, answer_ns: 1, read_ns: 1,
+        wait_ns: 1, long_wait_ns: 1, media_wait_ns: 1, queue: 1, short_queue: 1, conns: 1, leave_ns: 1
+    }
+    let held = Held { limits, refusal_param: "documents" }
+    for reply in [held.too_large(20_000_001), overloaded(held.refusal_param), wait_expired(1, held.refusal_param)] {
+        let text = match reply.body { .Text(s) => s.clone(), _ => "" }
+        let error = std.json.Cursor.new(std.bytes.of_str(text)).field("error")?
+        assert error.str_or("param", "")? == "documents"
+    }
 }

@@ -2,109 +2,15 @@ namespace embeddinggemma_2
 
 const LAYERS: u64 = 24
 
-/// The place of a token: turn each pair of numbers by an angle that grows with the place.
-fn turn(mut x: [f32], angles: [f32], heads: u64, d: u64) {
-    for g in 0..x.len() / d {
-        turn_one(mut x[g * d..g * d + d], angles[g / heads * d..g / heads * d + d])
-    }
-}
+@inline(always)
+fn angles(n: u64, d: u64, base: f64) -> Vec<f32> { hagel.angles(n, d, base) }
 
-fn turn_one(mut x: [f32], angles: [f32]) {
-    let h = x.len() / 2
-    for z in 0..h {
-        let (p, q, c, s) = (x[z], x[h + z], angles[z], angles[h + z])
-        x[z] = p * c - q * s
-        x[h + z] = p * s + q * c
-    }
-}
+@inline(always)
+fn turn_one(mut x: [f32], place: [f32]) { hagel.turn_one(mut x, place) }
 
-fn angles(n: u64, d: u64, base: f64) -> Vec<f32> {
-    let out: Vec<f32> = Vec.filled(n * d, 0.0f32)
-    for z in 0..d / 2 {
-        let step = base.pow(-2.0 * z.to_f64() / d.to_f64())
-        for t in 0..n {
-            let angle = t.to_f64() * step
-            out[t * d + z] = angle.cos().to_f32()
-            out[t * d + d / 2 + z] = angle.sin().to_f32()
-        }
-    }
-    out
-}
-
-const NEAR: u64 = 16
-
-/// Each token looks at the others within the window and takes in some of their values.
-/// Sixteen tokens at a time share each stretch of 16 keys, while it lies in the nearest memory.
-/// Tokens outside the window, and the empty places that fill up the last four, get no share.
+@inline(always)
 fn attend(q: [f32], k: [f32], v: [f32], n: u64, heads: u64, kv: u64, d: u64, window: u64, mut out: [f32]) needs { std.tasks.Tasks } {
-    std.tasks.par_for_chunks_mut(mut out[0..n * heads * d], NEAR * heads * d) { part, mut o =>
-        let first = part * NEAR
-        let count = o.len() / (heads * d)
-        let lo = if first > window { (first - window) / 4 * 4 } else { 0 }
-        let hi = if first + count + window < n { first + count + window } else { n }
-        let wide = (hi - lo + 3) / 4 * 4
-        let score: Vec<f32> = Vec.filled(NEAR * wide, 0.0f32)
-        for i in 0..o.len() { o[i] = 0.0f32 }
-        for head in 0..heads {
-            let side = head / (heads / kv)
-            let at = 0u64
-            while at < hi - lo {
-                let end = if at + 16 < hi - lo { at + 16 } else { hi - lo }
-                for g in 0..count / 4 {
-                    let from = ((first + g * 4) * heads + head) * d
-                    let s = at
-                    while s + 2 <= end {
-                        let x = hagel.dot_eight(q[from..], heads * d, k[((lo + s) * kv + side) * d..], kv * d, d)
-                        for i in 0..4 {
-                            score[(g * 4 + i) * wide + s] = x[i]
-                            score[(g * 4 + i) * wide + s + 1] = x[i + 4]
-                        }
-                        s = s + 2
-                    }
-                    if s < end { for i in 0..4 { score[(g * 4 + i) * wide + s] = hagel.dot(q[from + i * heads * d..from + i * heads * d + d], k[((lo + s) * kv + side) * d..((lo + s) * kv + side) * d + d]) } }
-                }
-                for t in count / 4 * 4..count {
-                    let from = ((first + t) * heads + head) * d
-                    for s in at..end { score[t * wide + s] = hagel.dot(q[from..from + d], k[((lo + s) * kv + side) * d..((lo + s) * kv + side) * d + d]) }
-                }
-                at = end
-            }
-            for t in 0..count {
-                let me = first + t
-                let a = if me > lo + window { me - window - lo } else { 0 }
-                let z = if me + window + 1 < hi { me + window + 1 - lo } else { hi - lo }
-                share(mut score[t * wide..t * wide + wide], a, z)
-            }
-            at = 0
-            while at < wide {
-                for t in 0..count {
-                    let to = (t * heads + head) * d
-                    let s = at
-                    while s < at + 16 && s + 4 <= wide {
-                        if lo + s + 4 <= n { hagel.mix_four(mut o[to..to + d], score[t * wide + s..t * wide + s + 4], v[((lo + s) * kv + side) * d..], kv * d) } else {
-                            for j in lo + s..n { for i in 0..d { o[to + i] = o[to + i] + score[t * wide + j - lo] * v[(j * kv + side) * d + i] } }
-                        }
-                        s = s + 4
-                    }
-                }
-                at = at + 16
-            }
-        }
-    }
-}
-
-/// Scores to shares that add up to one, for the places from a to z; the others get none.
-fn share(mut score: [f32], a: u64, z: u64) {
-    let top = -1.0e30f32
-    for i in a..z { if score[i] > top { top = score[i] } }
-    for i in 0..a { score[i] = 0.0f32 }
-    for i in z..score.len() { score[i] = 0.0f32 }
-    let total = 0.0f32
-    for i in a..z {
-        score[i] = hagel.exp_fast(score[i] - top)
-        total = total + score[i]
-    }
-    for i in a..z { score[i] = score[i] / total }
+    hagel.attend(q, k, v, n, heads, kv, d, window, mut out)
 }
 
 fn embed(b: [u8], m: hagel.Model, ids: [u32]) -> Vec<f32> needs { std.tasks.Tasks } { embed_for(b, m, ids, { => false }) ?? [] }
@@ -119,15 +25,7 @@ fn embed_for(b: [u8], m: hagel.Model, ids: [u32], gone: || -> bool) -> Option<Ve
 
 /// The 512 numbers that stand for each token.
 fn look_up(b: [u8], m: hagel.Model, ids: [u32], mut x: Vec<f32>) {
-    let words = m.find("token_embd.weight")
-    let root = 512.0f32.sqrt()
-    for id in ids {
-        for p in 0..16u64 {
-            let at = m.tensors[words].at + (id.to_u64() * 16 + p) * hagel.BLOCK
-            let scale = hagel.half(b, at) * root
-            for i in 0..32u64 { x.push(b[at + 2 + i].to_i8().to_f32() * scale) }
-        }
-    }
+    hagel.word_rows(b, m.tensors[m.find("token_embd.weight")], ids, 512.0f32.sqrt(), mut x)
 }
 
 /// x holds 512 numbers a token, from words or from pictures. Asks gone before each layer.
@@ -143,8 +41,8 @@ fn embed_rows(b: [u8], m: hagel.Model, move x: Vec<f32>, gone: || -> bool) -> Op
     let v: Vec<f32> = Vec.filled(n * 512, 0.0f32)
     let wide: Vec<f32> = Vec.filled(n * 2048, 0.0f32)
     let gate: Vec<f32> = Vec.filled(n * 2048, 0.0f32)
-    let near = angles(n, 256, 10000.0)
-    let far = angles(n, 512, 1000000.0)
+    let near = hagel.angles(n, 256, 10000.0)
+    let far = hagel.angles(n, 512, 1000000.0)
     for l in 0..LAYERS {
         if gone() { return .None }
         let full = l % 6 == 5
@@ -158,9 +56,9 @@ fn embed_rows(b: [u8], m: hagel.Model, move x: Vec<f32>, gone: || -> bool) -> Op
         hagel.norm(mut wide[0..n * 4 * d], d, layer_numbers(m, b, l, "attn_q_norm"))
         hagel.norm(mut k, d, layer_numbers(m, b, l, "attn_k_norm"))
         hagel.norm(mut v, d, [])
-        turn(mut wide[0..n * 4 * d], place, 4, d)
-        turn(mut k, place, kv, d)
-        attend(wide, k, v, n, 4, kv, d, if full { n } else { 512 }, mut gate[0..n * 4 * d])
+        hagel.turn(mut wide[0..n * 4 * d], place, 4, d)
+        hagel.turn(mut k, place, kv, d)
+        hagel.attend(wide, k, v, n, 4, kv, d, if full { n } else { 512 }, mut gate[0..n * 4 * d])
         hagel.times(b, layer(m, l, "attn_output"), gate, n, mut room, mut h)
         hagel.norm(mut h, 512, layer_numbers(m, b, l, "post_attention_norm"))
         hagel.add(mut x, h)

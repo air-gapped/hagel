@@ -14,8 +14,8 @@ fn find_models(whole: [u8]) -> Place {
     if whole.len() < 8 { return none }
     let end = whole.len() - 8
     if whole[end..] != std.bytes.of_str(MEDIA_MARK) {
-        let size = hagel.le(whole, end, 8)
-        return if size > end { none } else { Place { from: end - size, to: end, media_at: 0 } }
+        let (from, to) = hagel.model_range(whole)
+        return Place { from, to, media_at: 0 }
     }
     if end < 16 { return none }
     let (text, media) = (hagel.le(whole, end - 16, 8), hagel.le(whole, end - 8, 8))

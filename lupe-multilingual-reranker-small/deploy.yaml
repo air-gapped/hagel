@@ -1,0 +1,78 @@
+# hagel-lupe alone. Needs no labels, operators or special rights, and passes Kubernetes' strictest Pod Security level, "restricted".
+#
+#   kubectl apply -n NAMESPACE -f lupe-multilingual-reranker-small/deploy.yaml
+#
+# The CPU must have AVX2, as nearly every server since 2015 has. Without it the pod stops at once and its log says so.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hagel-lupe
+  labels: { app: hagel-lupe }
+spec:
+  # No "replicas" here, so that applying this again does not undo your own number or KEDA's.
+  selector:
+    matchLabels: { app: hagel-lupe }
+  template:
+    metadata:
+      labels: { app: hagel-lupe }
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: hagel-lupe
+          # The tag 0.1 moves with each build. Pin the long one, 0.1.<date and time>, to choose a build yourself.
+          image: ghcr.io/air-gapped/hagel/lupe-multilingual-reranker-small:0.1
+          imagePullPolicy: Always
+          ports:
+            - { name: http, containerPort: 8080 }
+          resources:
+            # A pod works on as many requests at a time as it has CPUs, so one with 8 answers twice as many as one with 4.
+            # Few large pods or many small ones: choose what suits the nodes. A lower CPU request borrows idle CPU.
+            # Room for the model, admitted calls and work on four CPUs.
+            requests: { cpu: "4", memory: 320Mi }
+            limits: { cpu: "4", memory: 1024Mi }
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 2
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+            failureThreshold: 6
+          lifecycle:
+            # Time for the cluster to stop sending before hagel stops listening. Needs Kubernetes 1.30.
+            preStop:
+              sleep: { seconds: 5 }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: hagel-lupe
+  labels: { app: hagel-lupe }
+spec:
+  selector: { app: hagel-lupe }
+  ports:
+    - { name: http, port: 8080, targetPort: http }
+---
+# hagel never calls anybody, so nothing may go out. In comes only its one port.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: hagel-lupe
+spec:
+  podSelector:
+    matchLabels: { app: hagel-lupe }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - ports:
+        - { port: http }
+  egress: []

@@ -16,6 +16,7 @@
 
 4. Write `Work.answer` to take the model bytes, path, whole HTTP request and `Call`.
    Check `Call.gone` at useful breaks and use `Call.reserve` to set aside answer bytes before making the reply.
+   Use `Call.request_id` when the reply needs the ID that appears in the request log.
    Return `Done` with the reply, counts in the order set in `About`, and any extra log fields or error.
    For example, a transcription program can take 25 MB of multipart data at `/v1/audio/transcriptions`
    and give long calls a smaller queue. A reranker can read JSON at `/v1/rerank`.
@@ -34,8 +35,8 @@
    List the model files, build modes and calls on the program's page.
    Link the page from the root README.
 
-   What the shared server does not do yet: more than one model in a program, a field other than `input` named in its own
-   refusals, extra log fields or counts with a 413 or 503 from the worker, and a time limit on the work itself.
+   Set `About.refusal_param` to name the request field in the shared server’s own
+   refusals. Each program holds one model. Worker replies with a 413 or 503 use the shared refusal log and counters.
 
 7. From the workspace root, run `blood check`, `blood lint` and `BLOOD_JOBS=3 blood test --release`.
    Keep known answers in the program's tests and check them at the same tolerances.
