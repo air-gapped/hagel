@@ -74,6 +74,7 @@ Start `dist/hagel-media` and set `sound` to a local WAV file. The supplied refer
     END
 
 - One WAV or FLAC up to 30 seconds per message. For FLAC, set `format` to `flac`. Sample rates from 8 to 192 kHz are converted to 16 kHz mono.
+- The sample rate converter closely matches Google's reader.
 - Sound, words and pictures can share one message in caller order. Sound costs up to 750 tokens and two boundary marks, all counted in `usage` and the 8,192-token limit.
 - A call with sound counts as long and can wait up to 300 seconds for a worker.
 - Ten seconds of 16 kHz mono WAV took about 1.3 seconds on four performance cores of an Intel Core Ultra 9 285H and 2.7 seconds on one. Calls ran one at a time over loopback HTTP in a running native release server on a nearly idle machine.

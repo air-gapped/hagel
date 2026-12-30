@@ -185,3 +185,68 @@ test "sound checks duration before unpacking WAV and FLAC" {
     assert sound_refusal(file, 1).contains("long")
     assert hagel.read_sound(file, 2, embeddinggemma_2.parts.MAX_SOUND_SECONDS)?.len() == 16001
 }
+
+test "sound resamples noise like Google's reader" {
+    provide { std.sys.Host } {
+        let worst = 0.0f64
+        for rate in [8000u32, 11025, 22050, 44099, 44100, 48000, 96000, 192000] {
+            let path = "embeddinggemma-2/tests/sound/resample"
+            let source = if rate == 44099 { 44100 } else { rate }
+            let wav = std.sys.Fs.read("$path/noise-$source.wav")?
+            // The 44,099 Hz reference is soxr HQ on the same stereo PCM with this header.
+            if rate == 44099 {
+                std.bytes.store_u32_le_slice(mut wav, 24, rate)
+                std.bytes.store_u32_le_slice(mut wav, 28, rate * 4)
+            }
+            let reference = std.sys.Fs.read("$path/noise-$rate.f32")?
+            let samples = hagel.read_sound(wav, 1, 1)?
+            assert hagel.sound_length(wav, 1)? == .Some(samples.len())
+            assert reference.len() == samples.len() * 4
+            let (error, power) = (0.0f64, 0.0f64)
+            for i in 200..samples.len() - 200 {
+                let want = std.f32.from_bits(std.bytes.load_u32_le(reference, i * 4)).to_f64()
+                let diff = samples[i].to_f64() - want
+                error += diff * diff
+                power += want * want
+            }
+            let relative = std.f64.sqrt(error / power)
+            std.sys.Stdio.eprintln("noise $rate relative RMS error $relative")
+            worst = std.num.max(worst, relative)
+        }
+        assert worst <= 0.005
+    }
+}
+
+test "sound resampling keeps 7 kHz and weakens 7.9 kHz at even and odd rates" {
+    let stop = 0.0f64
+    for rate in [44100u64, 44099] {
+        let strength: Vec<f64> = []
+        for hz in [7000.0f64, 7900.0] {
+            let source = sound_tone(rate, rate, hz)
+            let file = audio.encode_wav_mono_f32(source, rate.to_u32())?
+            let samples = hagel.read_sound(file, 1, 1)?
+            let power = 0.0
+            for i in 200..samples.len() - 200 {
+                let x = samples[i].to_f64()
+                power += x * x
+            }
+            strength.push(std.f64.sqrt(8.0 * power / (samples.len() - 400).to_f64()))
+        }
+        provide { std.sys.Host } { std.sys.Stdio.eprintln("tones $rate gain ${strength[0]} and ${strength[1]}") }
+        assert (strength[0] - 1.0).abs() <= 0.001
+        assert strength[1] <= 0.01
+        if rate == 44100 { stop = strength[1] } else { assert (strength[1] - stop).abs() <= 0.00001 }
+    }
+}
+
+test "sound resampling keeps silence and a click at the end" {
+    let source: Vec<f32> = Vec.filled(481, 0.0f32)
+    let quiet = hagel.read_sound(audio.encode_wav_mono_f32(source, 48000)?, 1, 1)?
+    assert quiet.len() == 161
+    assert quiet.all({ x => x == 0.0f32 })
+    source[480] = 1.0f32
+    let click = hagel.read_sound(audio.encode_wav_mono_f32(source, 48000)?, 1, 1)?
+    assert click.len() == 161
+    assert click[0] == 0.0f32
+    assert click[160] > 0.3f32 && click[160] < 0.34f32
+}

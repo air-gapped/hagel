@@ -1,0 +1,106 @@
+namespace hagel
+
+const RESAMPLE_PHASES: u64 = 640
+
+fn resample_scale(rate: u32) -> f64 {
+    std.num.max(1.0, rate.to_f64() / SOUND_RATE.to_f64())
+}
+
+fn resample_radius(scale: f64) -> u64 {
+    let width = 0.087 * std.f64.PI / scale
+    std.f64.ceil((120.0 - 8.0) / (2.285 * width) / 2.0).to_u64()
+}
+
+pub fn resample_table_bytes() -> u64 {
+    (RESAMPLE_PHASES + 1) * (2 * resample_radius(resample_scale(MAX_SOUND_RATE)) + 2) * 4
+}
+
+fn phase_count(rate: u32) -> u64 {
+    let (a, b) = (SOUND_RATE.to_u64(), rate.to_u64())
+    while b != 0 {
+        let rest = a % b
+        a = b
+        b = rest
+    }
+    SOUND_RATE.to_u64() / a
+}
+
+// I0, given the square of its argument divided by four.
+fn bessel_zero(x: f64) -> f64 {
+    let (term, sum, k) = (1.0f64, 1.0f64, 1.0f64)
+    while term > 1.0e-14 {
+        term *= x / (k * k)
+        sum += term
+        k += 1.0
+    }
+    sum
+}
+
+fn sound_weights(scale: f64, radius: u64, phases: u64, rows: u64) -> Vec<f32> {
+    let width = 2 * radius + 2
+    let weights: Vec<f32> = Vec.filled(rows * width, 0.0f32)
+    let cut = 0.9565 / scale
+    let beta = 0.1102f64 * (120.0 - 8.7)
+    for p in 0..rows {
+        let fraction = p.to_f64() / phases.to_f64()
+        let sum = 0.0f64
+        let row = p * width
+        for j in 0..width {
+            let t = j.to_f64() - radius.to_f64() - fraction
+            let u = t / radius.to_f64()
+            if u.abs() > 1.0 { continue }
+            let angle = std.f64.PI * cut * t
+            let sinc = if angle == 0.0 { 1.0 } else { std.f64.sin(angle) / angle }
+            // I0(beta) cancels when the weights are divided by their sum.
+            let weight = sinc * bessel_zero(beta * beta / 4.0 * (1.0 - u * u))
+            weights[row + j] = weight.to_f32()
+            sum += weight
+        }
+        let norm = (1.0 / sum).to_f32()
+        for j in 0..width { weights[row + j] *= norm }
+    }
+    weights
+}
+
+fn resample_dot(input: [f32], weights: [f32]) -> f64 {
+    let value = dot(input, weights)
+    if std.f32.is_finite(value) { return value.to_f64() }
+    // Float WAV can contain finite samples large enough to overflow the vector sum.
+    let sum = 0.0f64
+    for i in 0..input.len() { sum += input[i].to_f64() * weights[i].to_f64() }
+    sum
+}
+
+fn resample_sound(samples: [f32], rate: u32, length: u64) -> Vec<f32> {
+    let scale = resample_scale(rate)
+    let radius = resample_radius(scale)
+    let width = 2 * radius + 2
+    let period = phase_count(rate)
+    let phases = std.num.min(period, RESAMPLE_PHASES)
+    // Keep every phase when they fit. Otherwise include phase 1 for the last interpolation.
+    let rows = if phases == period { phases } else { phases + 1 }
+    let weights = sound_weights(scale, radius, phases, rows)
+    let out: Vec<f32> = Vec.with_capacity(length)
+    let hz = SOUND_RATE.to_u64()
+    for i in 0..length {
+        let at = i * rate.to_u64()
+        let center = at / hz
+        let phase = (at % hz) * phases
+        // Leave out taps where the input is silent, without renormalizing the row.
+        let left = std.num.min(center, radius)
+        let first = center - left
+        let count = std.num.min(width - (radius - left), samples.len() - first)
+        let input = samples[first..first + count]
+        let row = phase / hz * width + radius - left
+        let a = resample_dot(input, weights[row..row + count])
+        let rest = phase % hz
+        let value = if rest == 0 { a } else {
+            let next = row + width
+            let b = resample_dot(input, weights[next..next + count])
+            a + (b - a) * (rest.to_f64() / SOUND_RATE.to_f64())
+        }
+        let sample = value.to_f32()
+        out.push(if std.f32.is_finite(sample) { sample } else { 0.0f32 })
+    }
+    out
+}

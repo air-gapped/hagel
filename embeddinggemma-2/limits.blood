@@ -40,9 +40,11 @@ priv fn work_bytes(media: bool, l: hagel.Limits) -> u64 {
     // Allow room for all 184.32 MB of PCM, 23.04 MB of mono and the largest FLAC frame scratch.
     // A WAV can need one copy to add a pad byte. Its 15 MB plus one byte and up to 23.04 MB of mono fit here too.
     let unpack = 215_000_000u64 + rows
+    // After unpacking, the converter holds the original mono, the 16 kHz copy and its weights.
+    let convert = embeddinggemma_2.parts.MAX_SOUND_SECONDS * hagel.MAX_SOUND_RATE.to_u64() * 4 + mono + hagel.resample_table_bytes() + rows
     // A 30 s WAV added 50.2 MB. Round up for the layers and count the input and rows here too.
     let hearing = 55_000_000u64 + mono + bands + rows
-    std.num.max(TEXT_WORK_BYTES, files + std.num.max(vision, std.num.max(unpack, hearing)))
+    std.num.max(TEXT_WORK_BYTES, files + std.num.max(vision, std.num.max(unpack, std.num.max(convert, hearing))))
 }
 
 /// A call with a longer body is a long one. Long calls leave one worker to the others.
