@@ -1,11 +1,33 @@
 namespace hagel
 
-/// The model lies last in this program file, with its length in the eight bytes after it.
+/// Stands last in a program file that holds the media model too. Read as a length it would be larger than any file,
+/// and a file without media ends with a length, so neither can be taken for the other.
+const MEDIA_MARK: str = "+picture"
+
+/// Where the models lie in the program file, from and to; media_at counts from there, and is 0 without the media model.
+@derive(Copy, Eq, Show)
+struct Place { from: u64, to: u64, media_at: u64 }
+
+/// build.sh puts the text model last, then its length in eight bytes; or both models, both lengths, and MEDIA_MARK.
+fn find_models(whole: [u8]) -> Place {
+    let none = Place { from: 0, to: 0, media_at: 0 }
+    if whole.len() < 8 { return none }
+    let end = whole.len() - 8
+    if whole[end..] != std.bytes.of_str(MEDIA_MARK) {
+        let size = le(whole, end, 8)
+        return if size > end { none } else { Place { from: end - size, to: end, media_at: 0 } }
+    }
+    if end < 16 { return none }
+    let (text, media) = (le(whole, end - 16, 8), le(whole, end - 8, 8))
+    end = end - 16
+    if text == 0 || media == 0 || media > end || text > end - media { return none }
+    Place { from: end - media - text, to: end, media_at: text }
+}
+
 fn model_bytes(map: std.ReadMap) -> [u8] from { map } {
     let whole = map.view_of()
-    let end = whole.len() - 8
-    let size = le(whole, end, 8)
-    if size > end { whole[0..0] } else { whole[end - size..end] }
+    let place = find_models(whole)
+    whole[place.from..place.to]
 }
 
 /// The model file mapped once for each request that can be worked on at a time; the memory is the same for them all.
@@ -50,11 +72,12 @@ pub fn main() fails { std.sys.IoError } {
         let fd = std.sys.Fs.open("/proc/self/exe", std.sys.OpenHow.Read)?
         defer std.sys.close_quiet(move fd)
         let maps = open_maps(fd, std.tasks.Tasks.width())?
-        if !has_model(model_bytes(maps[0])) {
+        let media_at = find_models(maps[0].view_of()).media_at
+        if !has_model(model_bytes(maps[0])) || !has_model(model_bytes(maps[0])[media_at..]) {
             log_error("no model in this file; build with ./build.sh")
             std.sys.Process.exit(2)
         }
-        let model = open_model(model_bytes(maps[0]))
+        let model = open_model(model_bytes(maps[0]), media_at)
         let tokens = open_tokens(model_bytes(maps[0]), model)
         let texts = std.os.args()
         if texts.len() == 0 {

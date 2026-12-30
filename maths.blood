@@ -100,9 +100,10 @@ const STEP: u64 = 512
 /// Memory used again and again: the tokens in whole numbers, and the answer row by row.
 struct Room { q: Vec<i16>, scale: Vec<f32>, side: Vec<f32> }
 
-fn Room.new(n: u64) -> Room {
+/// most is the longest row of numbers that goes in or comes out.
+fn Room.new(n: u64, most: u64) -> Room {
     let four = if n < STEP { (n + 3) / 4 * 4 } else { STEP }
-    Room { q: Vec.filled(four * 2048, 0i16), scale: Vec.filled(four, 0.0f32), side: Vec.filled(four * 2048, 0.0f32) }
+    Room { q: Vec.filled(four * most, 0i16), scale: Vec.filled(four, 0.0f32), side: Vec.filled(four * most, 0.0f32) }
 }
 
 /// x holds n tokens of w.k numbers; y gets n tokens of w.m numbers.
@@ -157,7 +158,7 @@ fn turn_over(side: [f32], four: u64, m: u64, first: u64, mut y: [f32]) {
     }
 }
 
-/// Every group/// Every group of d numbers to the same strength, then times the learnt weights, if any.
+/// Every group of d numbers to the same strength, then times the learnt weights, if any.
 fn norm_part(mut x: [f32], d: u64, weight: [f32]) {
     for t in 0..x.len() / d {
         let from = t * d
@@ -168,7 +169,7 @@ fn norm_part(mut x: [f32], d: u64, weight: [f32]) {
 
 /// Work on long texts is shared out; on short ones that costs more than it gives.
 fn norm(mut x: [f32], d: u64, weight: [f32]) needs { std.tasks.Tasks } {
-    if x.len() < SHARE { norm_part(mut x, d, weight) } else { std.tasks.par_for_chunks_mut(mut x, SHARE / 4) { _, mut part => norm_part(mut part, d, weight) } }
+    if x.len() < SHARE { norm_part(mut x, d, weight) } else { std.tasks.par_for_chunks_mut(mut x, SHARE / 4 / d * d) { _, mut part => norm_part(mut part, d, weight) } }
 }
 
 fn numbers(b: [u8], w: Tensor) -> Vec<f32> {

@@ -9,6 +9,7 @@ struct Meters {
     requests: metrics.CounterVec
     tokens: metrics.Counter
     texts: metrics.Counter
+    pictures: metrics.Counter
     whole: metrics.Histogram
     queue: metrics.Histogram
     working: metrics.Gauge
@@ -31,6 +32,7 @@ fn Meters.new(threads: u64) -> Meters fails { metrics.Error } {
         requests: all.counter_vec("hagel_requests_total", "Requests answered, without /health and /metrics", ["path", "status"])?
         tokens: all.counter("hagel_tokens_total", "Tokens worked on")?
         texts: all.counter("hagel_texts_total", "Texts worked on")?
+        pictures: all.counter("hagel_pictures_total", "Pictures worked on")?
         whole: all.histogram("hagel_request_seconds", "Time from a request's head to its answer", LONG)?
         queue: all.histogram("hagel_queue_seconds", "The part of it spent waiting", LONG)?
         working: all.gauge("hagel_requests_running", "Requests being worked on")?
@@ -40,10 +42,11 @@ fn Meters.new(threads: u64) -> Meters fails { metrics.Error } {
 }
 
 fn Meters.close(move m: Meters) {
-    let Meters { all, requests, tokens, texts, whole, queue, working, waiting } = move m
+    let Meters { all, requests, tokens, texts, pictures, whole, queue, working, waiting } = move m
     metrics.CounterVec.close(move requests)
     metrics.Counter.close(move tokens)
     metrics.Counter.close(move texts)
+    metrics.Counter.close(move pictures)
     metrics.Histogram.close(move whole)
     metrics.Histogram.close(move queue)
     metrics.Gauge.close(move working)
@@ -74,4 +77,5 @@ fn Meters.done(m: Meters, status: u16, whole_ns: u64, work_ns: u64, facts: Facts
     m.queue.observe(seconds(std.u64.saturating_sub(whole_ns, work_ns)))
     m.tokens.add(facts.tokens)
     m.texts.add(facts.texts)
+    m.pictures.add(facts.pictures)
 }

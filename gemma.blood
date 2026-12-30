@@ -4,14 +4,17 @@ const LAYERS: u64 = 24
 
 /// The place of a token: turn each pair of numbers by an angle that grows with the place.
 fn turn(mut x: [f32], angles: [f32], heads: u64, d: u64) {
-    let h = d / 2
     for g in 0..x.len() / d {
-        let (at, a) = (g * d, g / heads * d)
-        for z in 0..h {
-            let (p, q, c, s) = (x[at + z], x[at + h + z], angles[a + z], angles[a + h + z])
-            x[at + z] = p * c - q * s
-            x[at + h + z] = p * s + q * c
-        }
+        turn_one(mut x[g * d..g * d + d], angles[g / heads * d..g / heads * d + d])
+    }
+}
+
+fn turn_one(mut x: [f32], angles: [f32]) {
+    let h = x.len() / 2
+    for z in 0..h {
+        let (p, q, c, s) = (x[z], x[h + z], angles[z], angles[h + z])
+        x[z] = p * c - q * s
+        x[h + z] = p * s + q * c
     }
 }
 
@@ -33,35 +36,35 @@ const NEAR: u64 = 16
 /// Each token looks at the others within the window and takes in some of their values.
 /// Sixteen tokens at a time share each stretch of 16 keys, while it lies in the nearest memory.
 /// Tokens outside the window, and the empty places that fill up the last four, get no share.
-fn attend(q: [f32], k: [f32], v: [f32], n: u64, kv: u64, d: u64, window: u64, mut out: [f32]) needs { std.tasks.Tasks } {
-    std.tasks.par_for_chunks_mut(mut out[0..n * 4 * d], NEAR * 4 * d) { part, mut o =>
+fn attend(q: [f32], k: [f32], v: [f32], n: u64, heads: u64, kv: u64, d: u64, window: u64, mut out: [f32]) needs { std.tasks.Tasks } {
+    std.tasks.par_for_chunks_mut(mut out[0..n * heads * d], NEAR * heads * d) { part, mut o =>
         let first = part * NEAR
-        let count = o.len() / (4 * d)
+        let count = o.len() / (heads * d)
         let lo = if first > window { (first - window) / 4 * 4 } else { 0 }
         let hi = if first + count + window < n { first + count + window } else { n }
         let wide = (hi - lo + 3) / 4 * 4
         let score: Vec<f32> = Vec.filled(NEAR * wide, 0.0f32)
         for i in 0..o.len() { o[i] = 0.0f32 }
-        for head in 0..4u64 {
-            let side = head / (4 / kv)
+        for head in 0..heads {
+            let side = head / (heads / kv)
             let at = 0u64
             while at < hi - lo {
                 let end = if at + 16 < hi - lo { at + 16 } else { hi - lo }
                 for g in 0..count / 4 {
-                    let from = ((first + g * 4) * 4 + head) * d
+                    let from = ((first + g * 4) * heads + head) * d
                     let s = at
                     while s + 2 <= end {
-                        let x = dot_eight(q[from..], 4 * d, k[((lo + s) * kv + side) * d..], kv * d, d)
+                        let x = dot_eight(q[from..], heads * d, k[((lo + s) * kv + side) * d..], kv * d, d)
                         for i in 0..4 {
                             score[(g * 4 + i) * wide + s] = x[i]
                             score[(g * 4 + i) * wide + s + 1] = x[i + 4]
                         }
                         s = s + 2
                     }
-                    if s < end { for i in 0..4 { score[(g * 4 + i) * wide + s] = dot(q[from + i * 4 * d..from + i * 4 * d + d], k[((lo + s) * kv + side) * d..((lo + s) * kv + side) * d + d]) } }
+                    if s < end { for i in 0..4 { score[(g * 4 + i) * wide + s] = dot(q[from + i * heads * d..from + i * heads * d + d], k[((lo + s) * kv + side) * d..((lo + s) * kv + side) * d + d]) } }
                 }
                 for t in count / 4 * 4..count {
-                    let from = ((first + t) * 4 + head) * d
+                    let from = ((first + t) * heads + head) * d
                     for s in at..end { score[t * wide + s] = dot(q[from..from + d], k[((lo + s) * kv + side) * d..((lo + s) * kv + side) * d + d]) }
                 }
                 at = end
@@ -75,7 +78,7 @@ fn attend(q: [f32], k: [f32], v: [f32], n: u64, kv: u64, d: u64, window: u64, mu
             at = 0
             while at < wide {
                 for t in 0..count {
-                    let to = (t * 4 + head) * d
+                    let to = (t * heads + head) * d
                     let s = at
                     while s < at + 16 && s + 4 <= wide {
                         if lo + s + 4 <= n { mix_four(mut o[to..to + d], score[t * wide + s..t * wide + s + 4], v[((lo + s) * kv + side) * d..], kv * d) } else {
@@ -105,9 +108,14 @@ fn share(mut score: [f32], a: u64, z: u64) {
 }
 
 fn embed(b: [u8], m: Model, ids: [u32]) -> Vec<f32> needs { std.tasks.Tasks } {
-    let n = ids.len()
+    let x: Vec<f32> = Vec.with_capacity(ids.len() * 512)
+    look_up(b, m, ids, mut x)
+    embed_rows(b, m, move x)
+}
+
+/// The 512 numbers that stand for each token.
+fn look_up(b: [u8], m: Model, ids: [u32], mut x: Vec<f32>) {
     let words = m.find("token_embd.weight")
-    let x: Vec<f32> = Vec.with_capacity(n * 512)
     let root = 512.0f32.sqrt()
     for id in ids {
         for p in 0..16u64 {
@@ -116,7 +124,13 @@ fn embed(b: [u8], m: Model, ids: [u32]) -> Vec<f32> needs { std.tasks.Tasks } {
             for i in 0..32u64 { x.push(b[at + 2 + i].to_i8().to_f32() * scale) }
         }
     }
-    let room = Room.new(n)
+}
+
+/// x holds 512 numbers a token, from words or from pictures.
+fn embed_rows(b: [u8], m: Model, move x: Vec<f32>) -> Vec<f32> needs { std.tasks.Tasks } {
+    let n = x.len() / 512
+    let root = 512.0f32.sqrt()
+    let room = Room.new(n, 2048)
     let start = x.clone()
     let extra: Vec<f32> = Vec.filled(n * 512, 0.0f32)
     let extra_norm = numbers(b, m.tensors[m.find("per_layer_proj_norm.weight")])
@@ -141,7 +155,7 @@ fn embed(b: [u8], m: Model, ids: [u32]) -> Vec<f32> needs { std.tasks.Tasks } {
         norm(mut v, d, [])
         turn(mut wide[0..n * 4 * d], place, 4, d)
         turn(mut k, place, kv, d)
-        attend(wide, k, v, n, kv, d, if full { n } else { 512 }, mut gate[0..n * 4 * d])
+        attend(wide, k, v, n, 4, kv, d, if full { n } else { 512 }, mut gate[0..n * 4 * d])
         times(b, m.layer(l, "attn_output"), gate, n, mut room, mut h)
         norm(mut h, 512, m.layer_numbers(b, l, "post_attention_norm"))
         add(mut x, h)

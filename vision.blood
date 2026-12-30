@@ -1,0 +1,153 @@
+namespace hagel
+
+// Pictures: Gemma 4's vision part. A picture becomes at most 280 tokens, which the text model takes in among the words.
+
+const PATCH: u64 = 16
+const SIDE: u64 = 768
+const PATCHES: u64 = 2520
+const PLACES: u64 = 10_240
+const BLOCKS: u64 = 16
+const PICTURE_START: u32 = 255_999
+const PICTURE_TOKEN: u32 = 258_880
+const PICTURE_END: u32 = 258_882
+
+/// The size a picture is worked on in: the same shape, at most 2,520 patches, and sides that 48 divides.
+fn fit(w: u64, h: u64) -> (u64, u64) {
+    let factor = ((PATCHES * PATCH * PATCH).to_f64() / (w * h).to_f64()).sqrt()
+    let (x, y) = ((factor * w.to_f64() / 48.0).to_u64(), (factor * h.to_f64() / 48.0).to_u64())
+    if y == 0 { (if w / h < 280 { w / h } else { 280 }, 1u64) } else if x == 0 { (1u64, if h / w < 280 { h / w } else { 280 }) } else { (x, y) }
+}
+
+fn cubic(x: f64) -> f64 {
+    let a = if x < 0.0 { -x } else { x }
+    if a < 1.0 { (1.5 * a - 2.5) * a * a + 1.0 } else if a < 2.0 { ((-0.5 * a + 2.5) * a - 4.0) * a + 2.0 } else { 0.0 }
+}
+
+/// One direction of a bicubic resize, as Pillow does it: rows lines of size numbers, step apart, become lines of want numbers.
+/// The answer lies turned, so doing it twice gives the picture back the right way.
+fn resize_turned(from: [u8], size: u64, rows: u64, want: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(want * rows * 3, 0u8)
+    let scale = size.to_f64() / want.to_f64()
+    let wide = if scale > 1.0 { scale } else { 1.0 }
+    for i in 0..want {
+        let middle = (i.to_f64() + 0.5) * scale
+        let low = middle - 2.0 * wide + 0.5
+        let first = if low > 0.0 { low.to_u64() } else { 0 }
+        let high = (middle + 2.0 * wide + 0.5).to_u64()
+        let last = if high < size { high } else { size }
+        let part: Vec<f32> = Vec.new()
+        let total = 0.0
+        for j in first..last { total = total + cubic((j.to_f64() + 0.5 - middle) / wide) }
+        for j in first..last { part.push((cubic((j.to_f64() + 0.5 - middle) / wide) / total).to_f32()) }
+        for r in 0..rows {
+            for c in 0..3u64 {
+                let sum = 0.5f32
+                for j in 0..part.len() { sum = sum + part[j] * from[(r * size + first + j) * 3 + c].to_f32() }
+                out[(i * rows + r) * 3 + c] = if sum <= 0.0f32 { 0u8 } else if sum >= 255.0f32 { 255u8 } else { sum.to_u8() }
+            }
+        }
+    }
+    out
+}
+
+/// The picture's colours, three bytes a pixel, turned upright by its EXIF mark (1 to 8).
+fn upright(move picture: image.Image, way: u64) -> Vec<u8> {
+    let (w, h) = (picture.w.to_u64(), picture.h.to_u64())
+    let (lines, length) = if way >= 5 { (w, h) } else { (h, w) }
+    let (from_right, from_below) = (way == 2 || way == 3 || way == 7 || way == 8, way == 3 || way == 4 || way == 6 || way == 7)
+    let plain: Vec<u8> = Vec.with_capacity(w * h * 3)
+    for line in 0..lines {
+        for i in 0..length {
+            let (x, y) = if way >= 5 { (line, i) } else { (i, line) }
+            let at = ((if from_below { h - 1 - y } else { y }) * w + if from_right { w - 1 - x } else { x }) * 4
+            for c in 0..3u64 { plain.push(picture.pixels[at + c]) }
+        }
+    }
+    plain
+}
+
+/// The tokens of a picture, 512 numbers each.
+fn look_at(b: [u8], m: Model, move picture: image.Image, way: u64) -> Vec<f32> needs { std.tasks.Tasks } {
+    let (w, h) = if way >= 5 { (picture.h.to_u64(), picture.w.to_u64()) } else { (picture.w.to_u64(), picture.h.to_u64()) }
+    let (across, down) = fit(w, h)
+    let (nx, ny) = (across * 3, down * 3)
+    let plain = upright(move picture, way)
+    if (w, h) != (nx * PATCH, ny * PATCH) { plain = resize_turned(resize_turned(plain, w, h, nx * PATCH), h, nx * PATCH, ny * PATCH) }
+    let n = nx * ny
+    let x: Vec<f32> = Vec.filled(n * SIDE, 0.0f32)
+    let sieve = floats(b, m.tensors[m.find("v.patch_embd.weight")].at, SIDE * SIDE)
+    let places = m.tensors[m.find("v.position_embd.weight")].at
+    std.tasks.par_for_chunks_mut(mut x, nx * SIDE) { row, mut out =>
+        let patch: Vec<f32> = Vec.filled(SIDE, 0.0f32)
+        for col in 0..nx {
+            for c in 0..3u64 { for y in 0..PATCH { for z in 0..PATCH {
+                patch[(c * PATCH + y) * PATCH + z] = plain[((row * PATCH + y) * nx * PATCH + col * PATCH + z) * 3 + c].to_f32() / 127.5f32 - 1.0f32
+            } } }
+            for i in 0..SIDE {
+                out[col * SIDE + i] = dot(sieve[i * SIDE..i * SIDE + SIDE], patch) + real(b, places + (col * SIDE + i) * 4) + real(b, places + ((PLACES + row) * SIDE + i) * 4)
+            }
+        }
+    }
+    let room = Room.new(n, 3072)
+    let part: Vec<f32> = Vec.filled(n * SIDE, 0.0f32)
+    let q: Vec<f32> = Vec.filled(n * SIDE, 0.0f32)
+    let k: Vec<f32> = Vec.filled(n * SIDE, 0.0f32)
+    let v: Vec<f32> = Vec.filled(n * SIDE, 0.0f32)
+    let wide: Vec<f32> = Vec.filled(n * 3072, 0.0f32)
+    let gate: Vec<f32> = Vec.filled(n * 3072, 0.0f32)
+    let place = angles(if nx > ny { nx } else { ny }, 32, 100.0)
+    for l in 0..BLOCKS {
+        copy(mut part, x)
+        norm(mut part, SIDE, m.block_numbers(b, l, "ln1"))
+        times(b, m.block(l, "attn_q"), part, n, mut room, mut q)
+        times(b, m.block(l, "attn_k"), part, n, mut room, mut k)
+        times(b, m.block(l, "attn_v"), part, n, mut room, mut v)
+        norm(mut q, 64, m.block_numbers(b, l, "attn_q_norm"))
+        norm(mut k, 64, m.block_numbers(b, l, "attn_k_norm"))
+        norm(mut v, 64, [])
+        turn_both(mut q, place, nx)
+        turn_both(mut k, place, nx)
+        attend(q, k, v, n, 12, 12, 64, n, mut part)
+        times(b, m.block(l, "attn_out"), part, n, mut room, mut q)
+        norm(mut q, SIDE, m.block_numbers(b, l, "attn_post_norm"))
+        add(mut x, q)
+        copy(mut part, x)
+        norm(mut part, SIDE, m.block_numbers(b, l, "ln2"))
+        times(b, m.block(l, "ffn_up"), part, n, mut room, mut wide)
+        times(b, m.block(l, "ffn_gate"), part, n, mut room, mut gate)
+        std.tasks.par_for_chunks_mut(mut gate, SHARE / 4) { at, mut some => gelu_times(mut some, wide[at * SHARE / 4..at * SHARE / 4 + some.len()]) }
+        times(b, m.block(l, "ffn_down"), gate, n, mut room, mut part)
+        norm(mut part, SIDE, m.block_numbers(b, l, "ffn_post_norm"))
+        add(mut x, part)
+    }
+    // Nine patches, three by three, become one token.
+    let count = across * down
+    let few: Vec<f32> = Vec.filled(count * SIDE, 0.0f32)
+    for t in 0..n {
+        let to = (t / nx / 3 * across + t % nx / 3) * SIDE
+        for i in 0..SIDE { few[to + i] = few[to + i] + x[t * SIDE + i] * SIDE.to_f32().sqrt() / 9.0f32 }
+    }
+    norm(mut few, SIDE, [])
+    let out: Vec<f32> = Vec.filled(count * 512, 0.0f32)
+    times(b, m.tensors[m.find("mm.input_projection.weight")], few, count, mut room, mut out)
+    out
+}
+
+/// The first half of each head turns by the place across, the other half by the place down.
+fn turn_both(mut x: [f32], angles: [f32], nx: u64) {
+    for g in 0..x.len() / 32 {
+        let t = g / 24
+        let at = if g % 2 == 0 { t % nx } else { t / nx }
+        turn_one(mut x[g * 32..g * 32 + 32], angles[at * 32..at * 32 + 32])
+    }
+}
+
+fn floats(b: [u8], at: u64, n: u64) -> Vec<f32> {
+    let v: Vec<f32> = Vec.with_capacity(n)
+    for i in 0..n { v.push(real(b, at + i * 4)) }
+    v
+}
+
+fn Model.block(m: Model, l: u64, name: str) -> view Tensor { m.tensors[m.find("v.blk.$l.$name.weight")] }
+
+fn Model.block_numbers(m: Model, b: [u8], l: u64, name: str) -> Vec<f32> { numbers(b, m.block(l, name)) }
