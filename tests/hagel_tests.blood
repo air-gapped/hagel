@@ -85,10 +85,32 @@ test "images, audio and video are refused with a clear message" {
         let b = std.sys.Fs.read(MODEL)?
         let m = open_model(b)
         let t = open_tokens(b, m)
-        for input in [r#"[{"type":"image_url","image_url":{"url":"data:image/png;base64,AA"}}]"#, r#"{"type":"input_audio"}"#, r#""data:image/png;base64,AA""#, r#"["a","data:audio/wav;base64,AA"]"#, r#""data:video/mp4;base64,AA""#] {
+        for input in [r#"[{"type":"image_url","image_url":{"url":"data:image/png;base64,AA"}}]"#, r#"{"type":"input_audio"}"#, r#""data:image/png;base64,AA""#, r#"["a","data:audio/wav;base64,AA"]"#, r#""data:video/mp4;base64,AA""#, r#""DATA:Image/PNG;base64,AA""#, r#""data:application/pdf;base64,AA""#] {
             let facts = Facts {}
             assert answer(b, m, t, std.bytes.of_str("{\"input\":$input}"), mut facts).status == 400
             assert facts.wrong == ONLY_TEXT
+        }
+        for input in ["https://example.org/cat.png", "Data: 3 of 4", "data:", "ååååååååååå", "日日日日日日日日"] {
+            let facts = Facts {}
+            assert answer(b, m, t, std.bytes.of_str("{\"input\":\"$input\"}"), mut facts).status == 200
+        }
+    }
+}
+
+test "token numbers must begin and end as the model's own do" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let b = std.sys.Fs.read(MODEL)?
+        let m = open_model(b)
+        let t = open_tokens(b, m)
+        for input in ["[15339,1917]", "[2,23391,1902]", "[23391,1902,1]", "[2,1]", "[[2,1]]", "[[2,23391,1902,1],[15339,1917]]"] {
+            let facts = Facts {}
+            assert answer(b, m, t, std.bytes.of_str("{\"input\":$input}"), mut facts).status == 400
+            assert facts.wrong.contains("send the text itself")
+        }
+        for input in ["[2,23391,1902,1]", "[[2,23391,1902,1]]"] {
+            let facts = Facts {}
+            assert answer(b, m, t, std.bytes.of_str("{\"input\":$input}"), mut facts).status == 200
+            assert facts.tokens == 4
         }
     }
 }

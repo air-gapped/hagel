@@ -10,7 +10,7 @@ const MODEL_SHA256: str = "2188ac1deca4b77dffefd603c2776a9d76d9d74ec01841392982e
 const MAX_TOKENS: u64 = 8192
 const MAX_TEXTS: u64 = 2048
 const MAX_BYTES: u64 = 131_072
-const ONLY_TEXT: str = "input must be text or token numbers; this server does not take images, audio or video"
+const ONLY_TEXT: str = "input must be text or token numbers; this server does not take images, audio, video or PDF"
 const MODELS: u32 = 1
 const EMBEDDINGS: u32 = 2
 const HEALTH: u32 = 3
@@ -78,6 +78,10 @@ fn read_order(b: [u8], m: Model, t: Tokens, body: [u8]) -> Order fails { Wrong, 
     for list in ids {
         if list.len() == 0 { fail wrong("an input is empty", "input") }
         if list.len() > MAX_TOKENS { fail wrong("an input is longer than $MAX_TOKENS tokens", "input") }
+        // Numbers from another tokenizer would give a wrong embedding without a word.
+        if list.len() < 3 || list[0] != FIRST_TOKEN || list[list.len() - 1] != LAST_TOKEN {
+            fail wrong("token numbers must begin with $FIRST_TOKEN and end with $LAST_TOKEN, with something between: send the text itself, or numbers from this model's own tokenizer with its first and last token", "input")
+        }
     }
     Order { ids, size, base64: format == "base64" }
 }
@@ -90,10 +94,13 @@ fn token(c: std.json.Cursor) -> u32 fails { Wrong, std.json.Bad } {
 
 fn text_ids(b: [u8], m: Model, t: Tokens, text: str) -> Vec<u32> fails { Wrong } {
     if text.len() == 0 { fail wrong("an input is empty", "input") }
+    let raw = std.bytes.of_str(text)
     // Without this an image would be embedded as the letters of its base64.
-    for kind in ["data:image/", "data:audio/", "data:video/"] { if text.starts_with(kind) { fail wrong(ONLY_TEXT, "input") } }
+    for kind in ["data:image/", "data:audio/", "data:video/", "data:application/pdf"] {
+        if raw.len() >= kind.len() && std.bytes.eq_ignore_ascii_case(raw, 0, kind.len(), kind) { fail wrong(ONLY_TEXT, "input") }
+    }
     if text.len() > MAX_BYTES { fail wrong("an input is longer than $MAX_BYTES bytes", "input") }
-    tokenize(b, t, m, std.bytes.of_str(text))
+    tokenize(b, t, m, raw)
 }
 
 fn answer(b: [u8], m: Model, t: Tokens, body: [u8], mut facts: Facts) -> http.Response needs { std.tasks.Tasks } {

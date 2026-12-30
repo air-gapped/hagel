@@ -19,8 +19,10 @@ The first one is **EmbeddingGemma 2** in 8 bits (text only), written in Blood.
 | `GET /v1/models` | the one model |
 | `GET /health`, `GET /metrics` | answer also while the model works |
 
-Text only: images, audio and video get status 400. Another name than `embeddinggemma-2` in `model` gets status 404; no name is fine. There is no login. An input may hold 8,192 tokens and 131,072 bytes.
-Put the model's own task words first yourself, for example `task: search result | query: `.
+Text only: images, audio, video and PDF get status 400. Another name than `embeddinggemma-2` in `model` gets status 404; no name is fine. There is no login. An input may hold 8,192 tokens and 131,072 bytes.
+Token numbers must come from this model's own tokenizer; without its first (2) and last (1) token they get status 400. With LangChain's `OpenAIEmbeddings`, set `check_embedding_ctx_length=False`.
+Put the model's own task words first yourself: `task: search result | query: ` for a question, `title: none | text: ` for a document, or its title in place of `none`.
+Fields hagel does not know are ignored.
 
 | Setting | Default |
 |---|---|
@@ -77,7 +79,7 @@ Before you commit: `sh scripts/hooks.sh install LIST`, where LIST is your own fi
 | 2 CPU | 33 |
 | 4 CPU | 64 |
 
-It works on as many requests at a time as it has CPUs, so one large container answers about as much as many small ones, and a lone long text gets all the CPUs. Memory: 280 MB for the longest text, 8,192 tokens, and 1,040 MB for four of them at once.
+It works on as many requests at a time as it has CPUs, so one large container answers about as much as many small ones, and a lone long text gets all the CPUs. Memory: 280 MB for the longest text, 8,192 tokens, and 1,040 MB for four of them at once. That leaves out the model file in the shared file cache, about 210 MB as podman counted it.
 
 ## Files
 
