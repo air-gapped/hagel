@@ -1,0 +1,243 @@
+namespace embeddinggemma_2
+
+const TRANSCRIBE: str = "/v1/audio/transcriptions"
+const MAX_FILE: u64 = 25 * 1024 * 1024
+const WORK_SECONDS: u64 = 2
+const FILE_REFUSAL: (str, str) = (
+    "{\"error\":{\"message\":\"Maximum content size limit ($MAX_FILE) exceeded (",
+    " bytes read)\",\"type\":\"server_error\",\"param\":null,\"code\":null}}"
+)
+const AUDIO_LIMITS: hagel.Limits = hagel.Limits {
+    body: MAX_FILE + 65_536, all: 32_000_000, short: 0, answers: 4096,
+    stop_ms: 3000, call_ms: 8000, answer_ns: 2 * SECOND, read_ns: SECOND,
+    wait_ns: SECOND, long_wait_ns: 2 * SECOND, media_wait_ns: 3 * SECOND,
+    queue: 4, short_queue: 0, conns: 16, leave_ns: SECOND
+}
+
+fn transcription_about() -> hagel.About {
+    hagel.About {
+        name: "test-transcription", owner: "hagel", origin: "", file: "", format: "", sha256: "", license: "",
+        version: "0", takes: "file", paths: [TRANSCRIBE], limits: AUDIO_LIMITS, drain_ms: 1000, response_bytes: 4096,
+        counters: [("hagel_seconds_total", "Seconds worked"), ("hagel_files_total", "Files read")],
+        body_refusal: .Some(FILE_REFUSAL), queue_waiting_only: true
+    }
+}
+
+fn file_boundary(req: http.Request) -> str {
+    let kind = req.header("content-type") ?? ""
+    let parts = std.text.split(kind, ";")
+    if !parts[0].trim().eq_ignore_ascii_case("multipart/form-data") { return "" }
+    for part in parts {
+        let parameter = part.trim().strip_prefix("boundary=") ?? ""
+        let boundary = if parameter.starts_with("\"") && parameter.ends_with("\"") && parameter.len() >= 2 { parameter[1..parameter.len() - 1].clone() } else { parameter.clone() }
+        if boundary.len() > 0 && boundary.len() <= 70 { return boundary }
+    }
+    ""
+}
+
+fn file_bounds(req: http.Request) -> Option<(u64, u64)> {
+    let boundary = file_boundary(req)
+    if boundary == "" { return .None }
+    let body = req.body_bytes()
+    let first = "--$boundary\r\n"
+    if !std.bytes.starts_with(body, first) { return .None }
+    let marker = "\r\n--$boundary"
+    let pos = first.len()
+    while pos < body.len() {
+        let limit = std.num.min(pos + 8192, body.len())
+        let head = std.bytes.find(body, pos, limit, b"\r\n\r\n")
+        if head == limit { return .None }
+        let start = head + 4
+        let end = start
+        loop {
+            end = std.bytes.find(body, end, body.len(), marker)
+            if end == body.len() { return .None }
+            let rest = body[end + marker.len()..]
+            if std.bytes.starts_with(rest, b"\r\n") || rest == b"--" || std.bytes.starts_with(rest, b"--\r\n") { break }
+            end += 1
+        }
+        let lines = std.bytes.Span { off: pos.to_u32(), len: (head + 2 - pos).to_u32() }
+        if (try http.header_in(body, lines, "content-disposition")).ok() is .Some(span) {
+            let value = std.text.from_utf8_slice(body[span.off.to_u64()..span.off.to_u64() + span.len.to_u64()]) ?? ""
+            let fields = std.text.split(value, ";")
+            if fields[0].trim().eq_ignore_ascii_case("form-data") && fields.any({ p => p.trim() == "name=\"file\"" || p.trim() == "name=file" }) { return .Some((start, end)) }
+        }
+        pos = end + marker.len() + 2
+        if body[pos - 2..pos] == b"--" { return .None }
+    }
+    .None
+}
+
+layer Transcription: hagel.Work needs { std.sys.Clock } {
+    fn answer(_model: [u8], _path: str, req: http.Request, call: hagel.Call) -> hagel.Done {
+        let .Some((start, end)) = file_bounds(req) else {
+            return hagel.Done { reply: hagel.refuse(400, hagel.wrong("expected a multipart file", "file")) }
+        }
+        let length = end - start
+        if length > MAX_FILE { return hagel.Done { reply: hagel.size_refusal(length, FILE_REFUSAL) } }
+        if !call.reserve(128) { return hagel.Done { reply: hagel.overloaded() } }
+        for _ in 0..WORK_SECONDS * 20 {
+            if call.gone() { return hagel.Done { reply: http.Response.status(499), error: hagel.HUNG_UP } }
+            pause(50)
+        }
+        let sum = 0u64
+        for byte in req.body_bytes()[start..end] { sum += byte.to_u64() }
+        hagel.Done {
+            reply: http.Response.text(200, "{\"length\":$length,\"sum\":$sum}").with_content_type("application/json"),
+            counts: [WORK_SECONDS, 1], fields: ",\"seconds\":$WORK_SECONDS,\"files\":1"
+        }
+    }
+}
+
+layer TranscriptionKinds: hagel.Classify {
+    fn kind(_req: http.Request, _check_media: bool) -> hagel.QueueKind { .Media }
+}
+
+const FORM_START: str = "--test-file\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\ntest-transcription\r\n--test-file\r\nContent-Disposition: form-data; name=\"file\"; filename=\"sample.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+const FORM_END: str = "\r\n--test-file--\r\n"
+const TRANSCRIPTION_CEILING: u64 = 33_000_000
+
+fn transcription_head(bytes: u64) -> str {
+    "POST $TRANSCRIBE HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Type: multipart/form-data; boundary=\"test-file\"\r\nContent-Length: $bytes\r\n\r\n"
+}
+
+fn begin_file(fd: std.os.Fd, bytes: u64) needs { std.sys.Net } fails { std.sys.IoError } {
+    let head = transcription_head(FORM_START.len() + bytes + FORM_END.len())
+    std.sys.Net.send(fd, "${head}$FORM_START")?
+}
+
+fn small_file(port: u16) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = dial(port)?
+    errdefer std.sys.Net.close_quiet(move fd)
+    // The line inside the file is a prefix of a boundary, and belongs to the file.
+    let bytes = b"x\r\n--test-file.more\xff"
+    begin_file(fd, bytes.len())?
+    std.sys.Net.send(fd, bytes)?
+    std.sys.Net.send(fd, FORM_END)?
+    fd
+}
+
+fn has_queue(port: u16, waiting: u64) -> bool needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    for _ in 0..30 {
+        let reply = ask(port, get("/metrics"))?
+        if reply.contains("hagel_requests_waiting $waiting\n") && reply.contains("hagel_requests_running 1\n") { return true }
+        pause(20)
+    }
+    false
+}
+
+fn size_refusal(reply: str, bytes: u64) -> bool {
+    reply.starts_with("HTTP/1.1 413 ") && reply.ends_with("{\"error\":{\"message\":\"Maximum content size limit (26214400) exceeded ($bytes bytes read)\",\"type\":\"server_error\",\"param\":null,\"code\":null}}")
+}
+
+fn upload_limit(port: u16, held: std.sync.Mutex<hagel.Held>) needs { std.sys.Net, std.sys.Clock, std.test.Asserts } fails { std.sys.IoError } {
+    let bytes = Vec.filled(MAX_FILE, 7u8)
+    let full = FORM_START.len() + MAX_FILE + FORM_END.len()
+    let file = dial(port)?
+    defer std.sys.Net.close_quiet(move file)
+    let start = std.sys.Clock.now()
+    begin_file(file, MAX_FILE)?
+    std.sys.Net.send(file, bytes)?
+    std.sys.Net.send(file, FORM_END)?
+    assert has_queue(port, 0)?
+    let charged = held.with({ mut h => h.total })
+    assert charged >= full && charged < TRANSCRIPTION_CEILING
+
+    let more = dial(port)?
+    defer std.sys.Net.close_quiet(move more)
+    begin_file(more, MAX_FILE)?
+    std.sys.Net.send(more, bytes[0..7_000_000])?
+    assert is_full(answer_on(more))
+    assert held.with({ mut h => h.total }) < TRANSCRIPTION_CEILING
+
+    assert answer_on(file).ends_with("{\"length\":$MAX_FILE,\"sum\":${MAX_FILE * 7}}")
+    assert std.sys.Clock.now() - start >= WORK_SECONDS * SECOND
+
+    let large = dial(port)?
+    defer std.sys.Net.close_quiet(move large)
+    begin_file(large, MAX_FILE + 1)?
+    std.sys.Net.send(large, bytes)?
+    std.sys.Net.send(large, b"x")?
+    std.sys.Net.send(large, FORM_END)?
+    assert size_refusal(answer_on(large), MAX_FILE + 1)
+
+    let above = AUDIO_LIMITS.body + 1
+    assert size_refusal(ask(port, transcription_head(above))?, above)
+}
+
+fn transcription_queue(port: u16) needs { std.sys.Net, std.sys.Clock, std.test.Asserts } fails { std.sys.IoError } {
+    let active = small_file(port)?
+    defer std.sys.Net.close_quiet(move active)
+    assert has_queue(port, 0)?
+    let first = small_file(port)?
+    defer std.sys.Net.close_quiet(move first)
+    let second = small_file(port)?
+    defer std.sys.Net.close_quiet(move second)
+    let third = small_file(port)?
+    defer std.sys.Net.close_quiet(move third)
+    {
+        let gone = small_file(port)?
+        defer std.sys.Net.close_quiet(move gone)
+        assert has_queue(port, 4)?
+        let fifth = small_file(port)?
+        defer std.sys.Net.close_quiet(move fifth)
+        assert is_full(answer_on(fifth))
+    }
+    assert has_queue(port, 3)?
+
+    let next = small_file(port)?
+    defer std.sys.Net.close_quiet(move next)
+    assert has_queue(port, 4)?
+    assert answer_on(active).ends_with("{\"length\":20,\"sum\":1878}")
+    let expired = answer_on(next)
+    assert is_full(expired) && expired.contains("in the queue")
+    assert answer_on(first).ends_with("{\"length\":20,\"sum\":1878}")
+}
+
+fn transcription_client(handle: http.ServerHandle, held: std.sync.Mutex<hagel.Held>) needs { std.sys.Net, std.sys.Clock, std.test.Asserts } fails { std.sys.IoError } {
+    defer handle.shutdown()
+    let port = handle.port()
+    upload_limit(port, held)?
+    transcription_queue(port)?
+    let model = ask(port, get("/v1/models"))?
+    assert is_fine(model) && model.contains("\"id\":\"test-transcription\"")
+    assert ask(port, head_of(0))?.starts_with("HTTP/1.1 404 ")
+    let metrics = ask(port, get("/metrics"))?
+    for count in ["hagel_seconds_total 6\n", "hagel_files_total 3\n", "hagel_requests_total{path=\"$TRANSCRIBE\",status=\"413\"} 2\n"] {
+        assert metrics.contains(count)
+    }
+    for word in ["embeddinggemma", "hagel_tokens_total", "hagel_texts_total", "hagel_pictures_total"] { assert !metrics.contains(word) }
+    // Page-sized connections can always get in, and answers have their own allowance.
+    assert AUDIO_LIMITS.all + AUDIO_LIMITS.conns * hagel.PAGE + AUDIO_LIMITS.answers < TRANSCRIPTION_CEILING
+}
+
+test "model-free transcription uses the shared server over HTTP" {
+    provide { std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
+        provide { std.sys.Stdio.Capture, std.sys.Signals.Test, http.SseHub.None, http.PipeLane.None, Transcription, TranscriptionKinds } {
+            let about = transcription_about()
+            let pool = hagel.open_pool(1, about)?
+            defer pool.release()
+            let meters = hagel.Meters.new(1, about)?
+            defer hagel.Meters.close(move meters)
+            let held = std.sync.Mutex.new(hagel.Held { limits: AUDIO_LIMITS })
+            defer { let _ = std.sync.Mutex.into_inner(move held) }
+            let free = std.sync.Mutex.new(Vec.new_linear<std.ReadMap>())
+            defer hagel.close_maps(std.sync.Mutex.into_inner(move free))
+            let signals = std.sys.Signals.open([.Term])?
+            defer signals.close() ?? ()
+            let (server, handle) = http.BoundServer.bind(hagel.server_config(AUDIO_LIMITS, http.LOOPBACK, 0, about.drain_ms))?
+            defer handle.release()
+            scope {
+                let caller = fork { try transcription_client(handle, held) }
+                let served = try { hagel.answer_calls(move server, signals, pool, free, 0, 0, about, meters, held, 1)?; true } catch {
+                    _ => { std.sys.Stdio.eprintln("the transcription server failed"); false }
+                }
+                std.tasks.Task.join_ok(move caller)?
+                assert served
+            }
+            let log = std.sys.Stdio.Capture.stdout_text()?
+            assert log.contains("\"path\":\"$TRANSCRIBE\",\"status\":200,") && log.contains(",\"seconds\":2,\"files\":1}")
+            for word in ["\"tokens\"", "\"texts\"", "\"pictures\"", "embeddinggemma"] { assert !log.contains(word) }
+        }
+    }
+}

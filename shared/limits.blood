@@ -88,6 +88,8 @@ pub const PAGE: u64 = 4096
 /// What each connection holds in memory, counted in the bytes that have come and not in those promised, and all calls.
 pub struct Held {
     pub limits: Limits
+    pub body_refusal: Option<(str, str)> = .None
+    pub queue_waiting_only: bool = false
     pub total: u64 = 0
     pub each: Map<i32, u64> = Map.new()
     /// The connection read from or written to last. A whole call always comes from this one.
@@ -161,7 +163,10 @@ pub fn Held.next(mut h: Held, workers: u64, now: u64) -> Option<Waiting> {
 }
 
 /// Are all places taken? Of those that work, the pool says how many.
-pub fn Held.is_full(h: Held, working: u64, long: bool) -> bool { h.waiting.len() + working >= h.limits.queue + if long { 0 } else { h.limits.short_queue } }
+pub fn Held.is_full(h: Held, working: u64, long: bool) -> bool {
+    let used = h.waiting.len() + if h.queue_waiting_only { 0 } else { working }
+    used >= h.limits.queue + if long { 0 } else { h.limits.short_queue }
+}
 
 pub fn Limits.too_long(l: Limits, waited_ns: u64, kind: QueueKind) -> bool {
     let wait = match kind {
@@ -311,7 +316,7 @@ pub layer CountedNet(held: std.sync.Mutex<Held>, meters: Meters, paths: Vec<str>
         }) { return n }
         held.with({ mut h => h.stay(raw, now + h.limits.leave_ns) })
         let status = if too_long { 413u16 } else { 503u16 }
-        let no = if too_long { too_large(held.with({ mut h => h.limits.body })) } else { overloaded() }
+        let no = if too_long { held.with({ mut h => h.too_large(into.len()) }) } else { overloaded() }
         std.sys.Net.send(fd, std.bytes.of_str(on_the_wire(no))) ?? ()
         std.sys.Net.shutdown_write(fd) ?? ()
         meters.count(path, status)
