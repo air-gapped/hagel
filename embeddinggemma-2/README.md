@@ -56,6 +56,7 @@ for certificates, signed URLs and limits.
 Addresses are off by default. To allow local files, start the media server with
 `HAGEL_MEDIA_PATH=/media`. Only ordinary files below that directory can be read.
 Use an absolute, percent-encoded name. A link must stay inside the directory.
+Anything mounted inside it can be read too.
 
     {"type":"image_url","image_url":{"url":"file:///media/a%20boat.jpg"}}
     {"type":"audio_url","audio_url":{"url":"file:///media/bird.flac"}}

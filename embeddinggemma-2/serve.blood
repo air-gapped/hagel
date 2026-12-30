@@ -37,7 +37,7 @@ fn has_media(body: [u8]) -> bool fails { std.json.Bad } {
         // A JSON escape takes at most six bytes per letter.
         if kind.as_str_raw()?.len() > 6 * "input_audio".len() { continue }
         let name = kind.as_str()?
-        if name == "image_url" || name == "input_audio" || name == "video_url" { return true }
+        if name == "image_url" || name == "input_audio" || name == "video_url" || name == "audio_url" { return true }
     }
     false
 }

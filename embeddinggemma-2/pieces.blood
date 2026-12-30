@@ -1,7 +1,7 @@
 namespace embeddinggemma_2
 
 shareable extern service LocalHost {
-    fn pin(fd: i32) -> i32 = "hagel_video_pin"
+    fn pin(fd: i32, locked: i32) -> i32 = "hagel_video_pin"
     fn sparse(size: u64) -> i32 = "hagel_video_sparse"
     fn put(fd: i32, at: u64, bytes: [u8]) -> i32 = "hagel_video_put"
     fn close(fd: i32) = "hagel_video_close"
@@ -36,6 +36,9 @@ fn Plan.pick(mut p: Plan, key: i64, target: i64) fails { std.Malformed } {
     p.more.push(move extra)
 }
 
+// The memory file holds whole pages. Read them whole, so that the allowance counts what is held.
+fn pages(start: u64, end: u64, size: u64) -> Span { Span { start: start - start % 4096, end: std.num.min(size, (end + 4095) / 4096 * 4096) } }
+
 fn put(fd: i32, at: u64, bytes: [u8], param: str) needs { LocalHost } fails { hagel.Wrong } {
     if LocalHost.put(fd, at, bytes) != 0 { fail hagel.wrong("cannot fill the video in memory", param) }
 }
@@ -50,6 +53,7 @@ fn fill_pieces(one: hagel.Opened, fd: i32, move parts: Vec<Span>, param: str, go
             span.end = std.num.max(span.end, parts[i].end)
             i += 1
         }
+        span = pages(span.start, span.end, one.size)
         let buf = Vec.filled(std.num.min(span.end - span.start, 1024 * 1024), 0u8)
         while span.start < span.end {
             let n = std.num.min(buf.len(), span.end - span.start)
@@ -62,8 +66,8 @@ fn fill_pieces(one: hagel.Opened, fd: i32, move parts: Vec<Span>, param: str, go
 
 fn sparse_index(mut c: Child, one: hagel.Opened, param: str, gone: || -> bool, prior: u64 = 0) -> Movie needs { Decoder, LocalHost, hagel.Media } fails { hagel.NoMedia, hagel.Wrong } {
     if one.disk.fd >= 0 {
-        c.input = LocalHost.pin(one.disk.fd)
-        if c.input < 0 { fail hagel.wrong("cannot open this film", param) }
+        c.input = LocalHost.pin(one.disk.fd, c.landlock)
+        if c.input < 0 { fail hagel.wrong("cannot open this film. Use a non-executable file", param) }
     }
     let v = indexed_pieces(mut c, one, param, gone, prior) catch {
         NeedList { reason, native } => {
@@ -106,10 +110,13 @@ fn indexed_pieces(mut c: Child, one: hagel.Opened, param: str, gone: || -> bool,
         let header = Vec.filled(std.num.min(16u64, left), 0u8)
         if at + header.len() <= head.len() {
             for j in 0..header.len() { header[j] = head[at + j] }
-        } else {
-            hagel.Media.read(one, at, mut header, gone)?
-            if plan.ranges { put(c.input, at, header, param)? }
-        }
+        } else if plan.ranges {
+            let span = pages(at, at + header.len(), one.size)
+            let page = Vec.filled(span.end - span.start, 0u8)
+            hagel.Media.read(one, span.start, mut page, gone)?
+            put(c.input, span.start, page, param)?
+            for j in 0..header.len() { header[j] = page[at - span.start + j] }
+        } else { hagel.Media.read(one, at, mut header, gone)? }
         let n = number(header, 0, 4, true)
         let h = if n == 1 { 16u64 } else { 8u64 }
         if left < h { fail unsupported(bad) }

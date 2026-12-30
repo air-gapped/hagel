@@ -321,7 +321,8 @@ int hagel_video_local(int dir, const char *s, size_t n, struct disk_file *out) {
     int fd = -1;
     if (!fstat(pin, &st) && S_ISREG(st.st_mode)) {
         snprintf(path, sizeof path, "/proc/self/fd/%d", pin);
-        fd = open(path, O_RDONLY | O_CLOEXEC);
+        // A lease held by another program would block the open for up to 45 seconds.
+        fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
     }
     close(pin);
     if (fd < 0) return -1;
@@ -330,7 +331,10 @@ int hagel_video_local(int dir, const char *s, size_t n, struct disk_file *out) {
 }
 
 // The parent owns this reference. Each child still gets its own fresh read-only open.
-int hagel_video_pin(int fd) {
+// Landlock already forbids running it. Without Landlock a film with an x bit could be run.
+int hagel_video_pin(int fd, int locked) {
+    struct stat st;
+    if (fstat(fd, &st) || (!locked && (st.st_mode & 0111))) return -1;
     return fcntl(fd, F_DUPFD_CLOEXEC, 4);
 }
 
