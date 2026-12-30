@@ -248,6 +248,8 @@ test "MP4 memory leaves out cached files but counts memory files" {
 }
 
 layer FailedDecoder(starts: std.sync.Mutex<u64>, code: i32): Decoder {
+    fn enter(mut _c: Child, _workers: u64) -> bool { true }
+    fn leave() {}
     fn close(_fd: i32) {}
     fn open(mut _c: Child, _path: [u8], _threads: u64) -> i32 { code }
     fn file(mut _c: Child, _bytes: [u8]) -> i32 { 0 }
@@ -383,6 +385,8 @@ test "MP4 takes only a static ffmpeg" {
 
 /// A child that ends with this code.
 layer EndedDecoder(code: i64): Decoder {
+    fn enter(mut _c: Child, _workers: u64) -> bool { true }
+    fn leave() {}
     fn close(_fd: i32) {}
     fn open(mut _c: Child, _path: [u8], _threads: u64) -> i32 { if code == -4 { -4 } else { 0 } }
     fn file(mut _c: Child, _bytes: [u8]) -> i32 { 0 }

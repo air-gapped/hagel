@@ -88,6 +88,8 @@ The ordinary image has none. With it unset, send JPEG frames instead.
   The list has a 16 MiB ceiling. The 20,000,000-byte body and 8,192-token input limits still apply.
   Before decoding, hagel sums the pixels from each preceding key frame through its pick across all films
   and refuses more than 20 billion. A missed seek costs another full pass.
+- At most two film calls can wait or decode, fewer with one or two workers. Further calls get 503 with `Retry-After`.
+  A stalled network share can hold the decoder until it responds.
 - One child runs at a time with 400 MB, 15 CPU seconds and 30 seconds elapsed. Waiting, listing and
   decoding share 90 seconds per call. Give a four-CPU pod 2700 MiB. Insufficient room or a busy
   decoder at the end of the wait gives 503 with `Retry-After`. The start line reports Landlock and

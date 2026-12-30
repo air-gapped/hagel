@@ -4,6 +4,7 @@ namespace embeddinggemma_2
 struct Child { pid: i32 = 0, pipe: i32 = -1, input: i32 = -1, exe: i32 = -1, landlock: i32 = 0, limited: i32 = 0, absolute: i32 = 0, deadline: i64 = 0, end: i64 = 0, pts: i64 = std.i64.MIN }
 
 shareable extern service DecoderHost {
+    fn begin(mut child: Child) = "hagel_video_begin"
     fn close(fd: i32) = "hagel_video_close"
     fn open(mut child: Child, path: [u8], threads: u64) -> i32 = "hagel_video_open"
     fn file(mut child: Child, bytes: [u8]) -> i32 = "hagel_video_file"
@@ -14,6 +15,8 @@ shareable extern service DecoderHost {
 }
 
 shareable service Decoder {
+    fn enter(mut c: Child, workers: u64) -> bool;
+    fn leave();
     fn close(fd: i32);
     fn open(mut child: Child, path: [u8], threads: u64) -> i32;
     fn file(mut child: Child, bytes: [u8]) -> i32;
@@ -22,7 +25,21 @@ shareable service Decoder {
     fn stop(mut child: Child);
 }
 
+fn film_places(workers: u64) -> u64 { std.num.min(2u64, std.num.max(2u64, workers) - 1) }
+
 layer Ffmpeg: Decoder needs { DecoderHost } {
+    let calls: std.sync.Mutex<u64> = std.sync.Mutex.new(0u64)
+    defer close_slots(move calls)
+    fn enter(mut c: Child, workers: u64) -> bool {
+        if !calls.with({ mut n =>
+            if n >= film_places(workers) { return false }
+            n += 1
+            true
+        }) { return false }
+        DecoderHost.begin(mut c)
+        true
+    }
+    fn leave() { calls.with({ mut n => n -= 1 }) }
     fn close(fd: i32) { DecoderHost.close(fd) }
     fn open(mut c: Child, path: [u8], threads: u64) -> i32 { DecoderHost.open(mut c, path, threads) }
     fn file(mut c: Child, bytes: [u8]) -> i32 { DecoderHost.file(mut c, bytes) }

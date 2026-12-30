@@ -172,6 +172,9 @@ static void run(int input, int output, int exe, int locked, int parent, char **a
     _exit(EXEC);
 }
 
+// Fetching the pieces counts against the same deadline as waiting and decoding.
+void hagel_video_begin(struct child *c) { c->end = now_ms() + 90000; }
+
 // Hold one place for the whole call. Return to Blood while waiting so it
 // can notice a hangup. The same sealed file serves all seeks.
 int hagel_video_open(struct child *c, const char *path, size_t len, uint64_t workers) {
