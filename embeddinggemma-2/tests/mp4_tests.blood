@@ -403,6 +403,9 @@ test "MP4 names fragments and several edits, and says what helps" {
         let pieces = b.clone()
         let at = box_at(b, "udta") + 4
         for i in 0..4u64 { pieces[at + i] = b"mvex"[i] }
+        // As from an old iPhone: marked for fragments, but whole.
+        assert Result.err(try mp4(pieces, "url")) is .None
+        for x in b"\x00\x00\x00\x10moof\x00\x00\x00\x08mfhd" { pieces.push(x) }
         // A second index after the film, with its one edit twice. The first one is hidden.
         let start = box_at(b, "moov")
         let index = b[start..start + number(b, start, 4, true)]

@@ -164,7 +164,8 @@ priv fn timeline(table: [u8], n: u64) -> (Vec<i64>, Vec<i64>, i64) fails { std.M
 
 priv fn index_movie(file: [u8], param: str) -> Movie fails { std.Malformed, hagel.Wrong } {
     let movie = child_box(file, b"moov")?
-    if child_box(movie, b"mvex")?.len() > 0 {
+    // An old iPhone writes mvex in whole films too. Only a moof is a fragment.
+    if child_box(file, b"moof")?.len() > 0 {
         fail hagel.wrong("an MP4 in fragments is not supported. Join them with: ffmpeg -i in.mp4 -c copy out.mp4", param)
     }
     let movie_scale = scale(child_box(movie, b"mvhd")?)?
