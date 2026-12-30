@@ -5,6 +5,7 @@ test "a language must be named and in the model" {
     for s in ["", "xx"] {
         let .Err(w) = try requested_language(s, ["sv", "en"]) else { assert false; return }
         assert w.param == "language" && w.say.contains("sv") && w.say.contains("en")
+        assert rejected(w).reply.status == 400
     }
 }
 
@@ -30,56 +31,84 @@ test "long gaps are split on the second pass as well" {
     for (_, a, b) in gaps { assert b - a <= 625 }
 }
 
-test "subtitles, words and silence" {
-    let ws = [Word { text: "hi", start: 0.1, end: 0.5, join: false }, Word { text: "there", start: 0.6, end: 1.0, join: false }]
-    for format in ["json", "text", "srt", "vtt", "verbose_json"] {
-        let o = Options { format: format.clone(), lang: "en", words: true }
-        let .Text(s) = render(ws, o, 1.5).body else { assert false; return }
-        assert s.contains("there")
-        if format == "srt" { assert s.starts_with("1\n00:00:00,100 --> 00:00:01,000\n") }
-        if format == "vtt" { assert s.starts_with("WEBVTT\n\n00:00:00.100 --> 00:00:01.000\n") }
-        if format == "verbose_json" {
-            let c = std.json.Cursor.new(s)
-            for key in ["words", "segments"] {
-                let list = c.field(key)?
-                assert list.next_elem()? is .Some(_)
-            }
-        }
-    }
-    let .Text(s) = render([], Options { lang: "en" }, 1.0).body else { assert false; return }
-    assert s == "{\"text\":\"\"}"
+test "silence gives empty text" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { recordings([("en","","")])? }
 }
 
-test "the transcription worker takes a silent FLAC and returns empty text" {
+@tag("slow")
+test "FLEURS first words, times and subtitles across languages" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let fd = std.sys.Fs.open("models/$MODEL_FILE", std.sys.OpenHow.Read)?
-        defer std.sys.close_quiet(move fd)
-        let map = std.sys.Fs.mmap_ro_fd(fd)?
-        defer std.ReadMap.close(move map) ?? ()
-        let b = map.view_of()
-        let engine = open_engine(b)?
-        let codes = languages(engine, true)
-        assert requested_language("ZH-hAnT", codes)? == "zh-Hant"
-        assert requested_language("NO-nynorsk", codes)? == "nn"
-        assert requested_language("ku-SORANI", codes)? == "ckb"
-        assert requested_language("ar-eg", codes)? == "ar-EG"
-        assert requested_language("zh-TW", codes)? == "zh"
-        let vad = tinyasr.vad.Vad.from_onnx(std.sys.Fs.read("models/silero_vad.onnx")?)?
-        let width = parallelism(std.tasks.Tasks.width())
-        assert width > 0 && width * work_bytes(30) + work_bytes(SHORT_SECONDS) <= ENGINE_ROOM
-        let info = about("", width, codes)
-        let held = std.sync.Mutex.new(hagel.Held { limits: info.limits.clone() })
-        defer { let _ = std.sync.Mutex.into_inner(move held) }
-        let call = hagel.Call.new(held, http.ConnId { slot: 1, gen: 1 }, 1)
-        let file = std.sys.Fs.read("embeddinggemma-2/tests/sound/silence.flac")?
+        recordings([("sv","10038003841559301831","De andra nomineringarna"), ("en","10052240106321793346","All nouns"), ("zh","10026684690566417990","这")])?
+    }
+}
+
+fn recordings(files: [(str,str,str)]) needs { std.sys.Fs, std.tasks.Tasks, std.test.Asserts } fails { std.sys.IoError, tinyasr.onnx.Wrong, tinyasr.tensors.Wrong, hagel.Wrong, std.json.Bad } {
+    let fd = std.sys.Fs.open("models/$MODEL_FILE", std.sys.OpenHow.Read)?
+    defer std.sys.close_quiet(move fd)
+    let map = std.sys.Fs.mmap_ro_fd(fd)?
+    defer std.ReadMap.close(move map) ?? ()
+    let b = map.view_of()
+    let engine = open_engine(b)?
+    let codes = languages(engine, true)
+    for (name, code) in [("ZH-hAnT","zh-Hant"), ("NO-nynorsk","nn"), ("ku-SORANI","ckb"), ("ar-eg","ar-EG"), ("zh-TW","zh")] {
+        assert requested_language(name, codes)? == code
+    }
+    let vad = tinyasr.vad.Vad.from_onnx(std.sys.Fs.read("models/silero_vad.onnx")?)?
+    let width = parallelism(std.tasks.Tasks.width())
+    assert width > 0 && width * work_bytes(30) + work_bytes(SHORT_SECONDS) <= ENGINE_ROOM
+    let held = std.sync.Mutex.new(hagel.Held { limits: about("", width, codes).limits })
+    defer { let _ = std.sync.Mutex.into_inner(move held) }
+    let conn = http.ConnId { slot: 1, gen: 1 }
+    let call = hagel.Call.new(held, conn, 1)
+    for (lang, id, first) in files {
+        let path = if id != "" { "known/recordings/$lang/$id.wav" } else { "embeddinggemma-2/tests/sound/silence.flac" }
         let body: Vec<u8> = []
         body.push_bytes(b"--a\r\nContent-Disposition: form-data; name=file\r\n\r\n")
-        body.push_bytes(file)
-        body.push_bytes(b"\r\n--a\r\nContent-Disposition: form-data; name=language\r\n\r\nen\r\n--a--")
-        let done = answer(engine, b, vad, codes, width, call, "multipart/form-data; boundary=a", body)
-        assert done.reply.status == 200 && done.counts[0] == 1
-        let .Text(text) = done.reply.body else { assert false; return }
-        assert text == "{\"text\":\"\"}"
+        body.push_bytes(std.sys.Fs.read(path)?)
+        let answers: Vec<str> = []
+        for format in ["json", "verbose_json", "srt"] {
+            let form = body.clone()
+            for (key, value) in [("language",lang.clone()), ("response_format",format.clone()), ("timestamp_granularities[]","word")] {
+                if key == "timestamp_granularities[]" && format != "verbose_json" { continue }
+                form.push_bytes(std.bytes.of_str("\r\n--a\r\nContent-Disposition: form-data; name=$key\r\n\r\n$value"))
+            }
+            form.push_bytes(b"\r\n--a--")
+            if lang == "sv" && format == "json" {
+                held.with({ mut h => h.callers.push(hagel.Caller { fd: 1, conn }); h.hang_up(1) })
+                assert answer(engine, b, vad, codes, width, call, "multipart/form-data; boundary=a", form).reply.status == 499
+                held.with({ mut h => h.callers.clear() })
+            }
+            let done = answer(engine, b, vad, codes, width, call, "multipart/form-data; boundary=a", form)
+            held.with({ mut h => h.answers.clear() })
+            assert done.reply.status == 200 && done.counts[0] == 1
+            let .Text(s) = done.reply.body else { assert false; return }
+            if id == "" { assert s == "{\"text\":\"\"}"; return }
+            answers.push(s)
+        }
+        let text = std.json.Cursor.new(answers[0]).field("text")?.as_str()?
+        let c = std.json.Cursor.new(answers[1])
+        assert text.starts_with(first) && c.field("text")?.as_str()? == text && c.field("language")?.as_str()? == lang
+        if lang == "zh" { assert !text.contains(" ") && text.contains("告别") }
+        let words = c.field("words")?
+        let end = 0.0f64
+        while words.next_elem()? is .Some(w) {
+            let start = w.field("start")?.as_f64()?
+            assert start >= end && start > 0.0 && w.field("word")?.as_str()? != ""
+            end = w.field("end")?.as_f64()?
+            assert start < end && end <= c.field("duration")?.as_f64()?
+        }
+        assert c.field("words")?.index(0)?.field("word")?.as_str()? == std.text.split(first, " ")[0]
+        assert c.field("words")?.index(1)?.field("word")?.as_str()? != ""
+        let cues = std.text.split(answers[2].trim(), "\n\n")
+        if lang == "en" { assert cues.len() > 1 }
+        let lines: Vec<str> = []
+        for i in 0..cues.len() {
+            assert cues[i].starts_with("${i + 1}\n")
+            let line = std.text.split(cues[i], "\n")[2]
+            assert c.field("segments")?.index(i)?.field("text")?.as_str()? == line
+            lines.push(line.clone())
+        }
+        assert std.text.join(lines, if lang == "zh" { "" } else { " " }) == text
     }
 }
 
@@ -96,4 +125,15 @@ test "the queue, two decoders and the engine fit in one GB" {
     let long = EXPAND / 5 * 4 + MAX_SECONDS * 16000 * 4 + table
     let short = SHORT_SECONDS * hagel.MAX_SOUND_RATE.to_u64() * 36 + table
     assert wire + sockets + long + short + ENGINE_ROOM < 900_000_000
+}
+
+test "a sentence continues in the next cue and a late full stop makes a cut" {
+    let ws: Vec<Word> = []
+    for i in 0..14u64 {
+        ws.push(Word { text: if i == 10 { "end." } else { "word" }, start: i.to_f64(), end: i.to_f64() + 1.0, join: false })
+    }
+    let .Text(s) = render(ws, Options { format: "srt", lang: "en" }, 14.0, tinyasr.langs.Lang.new("en")).body else { assert false; return }
+    let .Text(v) = render(ws, Options { format: "vtt", lang: "en" }, 14.0, tinyasr.langs.Lang.new("en")).body else { assert false; return }
+    assert v.starts_with("WEBVTT\n\n00:00:00.000 --> 00:00:06.000\n")
+    assert s == "1\n00:00:00,000 --> 00:00:06,000\nWord word word word word word\n\n2\n00:00:06,000 --> 00:00:11,000\nword word word word end.\n\n3\n00:00:11,000 --> 00:00:14,000\nword word word.\n\n"
 }

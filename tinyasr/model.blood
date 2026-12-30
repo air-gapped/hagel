@@ -528,11 +528,8 @@ pub fn add_to_rows(mut x: [f32], v: [f32]) {
 
 /// The same from the encoder's rows.
 pub fn Model.written(m: Model, file: [u8], gone: || -> bool, enc: [f32], te: u64, lang: u64, beam: u64) -> Vec<Token> needs { std.tasks.Tasks } {
-    if beam > 1 {
-        if m.dur is .Some(d) { return m.beam_spans(file, gone, d, enc, te, lang, beam) }
-        return m.beam_frames(file, gone, enc, te, lang, beam)
-    }
-    m.greedy(file, gone, enc, te, lang)
+    if m.dur is .Some(d) { return m.beam_spans(file, gone, d, enc, te, lang, beam) }
+    m.beam_frames(file, gone, enc, te, lang, beam)
 }
 
 fn Lstm.load(w: tinyasr.tensors.Tensors, d: u64) -> Option<Lstm> fails { tinyasr.tensors.Wrong } {

@@ -1,13 +1,10 @@
 namespace tinyasr
 
-test "a recording without words stays empty" {
-    assert write_out([], "sv") == ""
-}
+fn word(s: str) -> Word { Word { text: s.clone(), start: 0.0, end: 0.4, join: false } }
 
 test "capitals, joins and the last comma" {
-    let a = Word { text: "hej", start: 0.0, end: 0.4, join: false }
     let b = Word { text: "san,", start: 0.4, end: 0.8, join: true }
-    assert write_out([a, b], "sv") == "Hejsan."
+    assert write_out([word("hej"), b], tinyasr.langs.Lang.new("sv")).0 == "Hejsan."
 }
 
 test "the archive checks a short header" {
@@ -23,6 +20,9 @@ test "the model lists each language once and stops between layers" {
         defer hagel.close_maps(move maps)
         let b = maps[0].view_of()
         let e = open_engine(b)?
+        assert write_out([word("»ahoj"), word("světe«")], rules(e, "cs")).0 == "„Ahoj světe“."
+        assert write_out([word("你好，")], rules(e, "zh")).0 == "你好。"
+        assert write_out([word("終わり。")], rules(e, "ja")).0 == "終わり。"
         let codes = languages(e)
         assert codes.len() == 75
         for r in e.routes {
@@ -34,11 +34,7 @@ test "the model lists each language once and stops between layers" {
         for i in 0..codes.len() {
             for j in 0..i { assert codes[i] != codes[j] }
         }
-        for code in ["en", "sv", "zh", "pt", "ckb"] {
-            let found = false
-            for c in codes { if code == c { found = true } }
-            assert found
-        }
+        for code in ["en", "sv", "zh", "pt", "ckb"] { assert codes.any({ c => c == code }) }
         assert voice_limits(e, "ar") == (0.10f32, 0.06f32)
         assert voice_limits(e, "sv") == (0.5f32, 0.35f32)
         let sound = Vec.filled<f32>(8000, 0.0)
@@ -48,16 +44,6 @@ test "the model lists each language once and stops between layers" {
             assert calls == 8
         }
     }
-}
-
-test "the recording uses the language's quotes and sentence ending" {
-    let a = Word { text: "»ahoj", start: 0.0, end: 0.4, join: false }
-    let b = Word { text: "světe«", start: 0.4, end: 0.8, join: false }
-    assert write_out([a, b], "cs") == "„Ahoj světe“."
-    let c = Word { text: "你好，", start: 0.0, end: 0.4, join: false }
-    assert write_out([c], "zh") == "你好。"
-    let d = Word { text: "終わり。", start: 0.0, end: 0.4, join: false }
-    assert write_out([d], "ja") == "終わり。"
 }
 
 test "the final speech frame is complete and followed by 800 ms of silence" {

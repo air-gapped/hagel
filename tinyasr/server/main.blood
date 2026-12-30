@@ -38,7 +38,7 @@ pub fn main() fails { std.sys.IoError } {
         let codes = languages(engine, true)
         let free = std.sync.Mutex.new(move maps)
         let code = try {
-            provide { Transcriptions(engine, vad, codes, width), SoundKinds } { hagel.serve(free, from, to, about(sum, width, codes))? }
+            provide { Transcriptions(engine, vad, codes, width), SoundKinds } { hagel.serve(free, from, to, about(sum, width, codes, threads))? }
         } catch {
             std.sys.IoError { kind, path } => {
                 hagel.log_error("cannot serve. ${std.sys.IoError { kind, path: path.clone() }}")

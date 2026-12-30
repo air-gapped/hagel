@@ -11,8 +11,8 @@ fn json_reply(move text: str) -> http.Response {
     http.Response.text(200, move text).with_content_type("application/json")
 }
 
-fn render(words: [Word], o: Options, duration: f64) -> http.Response {
-    let text = if words.len() == 0 { "" } else { write_out(words, o.lang) }
+fn render(words: [Word], o: Options, duration: f64, l: tinyasr.langs.Lang) -> http.Response {
+    let (text, offsets) = write_out(words, l)
     if o.format == "text" { return http.Response.text(200, text) }
     if o.format == "json" { return json_reply("{\"text\":${std.json.encode(text)}}") }
     let verbose = o.format == "verbose_json"
@@ -27,8 +27,15 @@ fn render(words: [Word], o: Options, duration: f64) -> http.Response {
         let start = words[a].start
         let b = a + 1
         while b < words.len() && words[b].start - words[b - 1].end < 1.0 && words[b].end - start <= 6.0 { b += 1 }
+        if b < words.len() {
+            let i = b
+            while i > a && words[i - 1].end - start >= 4.0 {
+                if tinyasr.text.is_end(words[i - 1].text, l) { b = i; break }
+                i -= 1
+            }
+        }
         let end = words[b - 1].end
-        let line = write_out(words[a..b], o.lang)
+        let line = text[offsets[a]..offsets[b]].trim()
         if verbose {
             if id > 0 { out.push(",") }
             out.push("{\"id\":$id,\"start\":$start,\"end\":$end,\"text\":${std.json.encode(line)}}")

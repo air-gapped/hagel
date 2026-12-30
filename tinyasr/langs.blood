@@ -47,7 +47,6 @@ fn from_file(w: tinyasr.tensors.Tensors, k: u64) -> Lang fails { tinyasr.tensors
     if code.len() == 0 { fail tinyasr.tensors.Wrong { why: "model file: a language has no code" } }
     let l = Lang.new(code)
     let stop = letter(rule(w, "lang.$k.full_stop"), 0)
-    if stop.len() > 0 { l.full_stop = stop }
     let quotes = rule(w, "lang.$k.quotes")
     if letter(quotes, 1).len() > 0 {
         l.open_quote = letter(quotes, 0)
@@ -64,6 +63,12 @@ fn from_file(w: tinyasr.tensors.Tensors, k: u64) -> Lang fails { tinyasr.tensors
     }
     l.ends = rule(w, "lang.$k.ends")
     l.trim = rule(w, "lang.$k.trim")
+    if stop.len() > 0 { l.full_stop = stop } else {
+        if code == "ja" || code == "yue" { l.full_stop = "。"; l.ends = "。？！"; l.trim = "，、；：" }
+        if code == "am" { l.full_stop = "።"; l.ends = "።፧"; l.trim = "፣፤" }
+        if code == "my" { l.full_stop = "။"; l.ends = "။"; l.trim = "၊" }
+        if code == "bn" || code == "as" || code == "or" || code == "pa" { l.full_stop = "।"; l.ends = "।" }
+    }
     l
 }
 

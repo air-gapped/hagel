@@ -1,28 +1,27 @@
 # TinyASR
 
-Send a WAV or FLAC recording and its language to `POST /v1/audio/transcriptions`.
-The server chooses one of 38 recognisers in a single model file, cuts long recordings
-at pauses and returns text, timed words or subtitles. Silence gives an empty transcript.
+`POST /v1/audio/transcriptions` takes WAV or FLAC and a language.
+It selects one of 38 recognisers, cuts at pauses and returns text, timed
+words or subtitles. Silence gives an empty transcript.
 
 ## Build and run
 
-Make `models/tinyasr.gguf` with [the converter](converter/README.md).
-Put the uncompressed Silero detector in `models/silero_vad.onnx`.
-[MODEL](MODEL) gives the sources and checksums. From the workspace root with
-[Blood and musl](../README.md#build) set up, run
+[Convert the model](converter/README.md) to `models/tinyasr.gguf` and save
+[Silero VAD](https://raw.githubusercontent.com/snakers4/silero-vad/63d4a2a7bfce8cd9bb39ed8fa0afcb5236d73e01/src/silero_vad/data/silero_vad.onnx)
+as `models/silero_vad.onnx`. The build checks both against [MODEL](MODEL).
+With [Blood and musl](../README.md#build), run
 
     ./build.sh tinyasr
     dist/tinyasr &
 
 ## Transcribe a recording
 
-With curl, send a multipart form. The default JSON answer has one field, `text`.
+The default reply is JSON with one field, `text`.
 
     curl http://127.0.0.1:8080/v1/audio/transcriptions \
       -F file=@speech.wav -F model=tinyasr -F language=sv
 
-With the OpenAI client for Node.js, ask for word times like this.
-The local server ignores the API key.
+For word times with the OpenAI Node.js client, use a local placeholder key.
 
 ```js
 import OpenAI from "openai"
@@ -39,20 +38,20 @@ const result = await client.audio.transcriptions.create({
 console.log(result.text, result.words)
 ```
 
-Set `response_format` to `json`, `text`, `srt`, `vtt` or `verbose_json`.
-The last includes timed segments. With curl, add `-F 'timestamp_granularities[]=word'`
-to that format for word times too. JSON times are seconds from the start.
-Only an empty prompt, zero temperature and no streaming are supported.
+`response_format` accepts `json`, `text`, `srt`, `vtt` and `verbose_json`.
+The last returns `language` as a code. Each segment has only `id`, `start`,
+`end` and `text`. For word times add `-F 'timestamp_granularities[]=word'`.
+Times are seconds from the start. Only empty prompts, zero temperature
+and non-streaming calls are supported.
 
 ## Languages
 
-The server needs one language per recording. Case is ignored. A matching dialect
-or script wins, so `zh-Hant` selects traditional Chinese and `no-Nynorsk` selects
-Nynorsk (`nn`). Otherwise the part before the first hyphen decides.
-For example, `sv`, `SV` and `sv-SE` all choose Swedish. A missing or unknown
-language gives HTTP 400 with the same list of codes as the startup log.
+Send one code per recording. Case is ignored. Dialects and scripts such as
+`zh-Hant` and `no-Nynorsk` (`nn`) take priority. Otherwise the first part
+wins, so `sv-SE` gives `sv`. Missing or unknown codes give HTTP 400 with
+the startup list. English uses `en-ru-uk`, Bengali `gu-bn-pa-si-or-as`.
 
-The supplied model has 75 base codes.
+The model has 75 base codes.
 
     af am ar as az ba be bg bn bs ckb cs da de el en es et fa fi
     fr gu he hi hr hu hy id is it ja ka kk km kn ko ku ky lo lt
@@ -76,19 +75,21 @@ It also accepts these spellings and variants.
 | Answer | 8 MB each, 24 MB together |
 | Calls in memory | 52 MB together plus 1 MB for small requests |
 | Waiting | Four places plus four for short calls. 30 seconds for short, 120 for long |
-| Connections | 24. Send within 60 seconds with no pause over 5, read within 60 with no pause over 10 |
+| Connections | 21 sustained, 3 spare. Send in 60 s with gaps up to 5 s, read in 60 s with gaps up to 10 s |
 
-Recordings up to five seconds go first. A FLAC without a sample count joins the long queue. With two or more threads one call can run beside a long one. On one thread the next call waits for the current one. The detector looks for pauses to cut pieces of up to 25 seconds. Each can hear two seconds before and 1.52 seconds after it. Speech missed for at least 1.4 seconds gets another hearing.
+One thread runs one worker. Two or more run two, only one for long calls.
+Recordings up to five seconds go first. FLAC without a sample count queues
+as long. Pieces up to 25 s hear 2 s before and 1.52 s after. Missed speech
+of at least 1.4 s gets another hearing.
 
-`/metrics` counts completed recordings in `hagel_calls_total` and their seconds rounded up per recording in `hagel_seconds_total`. See [hagel](../README.md) for settings, probes and logs.
+`/metrics` reports `hagel_calls_total` and `hagel_seconds_total` (rounded
+up per recording). See [hagel](../README.md) for settings, probes and logs.
 
 ## Time and memory
 
-We joined 20 English recordings in order, repeated them and cut 16 kHz mono
-FLACs to length. These are single curl calls from upload through the last
-byte of the JSON answer on loopback. The native release server ran with four
-threads on CPUs 2–5 of an Intel Core Ultra 9 285H. The machine was shared.
-Its one-minute load average ranged from 14.1 to 15.2 at request boundaries.
+Earlier native build, four threads on CPUs 2–5 of a shared Intel Core Ultra
+9 285H, one-minute load 14.1–15.2. Curl timed upload through final JSON on
+loopback for 20 English clips repeated as 16 kHz mono FLAC.
 
 | Speech | Alone | Three calls together |
 |---|---:|---:|
@@ -97,26 +98,18 @@ Its one-minute load average ranged from 14.1 to 15.2 at request boundaries.
 | 10 minutes | 9.35 s | 31.11 s |
 | 30 minutes | 28.20 s | 23.59 s |
 
-For the last column we started the 30-minute, 10-minute and five-second
-calls 150 ms apart in that order. The second long call spent 23.43 seconds
-in the queue. The short call ran alongside the first.
+Concurrent calls started 150 ms apart, longest first. The second waited
+23.43 s. The short call ran alongside the first.
 
-Linux recorded a peak resident size of 359 MiB. The two read-only mappings
-held about 46 MiB of GGUF pages at that point, leaving about 313 MiB.
-The system can discard clean model pages and read them back. We count
-everything else against the pod, including the detector and audio buffers.
-An earlier run peaked at 391 MiB including the model.
+Linux can reclaim clean model pages (46 of 359 MiB at peak). Switching
+languages raised anonymous memory to 392 MiB. [deploy.yaml](deploy.yaml)
+requests 448 MiB and limits memory to 1 GiB. The test allows 202 MB for
+buffers, 23 MB for sockets, 316 MB for decoding and 320 MiB for recognition,
+leaving over 180 MiB for the detector, runtime and other allocations.
 
-[deploy.yaml](deploy.yaml) requests 384 MiB to leave room above the measured
-working memory. The 1 GiB limit also covers calls larger than those tested.
-The memory test budgets 202 MB for request and reply buffers, 23 MB for
-connections, 316 MB for both decoders and 320 MiB for recognition
-(256 MiB for a long piece and 56 MiB for a short one). That leaves over
-180 MiB for the runtime, detector and other allocations.
+## Speech test
 
-## Test the server
-
-With the local `known/recordings/{sv,en,zh}` fixtures, curl, jq and ffmpeg,
-run `./tinyasr/test.sh` from the workspace root after building. It starts
-its own server and checks transcripts, word times, subtitles, switching
-languages and a caller hanging up.
+From [FLEURS](https://huggingface.co/datasets/google/fleurs/tree/70bb2e84b976b7e960aa89f1c648e09c59f894dd/data)
+extract the WAVs named in [tests.blood](tests.blood) from
+`{sv_se,en_us,cmn_hans_cn}/audio/test.tar.gz` into
+`known/recordings/{sv,en,zh}/` respectively. Run `blood test --release -k FLEURS`.

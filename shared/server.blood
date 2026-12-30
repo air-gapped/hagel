@@ -216,7 +216,8 @@ pub fn open_pool(workers: u64, about: About) -> http.WorkerPool needs { std.task
     // Both the usual and the extra short places can go to the pool.
     // When only waiting calls count, the pool takes one per worker.
     let active = if about.queue_waiting_only { workers } else { about.limits.queue + about.limits.short_queue }
-    http.WorkerPool.new(http.WorkerConfig { offload: http.OffloadOptions { max_in_flight: active }, workers, max_response_bytes: about.response_bytes })?
+    // The pool counts serialized headers as well as the response body.
+    http.WorkerPool.new(http.WorkerConfig { offload: http.OffloadOptions { max_in_flight: active }, workers, max_response_bytes: about.response_bytes + 4096 })?
 }
 
 pub fn serve(free: std.sync.Mutex<Vec<std.ReadMap>>, from: u64, to: u64, about: About) -> u8 needs { std.sys.Host, std.os.Libc, http.SseHub, http.PipeLane, std.tasks.Tasks, Work, Sockets, Classify } fails { std.sys.IoError, http.RouteConflict } {
@@ -285,6 +286,7 @@ layer QueueTestKinds: Classify {
 layer QueueTestWork(gate: std.sync.Channel<u8>): Work {
     fn answer(_model: [u8], _path: str, req: http.Request, _call: Call) -> Done {
         if req.body_bytes() == b"x" { let _ = gate.recv() ?? 0 }
+        if req.body_bytes() == b"y" { return Done { reply: http.Response.text(200, "a".repeat(4096)) } }
         Done { reply: http.Response.text(200, "ok\n") }
     }
 }
@@ -375,7 +377,7 @@ fn check_short_queue(refuse: bool) needs { std.sys.Host, std.os.Libc, Sockets, s
                 let log = std.sys.Stdio.Capture.stdout_text()?
                 assert std.text.split(log, "\"path\":\"/call\",\"status\":503,").len() == 2
             } else {
-                assert two.starts_with("HTTP/1.1 200 ")
+                assert two.starts_with("HTTP/1.1 200 ") && two.ends_with("a".repeat(4096))
             }
             assert big.starts_with("HTTP/1.1 413 ") && big.contains("\"param\":\"documents\"")
         }

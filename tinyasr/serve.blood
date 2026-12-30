@@ -60,7 +60,7 @@ pub fn parallelism(threads: u64) -> u64 {
     std.num.min(threads, (ENGINE_ROOM - short) / std.num.max(1, long))
 }
 
-pub fn about(sum: str, width: u64, codes: Vec<str>) -> hagel.About {
+pub fn about(sum: str, width: u64, codes: Vec<str>, threads: u64 = 1) -> hagel.About {
     hagel.About {
         name: NAME, origin: "TelegramMessenger/TinyASR", owner: "TelegramMessenger", file: MODEL_FILE,
         sha256: sum.clone(), format: "GGUF", license: "Apache-2.0", version: "0.1.0",
@@ -68,7 +68,7 @@ pub fn about(sum: str, width: u64, codes: Vec<str>) -> hagel.About {
         refusal_param: "file", queue_waiting_only: true, max_workers: 2, short_first: true,
         body_refusal: .Some(("{\"error\":{\"message\":\"a call may hold 25 MB (25,000,000 bytes). Received ", " bytes\",\"type\":\"invalid_request_error\",\"param\":\"file\",\"code\":null}}")),
         start_fields: ",\"model_revision\":\"$REVISION\",\"languages\":${std.json.encode(codes.clone())}",
-        limit_fields: ",\"seconds\":$MAX_SECONDS,\"short_seconds\":$SHORT_SECONDS,\"flac_expanded_bytes\":$EXPAND,\"workers\":2,\"pieces\":$width,\"piece_work_bytes\":${work_bytes(30)},\"short_work_bytes\":${work_bytes(SHORT_SECONDS)},\"answer_bytes\":$ANSWER",
+        limit_fields: ",\"seconds\":$MAX_SECONDS,\"short_seconds\":$SHORT_SECONDS,\"flac_expanded_bytes\":$EXPAND,\"workers\":${std.num.min(threads, 2)},\"sustained_connections\":21,\"spare_connections\":3,\"pieces\":$width,\"piece_work_bytes\":${work_bytes(30)},\"short_work_bytes\":${work_bytes(SHORT_SECONDS)},\"answer_bytes\":$ANSWER",
         limits: hagel.Limits {
             body: 25_000_000, all: 52_000_000, short: 1_000_000, answers: 24_000_000,
             stop_ms: 5_000, call_ms: 60_000, answer_ns: 60_000_000_000, read_ns: 10_000_000_000,
@@ -109,10 +109,15 @@ fn answer(e: Engine, b: [u8], vad: tinyasr.vad.Vad, codes: Vec<str>, width: u64,
         hagel.WrongSound { say } => return rejected(hagel.wrong(say, "file"))
     }
     let words: Vec<Word> = []
-    transcribe(e, b, vad, x, o.lang, width, call) { _a, _end, ws => for w in ws { words.push(w.clone()) } }
+    let l = rules(e, o.lang)
+    transcribe(e, b, vad, x, o.lang, width, call) { _a, _end, ws =>
+        let n = words.len()
+        for w in ws { words.push(w.clone()) }
+        if ws.len() > 0 && (n == 0 || tinyasr.text.is_end(words[n - 1].text, l)) { words[n].text = tinyasr.text.cap(words[n].text) }
+    }
     if call.gone() { return hagel.Done { reply: http.Response.status(499), error: hagel.HUNG_UP } }
     let seconds = x.len().to_f64() / 16000.0
-    let reply = render(words, o, seconds)
+    let reply = render(words, o, seconds, l)
     if hagel.answer_length(reply) > ANSWER {
         return hagel.Done { reply: hagel.refuse(413, hagel.wrong("the answer exceeds $ANSWER bytes. Split the recording.", "file")) }
     }

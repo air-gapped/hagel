@@ -6,6 +6,6 @@ SHA-256 d692aeda6fcf5b6d4d4f49a0f31e598599c709c017ba6302f2af6a89724a8add
 
 silero_vad.onnx
 Silero VAD
-https://github.com/snakers4/silero-vad
+https://github.com/snakers4/silero-vad/blob/63d4a2a7bfce8cd9bb39ed8fa0afcb5236d73e01/src/silero_vad/data/silero_vad.onnx
 MIT (THIRD-PARTY.md)
 SHA-256 f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31

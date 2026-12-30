@@ -69,7 +69,8 @@ fn pieces(speech: [bool], from: u64, to: u64) -> Vec<(u64, u64)> {
             let (best, run, chosen) = (0u64, 0u64, limit)
             for i in a + long * 4 / 5..limit {
                 run = if speech[i] { 0 } else { run + 1 }
-                if run > best { best = run; chosen = i + 1 - run / 2 }
+                // The detector can wake late. Give the next voice two thirds of the pause.
+                if run > best { best = run; chosen = i + 1 - run * 2 / 3 }
             }
             chosen
         }
@@ -93,10 +94,10 @@ fn window(speech: [bool], a: u64, end: u64, retry: bool) -> (u64, u64) {
 test "pieces are cut at the longest silence" {
     let s: Vec<bool> = []
     for i in 0..1500u64 { s.push(i >= 100 && !(i >= 400 && i < 410) && !(i >= 500 && i < 530) && i < 1400) }
-    assert pieces(s, 0, s.len()) == [(0, 515), (515, 1112), (1112, 1500)]
+    assert pieces(s, 0, s.len()) == [(0, 510), (510, 1112), (1112, 1500)]
     assert pieces(s, 0, 400) == [(0, 400)]
     assert skipped([], s, 40, 400) == [(0, 40, 400)]
-    assert skipped([], s, 40, s.len()) == [(0, 40, 515), (0, 515, 1112), (0, 1112, 1500)]
+    assert skipped([], s, 40, s.len()) == [(0, 40, 510), (0, 510, 1112), (0, 1112, 1500)]
     assert pieces([false, false], 0, 2) == []
 }
 

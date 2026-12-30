@@ -32,8 +32,8 @@ spec:
           ports:
             - { name: http, containerPort: 8080 }
           resources:
-            # About 313 MiB at peak after reclaiming GGUF pages. See README for the full queue budget.
-            requests: { cpu: "4", memory: 384Mi }
+            # Up to 392 MiB of anonymous memory after switching languages.
+            requests: { cpu: "4", memory: 448Mi }
             limits: { cpu: "4", memory: 1024Mi }
           readinessProbe:
             httpGet: { path: /health, port: http }

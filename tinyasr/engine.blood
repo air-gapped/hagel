@@ -91,40 +91,28 @@ fn recognize(e: Engine, b: [u8], sound: [f32], speech: [bool], lang: str, gone: 
     out
 }
 
-fn rules(lang: str) -> tinyasr.langs.Lang {
-    let l = tinyasr.langs.Lang.new(lang)
-    if lang == "zh" || lang == "zh-Hans" || lang == "zh-Hant" {
-        l.full_stop = "。"
-        l.ends = "。？！"
-        l.trim = "，、；："
-        l.open_quote = if lang == "zh-Hant" { "「" } else { "“" }
-        l.close_quote = if lang == "zh-Hant" { "」" } else { "”" }
-    }
-    if lang == "ja" || lang == "yue" { l.full_stop = "。"; l.ends = "。？！"; l.trim = "，、；：" }
-    if lang == "am" { l.full_stop = "።"; l.ends = "።፧"; l.trim = "፣፤" }
-    if lang == "my" { l.full_stop = "။"; l.ends = "။"; l.trim = "၊" }
-    if lang == "bn" || lang == "as" || lang == "or" || lang == "pa" { l.full_stop = "।"; l.ends = "।" }
-    if lang == "km" { l.full_stop = "។"; l.open_quote = "“"; l.close_quote = "”" }
-    if lang == "pl" || lang == "cs" || lang == "sk" { l.open_quote = "„"; l.close_quote = if lang == "pl" { "”" } else { "“" } }
-    if lang == "hi-Deva" || lang == "mr-Deva" { l.full_stop = "।"; l.ends = "।" }
-    if lang == "ur" { l.full_stop = "۔"; l.ends = "۔" }
-    l
+fn rules(e: Engine, lang: str) -> tinyasr.langs.Lang {
+    for r in e.routes { if lang == r.code { return e.models[r.model].langs[r.lang].clone() } }
+    tinyasr.langs.Lang.new(lang)
 }
 
-pub fn write_out(words: [Word], lang: str) -> str {
-    if words.len() == 0 { return "" }
+/// Byte offsets in the finished text let subtitles share its punctuation and quotes.
+pub fn write_out(words: [Word], l: tinyasr.langs.Lang) -> (str, Vec<u64>) {
+    let offsets: Vec<u64> = [0]
+    if words.len() == 0 { return ("", offsets) }
     let all = words.to_vec()
-    let l = rules(lang)
     all[0].text = tinyasr.text.cap(all[0].text)
     let n = all.len() - 1
     if !tinyasr.text.is_end(all[n].text, l) { all[n].text = "${tinyasr.text.trim_trail(all[n].text, l)}${l.full_stop}" }
     let out = ""
     for w in tinyasr.text.balance_quotes(all) {
-        if w.text == "" { continue }
-        if out.len() > 0 && !w.join { out.push(" ") }
-        out.push(tinyasr.text.show_quotes(w.text, l))
+        if w.text != "" {
+            if out.len() > 0 && !w.join { out.push(" ") }
+            out.push(tinyasr.text.show_quotes(w.text, l))
+        }
+        offsets.push(out.len())
     }
-    out
+    (out, offsets)
 }
 
 fn language(code: str) -> str {
@@ -218,7 +206,7 @@ fn search(m: tinyasr.model.Model, file: [u8], fb: tinyasr.fbank.Fbank, sound: [f
     let first = 0u64
     let ctx = 0u64
     let from = 0u64
-    let capital = true
+    let capital = false
     let l = m.langs[k]
     while first < n {
         let v = speech[std.num.min(first, speech.len())..std.num.min(n, speech.len())]
