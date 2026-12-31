@@ -2,7 +2,7 @@
 
 Put the 38 uncompressed `.tzf` files from the [pinned TinyASR revision](../MODEL)
 together in `models/tinyasr/`, with names such as `en-es-it-pt.tzf`.
-From the workspace root with Blood 0.0.27, run
+From the workspace root with Blood 0.0.28, run
 
     mkdir -p dist
     blood build tinyasr_converter.main --release -o dist/tinyasr-converter

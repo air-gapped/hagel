@@ -75,7 +75,7 @@ All pods pass the Pod Security level `restricted`. They run without root, extra 
 
 ## Build
 
-Use Blood 0.0.27, clang and a folder with musl's headers and libraries. To make that folder on Linux x86-64, unpack [musl](https://musl.libc.org/) and run `./configure --prefix=/path/to/musl --disable-shared && make && make install` in its source tree. Set `BLOOD_MUSL_SYSROOT` to that prefix, which now holds `include/` and `lib/`.
+Use Blood 0.0.28, clang and a folder with musl's headers and libraries. To make that folder on Linux x86-64, unpack [musl](https://musl.libc.org/) and run `./configure --prefix=/path/to/musl --disable-shared && make && make install` in its source tree. Set `BLOOD_MUSL_SYSROOT` to that prefix, which now holds `include/` and `lib/`.
 
 Get the model files listed on the program's page. Run from the workspace root and use its folder name as PROGRAM.
 
