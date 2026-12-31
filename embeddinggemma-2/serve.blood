@@ -483,29 +483,30 @@ pub layer EmbeddingHandler(model: hagel.Model, tokenizer: Tokenizer, ffmpeg_path
 priv const SERVER_BYTES_BESIDE_FFMPEG: u64 = 2300 << 20
 
 pub fn serve(free_maps: std.sync.Mutex<Vec<std.ReadMap>>, model_range: ModelRange, model: hagel.Model, tokenizer: Tokenizer) -> u8 needs { hagel.Decoder, LocalHost, hagel.LocalIO, hagel.MediaSource, std.sys.Host, tls.Tls, std.os.Libc, hagel.LingerOption, http.SseHub, http.PipeLane, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
-    let ffmpeg_setting: Option<str> = if model.has_media { std.sys.Env.var("HAGEL_FFMPEG") } else { .None }
-    let ffmpeg_log_fields = ""
-    if ffmpeg_setting is .Some(path) {
-        ffmpeg_log_fields = hagel.check_ffmpeg_and_get_log_fields(path, SERVER_BYTES_BESIDE_FFMPEG) catch {
+    let settings: Vec<hagel.Setting> = []
+    let (ffmpeg_path, ffmpeg_log_fields, media_root, fetch_config) = ("", "", "", hagel.FetchConfig {})
+    if model.has_media {
+        let ffmpeg = hagel.read_setting("HAGEL_FFMPEG", mut settings)
+        ffmpeg_path = ffmpeg.value
+        if ffmpeg.is_set { ffmpeg_log_fields = hagel.check_ffmpeg_and_get_log_fields(ffmpeg_path, SERVER_BYTES_BESIDE_FFMPEG) catch {
             hagel.Refusal { message, .. } => {
-                hagel.log_error("cannot use HAGEL_FFMPEG=$path: $message.")
+                hagel.log_error("cannot use HAGEL_FFMPEG=$ffmpeg_path: $message.")
                 return 2
             }
-        }
+        } }
+        media_root = hagel.read_setting("HAGEL_MEDIA_PATH", mut settings).value
+        fetch_config = hagel.FetchConfig.from_env(mut settings)
     }
-    let ffmpeg_path = ffmpeg_setting ?? ""
     let config = program_config(model.has_media, limits_for(model.has_media), ffmpeg_path)
     config.comma_led_start_log_json.push(ffmpeg_log_fields)
-    let media_root = if model.has_media { std.sys.Env.var("HAGEL_MEDIA_PATH") ?? "" } else { "" }
     let media_folder_fd = if media_root.len() > 0 { LocalHost.open_folder(media_root) } else { -1i32 }
     if media_root.len() > 0 && media_folder_fd < 0 {
         hagel.log_error("HAGEL_MEDIA_PATH needs an absolute directory and kernel support for openat2")
         return 2
     }
     defer { if media_folder_fd >= 0 { LocalHost.close(media_folder_fd) } }
-    let fetch_config = if model.has_media { hagel.FetchConfig.from_env() } else { hagel.FetchConfig {} }
     fetch_config.max_calls_fetching = max_calls_fetching(std.tasks.Tasks.width())
     provide { EmbeddingHandler(model, tokenizer, ffmpeg_path, media_root, media_folder_fd, fetch_config), EmbeddingCallClassifier(model.has_media) } {
-        hagel.serve_from_environment(free_maps, model_range.start, model_range.end, config)?
+        hagel.serve_from_environment(free_maps, model_range.start, model_range.end, config, mut settings)?
     }
 }

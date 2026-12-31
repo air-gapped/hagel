@@ -28,19 +28,19 @@ priv fn with_origins(trial: Trial) needs { std.sys.Host, std.tasks.Tasks, tls.Tl
         let (settings, other) = provide { std.sys.Env.Test, std.sys.TlsRoots.Test, std.sys.MemFs() } {
             std.sys.Env.Test.set("HAGEL_MEDIA_HOSTS", "$plain,$secure")
             std.sys.TlsRoots.Test.set_pem(tls.cert_pem(root))
-            assert FetchConfig.from_env().trusted_roots.len() == 1
+            assert FetchConfig.from_env(mut []).trusted_roots.len() == 1
             std.sys.Fs.write("/root.pem", tls.cert_pem(root))?
             let wrong = tls.cert_ca_p256(tls.CertAuthority { common_name: "other", key: [4; 32], serial: [4; 16], validity })?
             std.sys.Fs.write("/wrong.pem", tls.cert_pem(wrong))?
             std.sys.Env.Test.set("SSL_CERT_FILE", "/wrong.pem")
-            let other = FetchConfig.from_env()
+            let other = FetchConfig.from_env(mut [])
             assert other.trusted_roots.len() == 1
             std.sys.TlsRoots.Test.set_pem(b"")
             std.sys.Env.Test.set("SSL_CERT_FILE", "/root.pem")
-            assert FetchConfig.from_env().trusted_roots.len() == 1
+            assert FetchConfig.from_env(mut []).trusted_roots.len() == 1
             std.sys.Env.Test.set("SSL_CERT_FILE", "/missing.pem")
             std.sys.Env.Test.set("HAGEL_MEDIA_CA", "/root.pem")
-            (FetchConfig.from_env(), move other)
+            (FetchConfig.from_env(mut []), move other)
         }
         match trial {
             .EveryReply => check_every_reply(plain, "https://$secure", settings, other, traffic_lock, calls_fetching)?

@@ -39,18 +39,19 @@ pub fn main() fails { std.sys.IoError } {
             return std.sys.Process.exit(2)
         }
         let codes = languages(engine, true)
-        let guesser = LanguageGuesser.new(engine, std.sys.Env.var("HAGEL_LANGUAGES") ?? "", program[finder_from..finder_to]) catch {
+        let settings: Vec<hagel.Setting> = []
+        let guesser = LanguageGuesser.new(engine, hagel.read_setting("HAGEL_LANGUAGES", mut settings).value, program[finder_from..finder_to]) catch {
             refusal => {
                 hagel.log_error("${refusal.param}: ${refusal.message}")
                 hagel.close_maps(move program_maps)
                 return std.sys.Process.exit(2)
             }
         }
-        let ffmpeg_path = std.sys.Env.var("HAGEL_FFMPEG")
+        let ffmpeg = hagel.read_setting("HAGEL_FFMPEG", mut settings)
         let config = program_config(model_sha256, pieces_at_once, codes, threads)
-        if ffmpeg_path is .Some(path) {
-            let fields = hagel.check_ffmpeg_and_get_log_fields(path, 1_000_000_000) catch { refusal => {
-                hagel.log_error("cannot use HAGEL_FFMPEG=$path: ${refusal.message}.")
+        if ffmpeg.is_set {
+            let fields = hagel.check_ffmpeg_and_get_log_fields(ffmpeg.value, 1_000_000_000) catch { refusal => {
+                hagel.log_error("cannot use HAGEL_FFMPEG=${ffmpeg.value}: ${refusal.message}.")
                 hagel.close_maps(move program_maps)
                 return std.sys.Process.exit(2)
             } }
@@ -59,7 +60,7 @@ pub fn main() fails { std.sys.IoError } {
         }
         let free_maps = std.sync.Mutex.new(move program_maps)
         let exit_code = try {
-            provide { Transcriptions(engine, vad, codes, pieces_at_once, guesser, ffmpeg_path ?? ""), SoundCallClassifier } { hagel.serve_from_environment(free_maps, model_from, model_to, config)? }
+            provide { Transcriptions(engine, vad, codes, pieces_at_once, guesser, ffmpeg.value), SoundCallClassifier } { hagel.serve_from_environment(free_maps, model_from, model_to, config, mut settings)? }
         } catch {
             std.sys.IoError { kind, path } => {
                 hagel.log_error("cannot serve. ${std.sys.IoError { kind, path: path.clone() }}")

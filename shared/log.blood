@@ -42,13 +42,13 @@ pub fn log_error(message: str) needs { std.sys.Clock, std.sys.Stdio } {
     log_line.write()
 }
 
-priv struct Setting { name: str, value: str, is_set: bool }
+pub struct Setting { pub name: str, pub value: str, pub is_set: bool }
 
-priv fn read_setting(name: str, default: str) -> Setting needs { std.sys.Env } {
-    match std.sys.Env.var(name) {
-        .Some(value) => Setting { name: name.clone(), value, is_set: true }
-        .None => Setting { name: name.clone(), value: default.clone(), is_set: false }
-    }
+pub fn read_setting(name: str, mut settings_for_start_log: Vec<Setting>, default: str = "") -> Setting needs { std.sys.Env } {
+    let value = std.sys.Env.var(name)
+    let setting = Setting { name: name.clone(), is_set: value is .Some(_), value: value ?? default }
+    settings_for_start_log.push(setting.clone())
+    setting
 }
 
 priv fn log_server_start(settings: [Setting], threads: u64, config: ProgramConfig, max_calls_and_long_calls: (u64, u64), memory_limit_bytes: Option<u64>) needs { std.sys.Clock, std.sys.Stdio } {

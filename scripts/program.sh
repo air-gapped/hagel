@@ -8,6 +8,7 @@ program_folders() {
 
 # Advice and code that only tests use stop it too, though blood lint ends with 0 on both.
 lint_strictly() {
+    ! git grep -nE 'Env\.var\(|os\.env\(' -- '*.blood' ':!shared/log.blood' >&2 || { echo "read a setting with hagel.read_setting, which notes it for the start log" >&2; return 1; }
     lint_report=$(blood lint --dead --format=compact 2>&1) || :
     case $lint_report in
     "ok: 0 lint findings"*"total: 0 dead "*", 0 only tests use it "*) ;;

@@ -36,7 +36,6 @@ pub struct ProgramConfig {
     pub short_calls_first: bool = false
     pub memory_needs: Option<MemoryNeeds> = .None
     pub counter_names_and_help: Vec<(str, str)> = []
-    pub setting_names: Vec<str> = []
     pub comma_led_start_log_json: str = ""
     pub comma_led_limits_log_json: str = ""
     pub limits: Limits
@@ -231,13 +230,12 @@ pub fn open_worker_pool(workers: u64, config: ProgramConfig) -> http.WorkerPool 
     http.WorkerPool.new(http.WorkerConfig { offload: http.OffloadOptions { max_in_flight: max_calls_in_pool }, workers, max_response_bytes: config.max_answer_bytes + MAX_RESPONSE_HEAD_BYTES })?
 }
 
-pub fn serve_from_environment(free_maps: std.sync.Mutex<Vec<std.ReadMap>>, model_start: u64, model_end: u64, config: ProgramConfig) -> u8 needs { std.sys.Host, std.os.Libc, http.SseHub, http.PipeLane, std.tasks.Tasks, CallHandler, LingerOption, CallClassifier } fails { std.sys.IoError, http.RouteConflict } {
+pub fn serve_from_environment(free_maps: std.sync.Mutex<Vec<std.ReadMap>>, model_start: u64, model_end: u64, config: ProgramConfig, mut settings: Vec<Setting>) -> u8 needs { std.sys.Host, std.os.Libc, http.SseHub, http.PipeLane, std.tasks.Tasks, CallHandler, LingerOption, CallClassifier } fails { std.sys.IoError, http.RouteConflict } {
     // Not HAGEL_PORT: Kubernetes sets that itself, to tcp://…, when a Service is called hagel.
-    let listen_ip = read_setting("HAGEL_LISTEN", "127.0.0.1")
-    let listen_port = read_setting("HAGEL_LISTEN_PORT", "8080")
+    let listen_ip = read_setting("HAGEL_LISTEN", mut settings, "127.0.0.1")
+    let listen_port = read_setting("HAGEL_LISTEN_PORT", mut settings, "8080")
     // Blood itself reads BLOOD_THREADS. Here it is only shown.
-    let settings: Vec<Setting> = [listen_ip.clone(), listen_port.clone(), read_setting("BLOOD_THREADS", "")]
-    for name in config.setting_names { settings.push(read_setting(name, "")) }
+    let _ = read_setting("BLOOD_THREADS", mut settings)
     let ip = std.sys.Ipv4Addr.parse(listen_ip.value) catch {
         _ => {
             log_error("HAGEL_LISTEN needs one IPv4 address")

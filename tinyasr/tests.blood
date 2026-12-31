@@ -1,9 +1,5 @@
 namespace tinyasr
 
-test "the start log is told of the settings TinyASR reads" {
-    assert program_config("", 1, []).setting_names == ["HAGEL_LANGUAGES", "HAGEL_FFMPEG"]
-}
-
 test "the start log and the metrics name what they count" {
     let config = program_config("", 1, [])
     for name in ["recording_seconds", "short_recording_seconds", "pieces_at_once", "piece_work_bytes", "short_piece_work_bytes"] { assert config.comma_led_limits_log_json.contains("\"$name\":") }

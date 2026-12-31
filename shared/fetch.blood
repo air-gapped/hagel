@@ -8,16 +8,15 @@ pub struct FetchConfig {
     pub idle_timeout_ms: u64 = 3_000
 }
 
-pub fn FetchConfig.from_env() -> FetchConfig needs { std.sys.Env, std.sys.TlsRoots, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process } {
-    let allowed_hosts = std.sys.Env.var("HAGEL_MEDIA_HOSTS") ?? ""
+pub fn FetchConfig.from_env(mut settings: Vec<Setting>) -> FetchConfig needs { std.sys.Env, std.sys.TlsRoots, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process } {
+    let allowed_hosts = read_setting("HAGEL_MEDIA_HOSTS", mut settings).value
+    let certificates_for_media = read_setting("HAGEL_MEDIA_CA", mut settings)
+    let certificates_for_all = read_setting("SSL_CERT_FILE", mut settings)
     if allowed_hosts.split(",").any({ host => host.trim() != "" && !host.trim().starts_with("http://") }) {
-        let certificates_setting = if std.sys.Env.var("HAGEL_MEDIA_CA") is .Some(_) { "HAGEL_MEDIA_CA" } else { "SSL_CERT_FILE" }
-        let trusted_roots = match std.sys.Env.var(certificates_setting) {
-            .Some(path) => tls.TrustStore.from_pem(std.sys.Fs.read(path) ?? []) ?? tls.TrustStore.new()
-            .None => tls.TrustStore.system() ?? tls.TrustStore.new()
-        }
+        let certificates = if certificates_for_media.is_set { certificates_for_media } else { certificates_for_all }
+        let trusted_roots = if certificates.is_set { tls.TrustStore.from_pem(std.sys.Fs.read(certificates.value) ?? []) ?? tls.TrustStore.new() } else { tls.TrustStore.system() ?? tls.TrustStore.new() }
         if trusted_roots.len() == 0 {
-            log_error("HTTPS media needs trusted certificates. Set $certificates_setting to a valid PEM file (HAGEL_MEDIA_CA takes precedence).")
+            log_error("HTTPS media needs trusted certificates. Set ${certificates.name} to a valid PEM file (HAGEL_MEDIA_CA takes precedence).")
             std.sys.Process.exit(2)
             return FetchConfig {}
         }
