@@ -20,7 +20,7 @@ unpack() {
 }
 
 if [ ! -d "$blood" ]; then
-    unpack 6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b \
+    unpack 9b79537d6096747979ea1d63d92a14aacd4a041ab8e1b4c6e8e74329ab421083 \
         "https://github.com/anomalyco/blood/releases/download/v$version/blood-$version-linux-x86_64.tar.gz" "$blood"
     mv "$blood.new" "$blood"
 fi

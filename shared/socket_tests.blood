@@ -99,7 +99,7 @@ priv fn storm_caller(port: u16, kind: CallerKind, number: u64) -> StormCaller ne
     StormCaller { kind, fd: std.os.into_raw(move fd), number, born_ns: std.sys.Clock.now(), got: std.bytes.Bytes.new() }
 }
 
-priv fn StormCaller.take_turn_and_tell_if_busy(mut caller: StormCaller, junk: [u8], mut tally: StormTally) -> bool needs { std.sys.Net, std.sys.Clock } {
+priv fn StormCaller.take_turn_and_tell_if_busy(mut caller: StormCaller, junk: [u8], mut tally: StormTally) -> bool needs { std.sys.Net, std.sys.Clock, std.os.Libc } {
     let age_ms = (std.sys.Clock.now() - caller.born_ns) / 1_000_000
     if caller.kind == .HangsUp { return false }
     if caller.kind == .ReadsNothing && age_ms < 600 { return true }
@@ -133,7 +133,7 @@ priv fn StormCaller.take_turn_and_tell_if_busy(mut caller: StormCaller, junk: [u
     }
 }
 
-priv fn storm(handle: http.ServerHandle) -> StormTally needs { std.sys.Net, std.sys.Clock, LingerOption } fails { std.sys.IoError } {
+priv fn storm(handle: http.ServerHandle) -> StormTally needs { std.sys.Net, std.sys.Clock, LingerOption, std.os.Libc } fails { std.sys.IoError } {
     defer handle.shutdown()
     let kinds: Vec<CallerKind> = [.Ordinary, .NeverEnds, .SaysNothing, .Ordinary, .StopsInBody, .HangsUp, .Ordinary, .SaysNothing, .ReadsNothing, .StopsInBody]
     let junk = std.bytes.of_str("x".repeat(65_536))

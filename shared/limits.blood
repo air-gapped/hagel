@@ -433,7 +433,7 @@ pub layer LimitedNet(traffic_lock: std.sync.Mutex<Traffic>, meters: Meters, call
 
 priv const DISCARD_BYTES_PER_TICK: u64 = 262_144
 
-priv fn still_open_after_discard(raw_fd: i32, mut discarded: std.bytes.Bytes) -> bool needs { std.sys.Net } {
+priv fn still_open_after_discard(raw_fd: i32, mut discarded: std.bytes.Bytes) -> bool needs { std.sys.Net, std.os.Libc } {
     let fd = std.os.from_raw(raw_fd)
     discarded.clear()
     let still_open = try { std.sys.Net.recv_upto(fd, mut discarded, DISCARD_BYTES_PER_TICK)? > 0 } catch { std.sys.IoError { kind, .. } => kind == .WouldBlock }

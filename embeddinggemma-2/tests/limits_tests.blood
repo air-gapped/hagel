@@ -137,7 +137,7 @@ test "all bodies together have a ceiling, and short calls are answered below it"
     }
 }
 
-fn begin_many_small_calls(port: u16) -> str needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+fn begin_many_small_calls(port: u16) -> str needs { std.sys.Net, std.sys.Clock, std.os.Libc } fails { std.sys.IoError } {
     let unfinished_calls: Vec<i32> = []
     for _ in 0..30 {
         let call = connect(port)?
@@ -268,7 +268,7 @@ test "bodies that wait are counted too" {
 
 fn body_of_long_call() -> str { "{\"input\":\"${"word ".repeat(400)}\"}" }
 
-fn send_many_long_calls(port: u16) -> str needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+fn send_many_long_calls(port: u16) -> str needs { std.sys.Net, std.sys.Clock, std.os.Libc } fails { std.sys.IoError } {
     let long_calls: Vec<i32> = []
     for _ in 0..3 { long_calls.push(std.os.into_raw(send_embeddings_call(port, body_of_long_call())?)) }
     pause_ms(300)
@@ -295,7 +295,7 @@ test "long calls never hold all workers" {
     }
 }
 
-fn hang_up_on_three_calls(port: u16) -> str needs { std.sys.Net, std.sys.Clock, hagel.LingerOption } fails { std.sys.IoError } {
+fn hang_up_on_three_calls(port: u16) -> str needs { std.sys.Net, std.sys.Clock, hagel.LingerOption, std.os.Libc } fails { std.sys.IoError } {
     let calls: Vec<i32> = []
     for _ in 0..3 { calls.push(std.os.into_raw(send_embeddings_call(port, body_of_1000_tokens())?)) }
     pause_ms(100)
@@ -379,7 +379,7 @@ test "an answer read too slowly has an end" {
     }
 }
 
-fn connect_and_say_nothing(port: u16) -> str needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+fn connect_and_say_nothing(port: u16) -> str needs { std.sys.Net, std.sys.Clock, std.os.Libc } fails { std.sys.IoError } {
     let long_call_at_work = send_embeddings_call(port, body_of_long_call())?
     defer std.sys.Net.close_quiet(move long_call_at_work)
     let start_ns = std.sys.Clock.now()
@@ -529,7 +529,7 @@ test "a call that still arrives does not give way to connections without one" {
     }
 }
 
-fn leave_40_bodies_unfinished(port: u16) -> str needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+fn leave_40_bodies_unfinished(port: u16) -> str needs { std.sys.Net, std.sys.Clock, std.os.Libc } fails { std.sys.IoError } {
     let unfinished_calls: Vec<i32> = []
     for _ in 0..40 {
         let call = connect(port)?
@@ -810,7 +810,7 @@ fn connect_and_accept(listener: std.os.Fd) -> (i32, i32) needs { std.sys.Net, st
     (caller, std.os.into_raw(std.sys.Net.accept_nonblocking(listener)?))
 }
 
-fn problem_with_time_until_closed(traffic_lock: std.sync.Mutex<hagel.Traffic>, server_raw_fd: i32) -> str needs { std.sys.Net, std.sys.Clock, http.Ticker } {
+fn problem_with_time_until_closed(traffic_lock: std.sync.Mutex<hagel.Traffic>, server_raw_fd: i32) -> str needs { std.sys.Net, std.sys.Clock, http.Ticker, std.os.Libc } {
     std.sys.Net.close_quiet(std.os.from_raw(server_raw_fd))
     let _ = http.Ticker.on_tick(0)
     if traffic_lock.with({ mut traffic => traffic.connections.len() }) != 1 { return "it was closed at once" }

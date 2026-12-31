@@ -125,7 +125,7 @@ priv layer ReportFdOfEachCall(fds: std.sync.Channel<i32>): CallHandler {
 priv const CALL_PAIRS: u64 = 200
 priv const NEW_CONNECTIONS: u64 = 50
 
-priv fn send_new_callers_and_tell_if_all_answered(port: u16) -> bool needs { std.sys.Net } fails { std.sys.IoError } {
+priv fn send_new_callers_and_tell_if_all_answered(port: u16) -> bool needs { std.sys.Net, std.os.Libc } fails { std.sys.IoError } {
     let address = std.sys.SocketAddr.localhost(port)
     let busy = std.sys.Net.connect(address, .None)?
     defer std.sys.Net.close_quiet(move busy)
@@ -155,7 +155,7 @@ priv fn send_new_callers_and_tell_if_all_answered(port: u16) -> bool needs { std
     all_answered
 }
 
-priv fn send_call_pairs_beside_a_busy_caller(handle: http.ServerHandle) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+priv fn send_call_pairs_beside_a_busy_caller(handle: http.ServerHandle) -> str needs { std.sys.Net, std.os.Libc } fails { std.sys.IoError } {
     defer handle.shutdown()
     let address = std.sys.SocketAddr.localhost(handle.port())
     let pairs = std.sys.Net.connect(address, .None)?
