@@ -68,7 +68,7 @@ pub fn Vad.from_onnx(file: [u8]) -> Vad fails { tinyasr.onnx.Wrong } {
     }
 }
 
-pub fn Vad.chunks(vad: Vad, mut state: State, samples: [f32]) -> Vec<f32> {
+pub fn Vad.speech_chances(vad: Vad, mut state: State, samples: [f32]) -> Vec<f32> {
     let chunks = samples.len() / CHUNK
     let seen = CONTEXT + CHUNK
     let joined = Vec.with_capacity<f32>(seen * chunks)

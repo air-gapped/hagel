@@ -6,31 +6,31 @@ const EARLIEST_SENTENCE_CUT_SECONDS: f64 = 4.0
 
 fn two_digits(number: u64) -> str { if number < 10 { "0$number" } else { "$number" } }
 
-fn stamp(seconds: f64, decimal_mark: str) -> str {
+fn cue_time(seconds: f64, decimal_mark: str) -> str {
     let milliseconds = (seconds * 1000.0 + 0.5).to_u64()
     "${two_digits(milliseconds / 3600000)}:${two_digits(milliseconds / 60000 % 60)}:${two_digits(milliseconds / 1000 % 60)}$decimal_mark${milliseconds / 100 % 10}${two_digits(milliseconds % 100)}"
 }
 
 /// At most three decimals, for show only: sums of times have tails such as 2.7600000000000002.
-fn shown(seconds: f64) -> f64 { std.f64.round(seconds * 1000.0) / 1000.0 }
+fn round_to_milliseconds(seconds: f64) -> f64 { std.f64.round(seconds * 1000.0) / 1000.0 }
 
 fn json_reply(move text: str) -> http.Response {
     http.Response.text(200, move text).with_content_type("application/json")
 }
 
-fn render(words: [Word], options: Options, duration: f64, lang: tinyasr.langs.Lang, gaps: [(f64, f64)] = []) -> http.Response {
-    formatted(words, options, duration, lang, gaps).with_header("Content-Language", options.lang)
+fn transcription_response(words: [Word], options: Options, duration: f64, lang: tinyasr.langs.Lang, gaps: [(f64, f64)] = []) -> http.Response {
+    response_in_format(words, options, duration, lang, gaps).with_header("Content-Language", options.lang)
 }
 
-fn formatted(words: [Word], options: Options, duration: f64, lang: tinyasr.langs.Lang, gaps: [(f64, f64)]) -> http.Response {
-    let (text, offsets) = write_out(words, lang)
+fn response_in_format(words: [Word], options: Options, duration: f64, lang: tinyasr.langs.Lang, gaps: [(f64, f64)]) -> http.Response {
+    let (text, offsets) = finished_text(words, lang)
     if options.format == "text" { return http.Response.text(200, text) }
     if options.format == "json" { return json_reply("{\"text\":${std.json.encode(text)}}") }
     let verbose = options.format == "verbose_json"
     let srt = options.format == "srt"
     let decimal_mark = if srt { "," } else { "." }
     let out = if verbose {
-        "{\"task\":\"transcribe\",\"language\":${std.json.encode(options.lang.clone())},\"duration\":${shown(duration)},\"text\":${std.json.encode(text)},\"segments\":["
+        "{\"task\":\"transcribe\",\"language\":${std.json.encode(options.lang.clone())},\"duration\":${round_to_milliseconds(duration)},\"text\":${std.json.encode(text)},\"segments\":["
     } else if srt { "" } else { "WEBVTT\n\n" }
     let (first, id) = (0u64, 0u64)
     while first < words.len() {
@@ -40,7 +40,7 @@ fn formatted(words: [Word], options: Options, duration: f64, lang: tinyasr.langs
         if next < words.len() {
             let cut = next
             while cut > first && words[cut - 1].end - start >= EARLIEST_SENTENCE_CUT_SECONDS {
-                if tinyasr.text.is_end(words[cut - 1].text, lang) { next = cut; break }
+                if tinyasr.text.ends_sentence(words[cut - 1].text, lang) { next = cut; break }
                 cut -= 1
             }
         }
@@ -48,10 +48,10 @@ fn formatted(words: [Word], options: Options, duration: f64, lang: tinyasr.langs
         let line = text[offsets[first]..offsets[next]].trim()
         if verbose {
             if id > 0 { out.push(",") }
-            out.push("{\"id\":$id,\"start\":${shown(start)},\"end\":${shown(end)},\"text\":${std.json.encode(line)}}")
+            out.push("{\"id\":$id,\"start\":${round_to_milliseconds(start)},\"end\":${round_to_milliseconds(end)},\"text\":${std.json.encode(line)}}")
         } else {
             if srt { out.push("${id + 1}\n") }
-            out.push("${stamp(start, decimal_mark)} --> ${stamp(end, decimal_mark)}\n$line\n\n")
+            out.push("${cue_time(start, decimal_mark)} --> ${cue_time(end, decimal_mark)}\n$line\n\n")
         }
         id += 1
         first = next
@@ -62,14 +62,14 @@ fn formatted(words: [Word], options: Options, duration: f64, lang: tinyasr.langs
         out.push(",\"words\":[")
         for cut in 0..words.len() {
             if cut > 0 { out.push(",") }
-            out.push("{\"word\":${std.json.encode(words[cut].text.clone())},\"start\":${shown(words[cut].start)},\"end\":${shown(words[cut].end)}}")
+            out.push("{\"word\":${std.json.encode(words[cut].text.clone())},\"start\":${round_to_milliseconds(words[cut].start)},\"end\":${round_to_milliseconds(words[cut].end)}}")
         }
         out.push("]")
     }
     out.push(",\"unheard\":[")
     for cut in 0..gaps.len() {
         if cut > 0 { out.push(",") }
-        out.push("{\"start\":${shown(gaps[cut].0)},\"end\":${shown(gaps[cut].1)}}")
+        out.push("{\"start\":${round_to_milliseconds(gaps[cut].0)},\"end\":${round_to_milliseconds(gaps[cut].1)}}")
     }
     out.push("]}")
     json_reply(move out)

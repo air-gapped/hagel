@@ -1,63 +1,65 @@
 namespace tinyasr
 
+const SHA256_HEX_BYTES: u64 = 64
+
 pub fn main() fails { std.sys.IoError } {
     provide { hagel.DecoderHost, hagel.Decoder.Ffmpeg, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks, http.SseHub.None, http.PipeLane.None } {
-        let fd = std.sys.Fs.open("/proc/self/exe", std.sys.OpenHow.Read)?
-        defer std.sys.close_quiet(move fd)
+        let program_file = std.sys.Fs.open("/proc/self/exe", std.sys.OpenHow.Read)?
+        defer std.sys.close_quiet(move program_file)
         let threads = std.tasks.Tasks.width()
-        let maps = hagel.map_for_each_worker(fd, std.num.min(threads, 2))?
-        let whole = maps[0].view_of()
-        let (from, to) = hagel.last_model_range(whole)
-        let (start, end) = hagel.last_model_range(whole[..from])
-        let (first, last) = hagel.last_model_range(whole[..start])
-        if first < 64 || first == last || start == end || from == to {
+        let program_maps = hagel.map_for_each_worker(program_file, std.num.min(threads, MAX_WORKERS))?
+        let program = program_maps[0].view_of()
+        let (model_from, model_to) = hagel.last_model_range(program)
+        let (voice_from, voice_to) = hagel.last_model_range(program[..model_from])
+        let (finder_from, finder_to) = hagel.last_model_range(program[..voice_from])
+        if finder_from < SHA256_HEX_BYTES || finder_from == finder_to || voice_from == voice_to || model_from == model_to {
             hagel.log_error("missing language finder, voice detector or model. Build with ./build.sh tinyasr")
-            hagel.close_maps(move maps)
+            hagel.close_maps(move program_maps)
             return std.sys.Process.exit(2)
         }
-        let sum = std.text.from_utf8_slice(whole[first - 64..first]) ?? ""
-        let vad = tinyasr.vad.Vad.from_onnx(whole[start..end]) catch {
+        let model_sha256 = std.text.from_utf8_slice(program[finder_from - SHA256_HEX_BYTES..finder_from]) ?? ""
+        let vad = tinyasr.vad.Vad.from_onnx(program[voice_from..voice_to]) catch {
             err => {
                 hagel.log_error(err.why)
-                hagel.close_maps(move maps)
+                hagel.close_maps(move program_maps)
                 return std.sys.Process.exit(2)
             }
         }
-        let engine = open_engine(whole[from..to]) catch {
+        let engine = open_engine(program[model_from..model_to]) catch {
             err => {
                 hagel.log_error(err.why)
-                hagel.close_maps(move maps)
+                hagel.close_maps(move program_maps)
                 return std.sys.Process.exit(2)
             }
         }
-        let width = parallelism(threads)
-        if width == 0 {
-            hagel.log_error("engine needs more than $ENGINE_ROOM bytes for a long and a short piece")
-            hagel.close_maps(move maps)
+        let pieces_at_once = most_pieces_at_once(threads)
+        if pieces_at_once == 0 {
+            hagel.log_error("engine needs more than $ENGINE_WORK_BYTES bytes for a long and a short piece")
+            hagel.close_maps(move program_maps)
             return std.sys.Process.exit(2)
         }
         let codes = languages(engine, true)
-        let guess = Guess.new(engine, std.sys.Env.var("HAGEL_LANGUAGES") ?? "", whole[first..last]) catch {
-            w => {
-                hagel.log_error("${w.param}: ${w.message}")
-                hagel.close_maps(move maps)
+        let guess = LanguageGuess.new(engine, std.sys.Env.var("HAGEL_LANGUAGES") ?? "", program[finder_from..finder_to]) catch {
+            refusal => {
+                hagel.log_error("${refusal.param}: ${refusal.message}")
+                hagel.close_maps(move program_maps)
                 return std.sys.Process.exit(2)
             }
         }
-        let program = std.sys.Env.var("HAGEL_FFMPEG")
-        let info = about(sum, width, codes, threads)
-        if program is .Some(path) {
-            let fields = hagel.check_ffmpeg(path, 1_000_000_000) catch { w => {
-                hagel.log_error("cannot use HAGEL_FFMPEG=$path: ${w.message}.")
-                hagel.close_maps(move maps)
+        let ffmpeg_path = std.sys.Env.var("HAGEL_FFMPEG")
+        let facts = program_facts(model_sha256, pieces_at_once, codes, threads)
+        if ffmpeg_path is .Some(path) {
+            let fields = hagel.check_ffmpeg(path, 1_000_000_000) catch { refusal => {
+                hagel.log_error("cannot use HAGEL_FFMPEG=$path: ${refusal.message}.")
+                hagel.close_maps(move program_maps)
                 return std.sys.Process.exit(2)
             } }
-            info.start_log_fields.push(fields)
-            info.accepted_input = "WAV, FLAC or sound through ffmpeg"
+            facts.start_log_fields.push(fields)
+            facts.accepted_input = "WAV, FLAC or sound through ffmpeg"
         }
-        let free = std.sync.Mutex.new(move maps)
-        let code = try {
-            provide { Transcriptions(engine, vad, codes, width, guess, program ?? ""), SoundKinds } { hagel.serve_until_stopped(free, from, to, info)? }
+        let free_maps = std.sync.Mutex.new(move program_maps)
+        let exit_code = try {
+            provide { Transcriptions(engine, vad, codes, pieces_at_once, guess, ffmpeg_path ?? ""), SoundCallClassifier } { hagel.serve_until_stopped(free_maps, model_from, model_to, facts)? }
         } catch {
             std.sys.IoError { kind, path } => {
                 hagel.log_error("cannot serve. ${std.sys.IoError { kind, path: path.clone() }}")
@@ -68,7 +70,7 @@ pub fn main() fails { std.sys.IoError } {
                 1u8
             }
         }
-        hagel.close_maps(std.sync.Mutex.into_inner(move free))
-        std.sys.Process.exit(code)
+        hagel.close_maps(std.sync.Mutex.into_inner(move free_maps))
+        std.sys.Process.exit(exit_code)
     }
 }

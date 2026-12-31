@@ -1,33 +1,33 @@
 namespace tinyasr
 
 test "a named language must be in the model" {
-    assert options([], ["sv","en"])?.lang == ""
+    assert parse_options([], ["sv","en"])?.lang == ""
     for asked in ["SV", "sv-SE", "sv"] { assert requested_language(asked, ["sv", "en"])? == "sv" }
     for asked in ["", "xx"] {
         let .Err(wrong) = try requested_language(asked, ["sv", "en"]) else { assert false; return }
         assert wrong.param == "language" && wrong.message.contains("sv") && wrong.message.contains("en")
-        assert rejected(wrong).response.status == 400
+        assert bad_request_result(wrong).response.status == 400
     }
 }
 
 test "transcription options name the field that would change the answer" {
     for (key, value) in [("prompt","hint"), ("temperature","0.1"), ("stream","true"), ("response_format","xml")] {
-        let .Err(wrong) = try options([("model","tinyasr"),("language","en"),(key.clone(),value.clone())], ["en"]) else { assert false; return }
+        let .Err(wrong) = try parse_options([("model","tinyasr"),("language","en"),(key.clone(),value.clone())], ["en"]) else { assert false; return }
         assert wrong.param == key
     }
-    let chosen = options([("language","en"),("model","tinyasr"),("temperature","0.0"),("stream","false"),("prompt",""),
+    let chosen = parse_options([("language","en"),("model","tinyasr"),("temperature","0.0"),("stream","false"),("prompt",""),
         ("response_format","verbose_json"),("timestamp_granularities[]","word"),("timestamp_granularities[]","segment")], ["en"])?
     assert chosen.words
 }
 
 test "cue times carry to the next minute" {
-    assert stamp(59.9998, ",") == "00:01:00,000"
-    assert stamp(123.456, ".") == "00:02:03.456"
+    assert cue_time(59.9998, ",") == "00:01:00,000"
+    assert cue_time(123.456, ".") == "00:02:03.456"
 }
 
 test "long gaps are split on the second pass as well" {
     let speech = Vec.filled<bool>(1600, true)
-    let gaps = skipped([], speech, 0, speech.len())
+    let gaps = unheard_gaps([], speech, 0, speech.len())
     assert gaps.len() == 3
     for (_, start, end) in gaps { assert end - start <= 625 }
 }
@@ -57,15 +57,15 @@ test "a quiet gap after a change of speaker still gets its words" {
         let model = map.view_of()
         let engine = open_engine(model)?
         let vad = tinyasr.vad.Vad.from_onnx(std.sys.Fs.read("models/silero_vad.onnx")?)?
-        let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: about("", 1, languages(engine)).limits })
+        let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: program_facts("", 1, languages(engine)).limits })
         defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
         let call = hagel.Call.new(traffic_lock, http.ConnId { slot: 1, gen: 1 }, 1)
         for (lang, start, end, phrase) in [("da", 0u64, 478u64, "yderliggende øer"), ("ru", 36u64, 136u64, "главное направление"), ("ru", 0u64, 316u64, "Она")] {
             let samples = hagel.read_sound(clip("tinyasr/speech/$lang.flac")?, 30, 30)?
             let words: Vec<Word> = []
             let part = samples[start * FRAME_SAMPLES..end * FRAME_SAMPLES]
-            transcribe(engine, model, vad, part, probabilities(vad, part, call), lang, 1, call) { _start, _end, heard => for word in heard { words.push(word.clone()) } }
-            let text = write_out(words, rules(engine, lang)).0
+            transcribe(engine, model, vad, part, voice_chances(vad, part, call), lang, 1, call) { _start, _end, heard => for word in heard { words.push(word.clone()) } }
+            let text = finished_text(words, writing_rules(engine, lang)).0
             assert std.text.split(text, phrase).len() == 2
         }
     }
@@ -84,19 +84,19 @@ fn recordings(files: [(str,str)], missed: str = "") needs { hagel.Decoder, std.s
     let model = map.view_of()
     let engine = open_engine(model)?
     let codes = languages(engine, true)
-    let guess = Guess.new(engine, "sv", [])?
+    let guess = LanguageGuess.new(engine, "sv", [])?
     for (name, code) in [("ZH-hAnT","zh-Hant"), ("NO-nynorsk","nn"), ("ku-SORANI","ckb"), ("ar-eg","ar-EG"), ("zh-TW","zh")] {
         assert requested_language(name, codes)? == code
     }
     let vad = tinyasr.vad.Vad.from_onnx(std.sys.Fs.read("models/silero_vad.onnx")?)?
-    let width = parallelism(std.tasks.Tasks.width())
-    assert width > 0 && width * work_bytes(30) + work_bytes(SHORT_SECONDS) <= ENGINE_ROOM
-    let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: about("", width, codes).limits })
+    let width = most_pieces_at_once(std.tasks.Tasks.width())
+    assert width > 0 && width * work_bytes(30) + work_bytes(SHORT_CALL_SECONDS) <= ENGINE_WORK_BYTES
+    let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: program_facts("", width, codes).limits })
     defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
     let conn = http.ConnId { slot: 1, gen: 1 }
     let call = hagel.Call.new(traffic_lock, conn, 1)
     if missed != "" {
-        let done = answer(engine, model, vad, codes, width, call, "multipart/form-data; boundary=a", upload(missed, "pt")?, guess)
+        let done = transcribe_call(engine, model, vad, codes, width, call, "multipart/form-data; boundary=a", upload(missed, "pt")?, guess)
         traffic_lock.with({ mut traffic => traffic.answers.clear() })
         let .Text(text) = done.response.body else { assert false; return }
         let answer_json = std.json.Cursor.new(text)
@@ -122,18 +122,18 @@ fn recordings(files: [(str,str)], missed: str = "") needs { hagel.Decoder, std.s
             form.push_bytes(b"\r\n--a--")
             if lang == "sv" && format == "json" {
                 traffic_lock.with({ mut traffic => traffic.accepted_calls.push(hagel.AcceptedCall { fd: 1, conn }); traffic.mark_hung_up(1) })
-                assert answer(engine, model, vad, codes, width, call, "multipart/form-data; boundary=a", form, guess).response.status == 499
+                assert transcribe_call(engine, model, vad, codes, width, call, "multipart/form-data; boundary=a", form, guess).response.status == 499
                 traffic_lock.with({ mut traffic => traffic.accepted_calls.clear() })
             }
             if first == "" {
                 traffic_lock.with({ mut traffic => traffic.accepted_calls.push(hagel.AcceptedCall { fd: 1, conn, past_work_deadline: true }) })
-                let late = answer(engine, model, vad, codes, width, call, "multipart/form-data; boundary=a", form, guess)
+                let late = transcribe_call(engine, model, vad, codes, width, call, "multipart/form-data; boundary=a", form, guess)
                 let .Text(why) = late.response.body else { assert false; return }
                 assert late.response.status == 400 && late.logged_error != hagel.CALLER_HUNG_UP
                 for part in ["more than 300 seconds", "Split it", "language"] { assert why.contains(part) && late.logged_error.contains(part) }
                 traffic_lock.with({ mut traffic => { traffic.accepted_calls.clear(); traffic.answers.clear() } })
             }
-            let done = answer(engine, model, vad, codes, width, call, "multipart/form-data; boundary=a", form, guess)
+            let done = transcribe_call(engine, model, vad, codes, width, call, "multipart/form-data; boundary=a", form, guess)
             traffic_lock.with({ mut traffic => traffic.answers.clear() })
             assert done.response.status == 200 && done.counter_increments[0] == 1
             let .Text(text) = done.response.body else { assert false; return }
@@ -173,19 +173,19 @@ fn recordings(files: [(str,str)], missed: str = "") needs { hagel.Decoder, std.s
 }
 
 test "the queue, two decoders and the engine fit in one GB" {
-    let limits = about("", 1, ["en"]).limits
+    let limits = program_facts("", 1, ["en"]).limits
     // Allow for receive buffer growth, buffered answers and three copies
     // of a reply being written on each worker.
-    let wire = 2 * (limits.max_all_calls_bytes + limits.small_call_extra_bytes + limits.max_all_answers_bytes) + 6 * ANSWER
+    let wire = 2 * (limits.max_all_calls_bytes + limits.small_call_extra_bytes + limits.max_all_answers_bytes) + 6 * MAX_ANSWER_BYTES
     let sockets = limits.max_connections * (hagel.HEAD_AND_NEXT_CALL_BYTES + 2 * (hagel.RECEIVE_BUFFER_BYTES + hagel.SEND_BUFFER_BYTES).to_u64())
     assert limits.queue_places + limits.short_call_extra_places + 2 <= limits.max_connections - limits.max_connections / 8
     // At least one PCM byte per frame plus the mono float. PCM is gone
     // by the time the mono floats are resampled. The short worker can
     // have eight channels of 32 bits and the mono float at 192 kHz.
     let table = hagel.resample_table_bytes()
-    let long = EXPAND / 5 * 4 + MAX_SECONDS * 16000 * 4 + table
-    let short = SHORT_SECONDS * hagel.MAX_SOUND_RATE.to_u64() * 36 + table
-    assert wire + sockets + long + short + ENGINE_ROOM < 900_000_000
+    let long = MAX_EXPANDED_BYTES / 5 * 4 + MAX_RECORDING_SECONDS * 16000 * 4 + table
+    let short = SHORT_CALL_SECONDS * hagel.MAX_SOUND_RATE.to_u64() * 36 + table
+    assert wire + sockets + long + short + ENGINE_WORK_BYTES < 900_000_000
 }
 
 const SECOND: u64 = 1_000_000_000
@@ -201,7 +201,7 @@ fn waits(mut traffic: hagel.Traffic, number: u64, kind: hagel.CallKind, since: u
 }
 
 fn queued() -> hagel.Traffic {
-    let info = about("", 1, ["en"])
+    let info = program_facts("", 1, ["en"])
     hagel.Traffic { limits: info.limits.clone(), queue_counts_only_waiting: info.queue_counts_only_waiting, short_calls_first: info.short_calls_first }
 }
 
@@ -250,7 +250,7 @@ test "work on a call stops 300 seconds after it began, however long it waited" {
     traffic_lock.with({ mut traffic => traffic.mark_overdue_work(400 * SECOND) })
     assert !call.should_stop() && !call.is_out_of_time()
     traffic_lock.with({ mut traffic => traffic.mark_overdue_work(400 * SECOND + 1) })
-    assert call.should_stop() && call.is_out_of_time() && stopped(call).response.status == 400
+    assert call.should_stop() && call.is_out_of_time() && stopped_call_result(call).response.status == 400
 }
 
 test "a sentence continues in the next cue and a late full stop makes a cut" {
@@ -258,34 +258,34 @@ test "a sentence continues in the next cue and a late full stop makes a cut" {
     for i in 0..14u64 {
         words.push(Word { text: if i == 10 { "end." } else { "word" }, start: i.to_f64(), end: i.to_f64() + 1.0, joins_previous: false })
     }
-    let .Text(srt) = render(words, Options { format: "srt", lang: "en" }, 14.0, tinyasr.langs.Lang.new("en")).body else { assert false; return }
-    let .Text(vtt) = render(words, Options { format: "vtt", lang: "en" }, 14.0, tinyasr.langs.Lang.new("en")).body else { assert false; return }
+    let .Text(srt) = transcription_response(words, Options { format: "srt", lang: "en" }, 14.0, tinyasr.langs.Lang.new("en")).body else { assert false; return }
+    let .Text(vtt) = transcription_response(words, Options { format: "vtt", lang: "en" }, 14.0, tinyasr.langs.Lang.new("en")).body else { assert false; return }
     assert vtt.starts_with("WEBVTT\n\n00:00:00.000 --> 00:00:06.000\n")
     assert srt == "1\n00:00:00,000 --> 00:00:06,000\nWord word word word word word\n\n2\n00:00:06,000 --> 00:00:11,000\nword word word word end.\n\n3\n00:00:11,000 --> 00:00:14,000\nword word word.\n\n"
 }
 
 test "unheard joins a gap crossing a piece boundary" {
     let speech = Vec.filled<bool>(PIECE_FRAMES * 2, true)
-    assert unheard([], speech, 50.0) == [(0.0, 50.0)]
+    assert unheard_spans([], speech, 50.0) == [(0.0, 50.0)]
 }
 
 test "unheard ends at the recording even with a partial frame" {
     let speech = Vec.filled<bool>(50, true)
     let heard = Word { text: "once", start: 0.0, end: 0.36, joins_previous: false }
-    assert unheard([heard], speech, 1.99) == [(0.4, 1.99)]
+    assert unheard_spans([heard], speech, 1.99) == [(0.4, 1.99)]
 }
 
 test "unheard drops a gap filled by a retry" {
     let speech = Vec.filled<bool>(SKIPPED_FRAMES, true)
-    assert unheard([], speech[..SKIPPED_FRAMES - 1], 1.36) == []
-    assert unheard([], speech, 1.4) == [(0.0, 1.4)]
-    assert unheard([word("recovered")], speech, 1.4) == []
+    assert unheard_spans([], speech[..SKIPPED_FRAMES - 1], 1.36) == []
+    assert unheard_spans([], speech, 1.4) == [(0.0, 1.4)]
+    assert unheard_spans([word("recovered")], speech, 1.4) == []
 }
 
 test "times are printed with three decimals at most and stay in order" {
     let words = [Word { text: "one", start: 0.1 + 0.2, end: 2.4 + 0.36, joins_previous: false }, Word { text: "two", start: 2.4 + 0.36, end: 3.0004375, joins_previous: false }]
     let options = Options { format: "verbose_json", lang: "en", words: true }
-    let .Text(printed) = render(words, options, 3.0004375, tinyasr.langs.Lang.new("en"), [(2.4 + 0.36, 3.0004375)]).body else { assert false; return }
+    let .Text(printed) = transcription_response(words, options, 3.0004375, tinyasr.langs.Lang.new("en"), [(2.4 + 0.36, 3.0004375)]).body else { assert false; return }
     assert printed.contains("\"duration\":3,") || printed.contains("\"duration\":3.0,")
     assert std.text.split(printed, "\"start\":0.3,").len() == 3
     assert std.text.split(printed, "\"start\":2.76,").len() == 3

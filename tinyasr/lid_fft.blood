@@ -91,7 +91,7 @@ fn lid_log(value: f32) -> f32 {
     exponent.to_f32() * 0.69314718 + ratio * series
 }
 
-fn Finder.features(finder: Finder, samples: [f32], frames: u64) -> Vec<f32> {
+fn LanguageFinder.features(finder: LanguageFinder, samples: [f32], frames: u64) -> Vec<f32> {
     let hann: Vec<f32> = []
     let twiddles: Vec<(f32, f32)> = []
     for sample in 0..400u64 {

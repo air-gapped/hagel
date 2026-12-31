@@ -4,7 +4,7 @@ fn word(text: str) -> Word { Word { text: text.clone(), start: 0.0, end: 0.4, jo
 
 test "capitals, joins and the last comma" {
     let joined = Word { text: "san,", start: 0.4, end: 0.8, joins_previous: true }
-    assert write_out([word("hej"), joined], tinyasr.langs.Lang.new("sv")).0 == "Hejsan."
+    assert finished_text([word("hej"), joined], tinyasr.langs.Lang.new("sv")).0 == "Hejsan."
 }
 
 test "the archive checks a short header" {
@@ -20,9 +20,9 @@ test "the model lists each language once and stops between layers" {
         defer hagel.close_maps(move maps)
         let model = maps[0].view_of()
         let engine = open_engine(model)?
-        assert write_out([word("»ahoj"), word("světe«")], rules(engine, "cs")).0 == "„Ahoj světe“."
-        assert write_out([word("你好，")], rules(engine, "zh")).0 == "你好。"
-        assert write_out([word("終わり。")], rules(engine, "ja")).0 == "終わり。"
+        assert finished_text([word("»ahoj"), word("světe«")], writing_rules(engine, "cs")).0 == "„Ahoj světe“."
+        assert finished_text([word("你好，")], writing_rules(engine, "zh")).0 == "你好。"
+        assert finished_text([word("終わり。")], writing_rules(engine, "ja")).0 == "終わり。"
         let codes = languages(engine)
         assert codes.len() == 75
         for route in engine.routes {

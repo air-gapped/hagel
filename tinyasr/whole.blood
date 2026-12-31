@@ -22,7 +22,7 @@ const CLIP_EDGE_SAMPLES: u64 = 3200
 const CLIP_JOIN_CHUNKS: u64 = 4
 const CLIP_SHORTEST_CHUNKS: u64 = 8
 
-fn probabilities(vad: tinyasr.vad.Vad, samples: [f32], call: hagel.Call) -> Vec<f32> needs { std.tasks.Tasks } {
+fn voice_chances(vad: tinyasr.vad.Vad, samples: [f32], call: hagel.Call) -> Vec<f32> needs { std.tasks.Tasks } {
     let count = samples.len() / tinyasr.vad.CHUNK
     let starts: Vec<u64> = []
     while starts.len() * STRETCH_CHUNKS < count { starts.push(starts.len() * STRETCH_CHUNKS) }
@@ -54,7 +54,7 @@ fn chances_of_stretch(vad: tinyasr.vad.Vad, samples: [f32], first: u64, end: u64
     while at < end {
         if call.should_stop() { break }
         let next = std.num.min(at + CHUNKS_AT_ONCE, end)
-        let some = vad.chunks(mut state, samples[at * tinyasr.vad.CHUNK..next * tinyasr.vad.CHUNK])
+        let some = vad.speech_chances(mut state, samples[at * tinyasr.vad.CHUNK..next * tinyasr.vad.CHUNK])
         for chunk in at..next { if chunk >= first { chances.push(some[chunk - at]) } }
         at = next
     }
@@ -111,17 +111,17 @@ test "pieces are cut at the longest silence" {
     for i in 0..1500u64 { speech.push(i >= 100 && !(i >= 400 && i < 410) && !(i >= 500 && i < 530) && i < 1400) }
     assert cut_at_pauses(speech, 0, speech.len()) == [(0, 510), (510, 1112), (1112, 1500)]
     assert cut_at_pauses(speech, 0, 400) == [(0, 400)]
-    assert skipped([], speech, 40, 400) == [(0, 40, 400)]
-    assert skipped([], speech, 40, speech.len()) == [(0, 40, 510), (0, 510, 1112), (0, 1112, 1500)]
+    assert unheard_gaps([], speech, 40, 400) == [(0, 40, 400)]
+    assert unheard_gaps([], speech, 40, speech.len()) == [(0, 40, 510), (0, 510, 1112), (0, 1112, 1500)]
     assert cut_at_pauses([false, false], 0, 2) == []
 }
 
 test "only retry enough unheard voice and separate the speakers" {
     let speech = Vec.filled<bool>(110, true)
     for i in 35..65u64 { speech[i] = false }
-    assert skipped([], speech, 0, 34, 1) == []
-    assert skipped([], speech, 0, 35, 1) == [(0, 0, 35)]
-    assert skipped([], speech, 0, 110, 1) == [(0, 0, 50), (0, 50, 110)]
+    assert unheard_gaps([], speech, 0, 34, 1) == []
+    assert unheard_gaps([], speech, 0, 35, 1) == [(0, 0, 35)]
+    assert unheard_gaps([], speech, 0, 110, 1) == [(0, 0, 50), (0, 50, 110)]
     assert frames_to_hear(speech, 50, 100, 2, true) == (57, 110)
 }
 
@@ -133,7 +133,7 @@ test "own long pauses without decoding them" {
     assert frames_to_hear(speech, 990, 1110, 1) == (990, 1110)
 }
 
-fn skipped(words: [Word], speech: [bool], start: u64, end: u64, pass: u64 = 0) -> Vec<(u64, u64, u64)> {
+fn unheard_gaps(words: [Word], speech: [bool], start: u64, end: u64, pass: u64 = 0) -> Vec<(u64, u64, u64)> {
     let gaps: Vec<(u64, u64, u64)> = []
     let from = start
     for word in 0..words.len() + 1 {
@@ -201,7 +201,7 @@ fn words_with_retries(engine: Engine, model: [u8], vad: tinyasr.vad.Vad, samples
         return words
     }
     let first = if pass == 1 && to - from >= limit { [] } else { words_owned_by(engine, model, samples, speech, code, start, end, from, to, call) }
-    let gaps = skipped(first, speech, start, end, pass)
+    let gaps = unheard_gaps(first, speech, start, end, pass)
     if gaps.len() == 0 { return first }
     let all: Vec<Word> = []
     let copied = 0u64
@@ -210,7 +210,7 @@ fn words_with_retries(engine: Engine, model: [u8], vad: tinyasr.vad.Vad, samples
         if pass == 0 && !enough_voice(speech[left..right]) {
             let (voice_on, voice_off) = voice_limits(engine, code)
             let gap = samples[left * FRAME_SAMPLES..std.num.min(right * FRAME_SAMPLES, samples.len())]
-            let voice_marks = speech_frames(probabilities(vad, gap, call), voice_on, voice_off, gap.len())
+            let voice_marks = speech_frames(voice_chances(vad, gap, call), voice_on, voice_off, gap.len())
             if !enough_voice(voice_marks) { continue }
             reread = speech.to_vec()
             for index in 0..voice_marks.len() { reread[left + index] = voice_marks[index] }
@@ -272,9 +272,9 @@ fn voice_clip(samples: [f32], chances: [f32], limit: u64) -> Vec<f32> {
 }
 
 // Pass 2 skips the provisional cuts used only to schedule retries.
-fn unheard(words: [Word], speech: [bool], duration: f64) -> Vec<(f64, f64)> {
+fn unheard_spans(words: [Word], speech: [bool], duration: f64) -> Vec<(f64, f64)> {
     let gaps: Vec<(f64, f64)> = []
-    for (_, first, next) in skipped(words, speech, 0, speech.len(), 2) {
+    for (_, first, next) in unheard_gaps(words, speech, 0, speech.len(), 2) {
         let start = first.to_f64() / FRAMES_PER_SECOND
         let end = std.num.min(next.to_f64() / FRAMES_PER_SECOND, duration)
         let count = gaps.len()

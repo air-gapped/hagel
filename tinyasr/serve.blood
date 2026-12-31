@@ -1,179 +1,182 @@
 namespace tinyasr
 
-const NAME: str = "tinyasr"
+const MODEL_NAME: str = "tinyasr"
 
 struct Options { lang: str = "", format: str = "json", words: bool = false, unknown: Vec<str> = [] }
 
 fn requested_language(asked: str, codes: Vec<str>) -> str fails { hagel.Refusal } {
-    for c in codes { if c.eq_ignore_ascii_case(asked) { return language(c) } }
+    for known in codes { if known.eq_ignore_ascii_case(asked) { return short_language_code(known) } }
     let parts = std.text.split(asked, "-")
     let code = std.text.ascii_lower_str(parts[0])
-    if codes.any({ c => c == code }) { return code }
+    if codes.any({ known => known == code }) { return code }
     fail hagel.Refusal.new("unknown language. Choose one of ${std.text.join(codes, ", ")}", "language")
 }
 
-fn options(fields: [(str, str)], codes: Vec<str>) -> Options fails { hagel.Refusal } {
-    let o = Options {}
-    let times = false
+fn parse_options(fields: [(str, str)], codes: Vec<str>) -> Options fails { hagel.Refusal } {
+    let options = Options {}
+    let asked_for_times = false
     for (name, value) in fields {
         match name {
-            "model" => hagel.require_served_model(NAME, value)?
-            "language" => o.lang = value.clone()
+            "model" => hagel.require_served_model(MODEL_NAME, value)?
+            "language" => options.lang = value.clone()
             "prompt" => if value != "" { fail hagel.Refusal.new("prompt is not supported", name) }
             "temperature" => if (std.num.parse_f64(value) ?? -1.0) != 0.0 { fail hagel.Refusal.new("only temperature 0 is supported", name) }
             "stream" => if !value.eq_ignore_ascii_case("false") && value != "0" { fail hagel.Refusal.new("stream is not supported", name) }
             "response_format" => {
-                if !["json","text","srt","vtt","verbose_json"].any({ f => f == value }) {
+                if !["json","text","srt","vtt","verbose_json"].any({ format => format == value }) {
                     fail hagel.Refusal.new("response_format must be json, text, srt, vtt or verbose_json", name)
                 }
-                o.format = value.clone()
+                options.format = value.clone()
             }
             "timestamp_granularities[]" => {
-                times = true
-                if value == "word" { o.words = true } else if value != "segment" {
+                asked_for_times = true
+                if value == "word" { options.words = true } else if value != "segment" {
                     fail hagel.Refusal.new("timestamp_granularities[] takes word or segment", name)
                 }
             }
-            _ => if o.unknown.len() < 3 { o.unknown.push(name[0..name.floor_char_boundary(64)].clone()) }
+            _ => if options.unknown.len() < 3 { options.unknown.push(name[0..name.floor_char_boundary(64)].clone()) }
         }
     }
-    if times && o.format != "verbose_json" { fail hagel.Refusal.new("timestamp_granularities[] requires verbose_json", "timestamp_granularities[]") }
-    if o.lang != "" { o.lang = requested_language(o.lang, codes)? }
-    o
+    if asked_for_times && options.format != "verbose_json" { fail hagel.Refusal.new("timestamp_granularities[] requires verbose_json", "timestamp_granularities[]") }
+    if options.lang != "" { options.lang = requested_language(options.lang, codes)? }
+    options
 }
 
 const MODEL_FILE: str = "tinyasr.gguf"
-const REVISION: str = "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239"
-const MAX_SECONDS: u64 = 1800
-const SHORT_SECONDS: u64 = 5
-const EXPAND: u64 = 192_000_000
-const ANSWER: u64 = 8_000_000
+const MODEL_REVISION: str = "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239"
+const MAX_RECORDING_SECONDS: u64 = 1800
+const SHORT_CALL_SECONDS: u64 = 5
+const MAX_EXPANDED_BYTES: u64 = 192_000_000
+const MAX_ANSWER_BYTES: u64 = 8_000_000
 /// Work on one call stops after this long, so that nobody can keep the place for long calls.
-const CALL_SECONDS: u64 = 300
-const LONG_WAIT_NS: u64 = 120_000_000_000
-pub const ENGINE_ROOM: u64 = 320 << 20
+const MAX_WORK_SECONDS: u64 = 300
+const LONGEST_PIECE_SECONDS: u64 = 30
+const SAMPLES_PER_SECOND: u64 = 16_000
+const MAX_WORKERS: u64 = 2
+const MAX_LONG_WAIT_NS: u64 = 120_000_000_000
+pub const ENGINE_WORK_BYTES: u64 = 320 << 20
 
 // There are at most two workers, of which at most one runs a long call.
 // A short call has just one piece. Keep room for it while a long call runs.
-pub fn parallelism(threads: u64) -> u64 {
-    let short = work_bytes(SHORT_SECONDS)
-    let long = work_bytes(30)
-    if short > ENGINE_ROOM / 2 || long > ENGINE_ROOM - short { return 0 }
-    std.num.min(threads, (ENGINE_ROOM - short) / std.num.max(1, long))
+pub fn most_pieces_at_once(threads: u64) -> u64 {
+    let short_piece_bytes = work_bytes(SHORT_CALL_SECONDS)
+    let long_piece_bytes = work_bytes(LONGEST_PIECE_SECONDS)
+    if short_piece_bytes > ENGINE_WORK_BYTES / 2 || long_piece_bytes > ENGINE_WORK_BYTES - short_piece_bytes { return 0 }
+    std.num.min(threads, (ENGINE_WORK_BYTES - short_piece_bytes) / std.num.max(1, long_piece_bytes))
 }
 
-pub fn about(sum: str, width: u64, codes: Vec<str>, threads: u64 = 1) -> hagel.ProgramFacts {
+pub fn program_facts(model_sha256: str, pieces_at_once: u64, codes: Vec<str>, threads: u64 = 1) -> hagel.ProgramFacts {
     hagel.ProgramFacts {
-        model_name: NAME, model_origin: "TelegramMessenger/TinyASR", model_owner: "TelegramMessenger", model_file_name: MODEL_FILE,
-        model_sha256: sum.clone(), model_format: "GGUF", model_license: "Apache-2.0", program_version: "0.1.0",
+        model_name: MODEL_NAME, model_origin: "TelegramMessenger/TinyASR", model_owner: "TelegramMessenger", model_file_name: MODEL_FILE,
+        model_sha256: model_sha256.clone(), model_format: "GGUF", model_license: "Apache-2.0", program_version: "0.1.0",
         accepted_input: "WAV or FLAC", call_paths: ["/v1/audio/transcriptions"],
-        refusal_param: "file", queue_counts_only_waiting: true, max_workers: 2, short_calls_first: true,
+        refusal_param: "file", queue_counts_only_waiting: true, max_workers: MAX_WORKERS, short_calls_first: true,
         body_too_large_json: .Some(("{\"error\":{\"message\":\"a call may hold 25 MB (25,000,000 bytes). Received ", " bytes\",\"type\":\"invalid_request_error\",\"param\":\"file\",\"code\":null}}")),
-        start_log_fields: ",\"model_revision\":\"$REVISION\",\"languages\":${std.json.encode(codes.clone())}",
-        limits_log_fields: ",\"seconds\":$MAX_SECONDS,\"short_seconds\":$SHORT_SECONDS,\"flac_expanded_bytes\":$EXPAND,\"workers\":${std.num.min(threads, 2)},\"sustained_connections\":40,\"spare_connections\":5,\"pieces\":$width,\"piece_work_bytes\":${work_bytes(30)},\"short_work_bytes\":${work_bytes(SHORT_SECONDS)},\"answer_bytes\":$ANSWER",
+        start_log_fields: ",\"model_revision\":\"$MODEL_REVISION\",\"languages\":${std.json.encode(codes.clone())}",
+        limits_log_fields: ",\"seconds\":$MAX_RECORDING_SECONDS,\"short_seconds\":$SHORT_CALL_SECONDS,\"flac_expanded_bytes\":$MAX_EXPANDED_BYTES,\"workers\":${std.num.min(threads, MAX_WORKERS)},\"sustained_connections\":40,\"spare_connections\":5,\"pieces\":$pieces_at_once,\"piece_work_bytes\":${work_bytes(LONGEST_PIECE_SECONDS)},\"short_work_bytes\":${work_bytes(SHORT_CALL_SECONDS)},\"answer_bytes\":$MAX_ANSWER_BYTES",
         limits: hagel.Limits {
             max_body_bytes: 25_000_000, max_all_calls_bytes: 52_000_000, small_call_extra_bytes: 4_000_000, max_all_answers_bytes: 24_000_000,
             body_stall_timeout_ms: 5_000, body_arrival_timeout_ms: 60_000, answer_read_timeout_ns: 60_000_000_000, answer_stall_timeout_ns: 10_000_000_000,
-            max_short_call_wait_ns: 30_000_000_000, max_long_call_wait_ns: LONG_WAIT_NS, max_media_call_wait_ns: LONG_WAIT_NS,
+            max_short_call_wait_ns: 30_000_000_000, max_long_call_wait_ns: MAX_LONG_WAIT_NS, max_media_call_wait_ns: MAX_LONG_WAIT_NS,
             queue_places: 19, short_call_extra_places: 19, max_connections: 45, refused_caller_keep_open_ns: 3_000_000_000,
             // Five seconds of 16-bit stereo at 48,000 Hz take 960,000 bytes.
-            small_body_bytes: 1_000_000, max_work_ns: CALL_SECONDS * 1_000_000_000
+            small_body_bytes: 1_000_000, max_work_ns: MAX_WORK_SECONDS * 1_000_000_000
         },
-        drain_ms: 45_000, max_answer_bytes: ANSWER,
+        drain_ms: 45_000, max_answer_bytes: MAX_ANSWER_BYTES,
         counters: [("hagel_calls_total", "Recordings transcribed"), ("hagel_seconds_total", "Seconds of sound, rounded up per recording")]
     }
 }
 
-pub layer SoundKinds: hagel.CallClassifier {
+pub layer SoundCallClassifier: hagel.CallClassifier {
     fn kind(req: http.Request, look_for_media: bool) -> hagel.CallKind {
         if look_for_media { return .Long }
         let body = req.body_bytes()
-        let f = hagel.read_form(req.header("content-type") ?? "", body) ?? return .Long
-        let n = hagel.mono_samples_in(body[f.file_start..f.file_end], MAX_SECONDS) ?? return .Long
-        if n is .Some(samples) && samples <= SHORT_SECONDS * 16000 { .Short } else { .Long }
+        let form = hagel.read_form(req.header("content-type") ?? "", body) ?? return .Long
+        let length = hagel.mono_samples_in(body[form.file_start..form.file_end], MAX_RECORDING_SECONDS) ?? return .Long
+        if length is .Some(samples) && samples <= SHORT_CALL_SECONDS * SAMPLES_PER_SECOND { .Short } else { .Long }
     }
 }
 
-fn rejected(w: hagel.Refusal) -> hagel.CallResult {
-    hagel.CallResult { response: hagel.error_response(400, w), logged_error: w.message.clone() }
+fn bad_request_result(refusal: hagel.Refusal) -> hagel.CallResult {
+    hagel.CallResult { response: hagel.error_response(400, refusal), logged_error: refusal.message.clone() }
 }
 
 // 400 for one that is late: clients send a call again by themselves after a 5xx.
-fn stopped(call: hagel.Call) -> hagel.CallResult {
-    if call.is_out_of_time() { return rejected(hagel.Refusal.new("the recording took more than $CALL_SECONDS seconds to transcribe here. Split it, or check that the language is the one spoken.", "file")) }
+fn stopped_call_result(call: hagel.Call) -> hagel.CallResult {
+    if call.is_out_of_time() { return bad_request_result(hagel.Refusal.new("the recording took more than $MAX_WORK_SECONDS seconds to transcribe here. Split it, or check that the language is the one spoken.", "file")) }
     hagel.CallResult { response: http.Response.status(499), logged_error: hagel.CALLER_HUNG_UP }
 }
 
-pub layer Transcriptions(e: Engine, vad: tinyasr.vad.Vad, codes: Vec<str>, width: u64, guess: Guess, ffmpeg: str): hagel.CallHandler needs { std.tasks.Tasks, hagel.Decoder } {
-    fn answer(b: [u8], _path: str, req: http.Request, call: hagel.Call) -> hagel.CallResult {
-        tinyasr.answer(e, b, vad, codes, width, call, req.header("content-type") ?? "", req.body_bytes(), guess, ffmpeg)
+pub layer Transcriptions(engine: Engine, vad: tinyasr.vad.Vad, codes: Vec<str>, pieces_at_once: u64, guess: LanguageGuess, ffmpeg: str): hagel.CallHandler needs { std.tasks.Tasks, hagel.Decoder } {
+    fn answer(model: [u8], _path: str, req: http.Request, call: hagel.Call) -> hagel.CallResult {
+        tinyasr.transcribe_call(engine, model, vad, codes, pieces_at_once, call, req.header("content-type") ?? "", req.body_bytes(), guess, ffmpeg)
     }
 }
 
-fn answer(e: Engine, b: [u8], vad: tinyasr.vad.Vad, codes: Vec<str>, width: u64, call: hagel.Call, kind: str, body: [u8], guess: Guess, ffmpeg: str = "") -> hagel.CallResult needs { std.tasks.Tasks, hagel.Decoder } {
-    let f = hagel.read_form(kind, body) catch { w => return rejected(w) }
-    let o = options(f.fields, codes) catch { w => return rejected(w) }
-    if !call.try_reserve_answer(ANSWER) { return hagel.CallResult { response: hagel.overloaded_response("file") } }
-    if call.should_stop() { return stopped(call) }
-    let wait_ms = std.u64.saturating_sub(LONG_WAIT_NS, call.waited_ns) / 1_000_000
-    let x = hagel.decode_sound(body[f.file_start..f.file_end], ffmpeg, MAX_SECONDS, EXPAND, { => call.should_stop() }, wait_ms) catch {
+fn transcribe_call(engine: Engine, model: [u8], vad: tinyasr.vad.Vad, codes: Vec<str>, pieces_at_once: u64, call: hagel.Call, content_type: str, body: [u8], guess: LanguageGuess, ffmpeg: str = "") -> hagel.CallResult needs { std.tasks.Tasks, hagel.Decoder } {
+    let form = hagel.read_form(content_type, body) catch { refusal => return bad_request_result(refusal) }
+    let options = parse_options(form.fields, codes) catch { refusal => return bad_request_result(refusal) }
+    if !call.try_reserve_answer(MAX_ANSWER_BYTES) { return hagel.CallResult { response: hagel.overloaded_response("file") } }
+    if call.should_stop() { return stopped_call_result(call) }
+    let wait_ms = std.u64.saturating_sub(MAX_LONG_WAIT_NS, call.waited_ns) / 1_000_000
+    let samples = hagel.decode_sound(body[form.file_start..form.file_end], ffmpeg, MAX_RECORDING_SECONDS, MAX_EXPANDED_BYTES, { => call.should_stop() }, wait_ms) catch {
         hagel.NoRoomForFfmpeg {} => return hagel.CallResult { response: hagel.overloaded_response("file") }
-        hagel.SoundError { message } => return rejected(hagel.Refusal.new(message, "file"))
+        hagel.SoundError { message } => return bad_request_result(hagel.Refusal.new(message, "file"))
     }
-    let ps = probabilities(vad, x, call)
-    if call.should_stop() { return stopped(call) }
-    let source = if o.lang != "" { "named" } else if guess.choices.len() == 1 { "configured" } else { "guessed" }
-    if o.lang == "" { o.lang = guess.choose(x, ps) }
+    let chances = voice_chances(vad, samples, call)
+    if call.should_stop() { return stopped_call_result(call) }
+    let language_source = if options.lang != "" { "named" } else if guess.choices.len() == 1 { "configured" } else { "guessed" }
+    if options.lang == "" { options.lang = guess.language_of(samples, chances) }
     let words: Vec<Word> = []
-    let l = rules(e, o.lang)
-    let speech = transcribe(e, b, vad, x, ps, o.lang, width, call) { _a, _end, ws =>
-        let n = words.len()
-        for w in ws { words.push(w.clone()) }
-        if ws.len() > 0 && (n == 0 || tinyasr.text.is_end(words[n - 1].text, l)) { words[n].text = tinyasr.text.cap(words[n].text) }
+    let lang = writing_rules(engine, options.lang)
+    let speech = transcribe(engine, model, vad, samples, chances, options.lang, pieces_at_once, call) { _start, _end, heard =>
+        let count = words.len()
+        for word in heard { words.push(word.clone()) }
+        if heard.len() > 0 && (count == 0 || tinyasr.text.ends_sentence(words[count - 1].text, lang)) { words[count].text = tinyasr.text.capitalized(words[count].text) }
     }
-    if call.should_stop() { return stopped(call) }
-    let seconds = x.len().to_f64() / 16000.0
-    let gaps = unheard(words, speech, seconds)
-    let reply = render(words, o, seconds, l, gaps)
-    if hagel.response_body_bytes(reply) > ANSWER {
-        return hagel.CallResult { response: hagel.error_response(413, hagel.Refusal.new("the answer exceeds $ANSWER bytes. Split the recording.", "file")) }
+    if call.should_stop() { return stopped_call_result(call) }
+    let seconds = samples.len().to_f64() / SAMPLES_PER_SECOND.to_f64()
+    let gaps = unheard_spans(words, speech, seconds)
+    let response = transcription_response(words, options, seconds, lang, gaps)
+    if hagel.response_body_bytes(response) > MAX_ANSWER_BYTES {
+        return hagel.CallResult { response: hagel.error_response(413, hagel.Refusal.new("the answer exceeds $MAX_ANSWER_BYTES bytes. Split the recording.", "file")) }
     }
-    let fields = ",\"seconds\":$seconds,\"language\":\"${o.lang}\",\"language_source\":\"$source\""
-    let lost = 0.0f64
-    for (start, end) in gaps { lost += end - start }
-    if lost > 0.0 { fields.push(",\"unheard_seconds\":${shown(lost)}") }
-    if o.unknown.len() > 0 { fields.push(",\"unknown_fields\":${std.json.encode(o.unknown.clone())}") }
-    hagel.CallResult { response: move reply, counter_increments: [1, (x.len() + 15999) / 16000], log_fields: fields }
+    let fields = ",\"seconds\":$seconds,\"language\":\"${options.lang}\",\"language_source\":\"$language_source\""
+    let unheard_seconds = 0.0f64
+    for (start, end) in gaps { unheard_seconds += end - start }
+    if unheard_seconds > 0.0 { fields.push(",\"unheard_seconds\":${round_to_milliseconds(unheard_seconds)}") }
+    if options.unknown.len() > 0 { fields.push(",\"unknown_fields\":${std.json.encode(options.unknown.clone())}") }
+    hagel.CallResult { response: move response, counter_increments: [1, (samples.len() + SAMPLES_PER_SECOND - 1) / SAMPLES_PER_SECOND], log_fields: fields }
 }
 
-fn candidates(setting: str, codes: Vec<str>) -> Vec<str> fails { hagel.Refusal } {
-    let list: Vec<str> = []
-    if setting == "" { return list }
+fn configured_languages(setting: str, codes: Vec<str>) -> Vec<str> fails { hagel.Refusal } {
+    let chosen: Vec<str> = []
+    if setting == "" { return chosen }
     for part in std.text.split(setting, ",") {
-        let code = requested_language(part.trim(), codes) catch { w => fail hagel.Refusal.new(w.message, "HAGEL_LANGUAGES") }
-        if !list.any({ c => c == code }) { list.push(code) }
+        let code = requested_language(part.trim(), codes) catch { refusal => fail hagel.Refusal.new(refusal.message, "HAGEL_LANGUAGES") }
+        if !chosen.any({ known => known == code }) { chosen.push(code) }
     }
-    list
+    chosen
 }
 
-pub struct Guess { choices: Vec<str>, fallback: str, finder: Option<Finder> }
+pub struct LanguageGuess { choices: Vec<str>, fallback: str, finder: Option<LanguageFinder> }
 
-pub fn Guess.new(e: Engine, setting: str, b: [u8]) -> Guess fails { hagel.Refusal } {
-    let choices = candidates(setting, languages(e, true))?
+pub fn LanguageGuess.new(engine: Engine, setting: str, finder_model: [u8]) -> LanguageGuess fails { hagel.Refusal } {
+    let choices = configured_languages(setting, languages(engine, true))?
     let fallback = if choices.len() == 0 { "en" } else { choices[0].clone() }
-    if choices.len() == 0 { choices = languages(e) }
-    let finder: Option<Finder> = .None
+    if choices.len() == 0 { choices = languages(engine) }
+    let finder: Option<LanguageFinder> = .None
     if choices.len() > 1 {
-        let lid = Finder.load(b) catch { err => fail hagel.Refusal.new(err.why, "tinylid.bin") }
-        finder = .Some(move lid)
+        let loaded = LanguageFinder.load(finder_model) catch { err => fail hagel.Refusal.new(err.why, "tinylid.bin") }
+        finder = .Some(move loaded)
     }
-    Guess { choices, fallback, finder }
+    LanguageGuess { choices, fallback, finder }
 }
 
-fn Guess.choose(g: Guess, x: [f32], ps: [f32]) -> str needs { std.tasks.Tasks } {
-    if g.finder is .Some(lid) {
-        let clip = voice_clip(x, ps, 30 * 16000)
-        if clip.len() > 0 { return lid.best(lid.predict(clip), g.choices).0 }
+fn LanguageGuess.language_of(guess: LanguageGuess, samples: [f32], chances: [f32]) -> str needs { std.tasks.Tasks } {
+    if guess.finder is .Some(finder) {
+        let clip = voice_clip(samples, chances, LONGEST_PIECE_SECONDS * SAMPLES_PER_SECOND)
+        if clip.len() > 0 { return finder.likeliest(finder.language_chances(clip), guess.choices).0 }
     }
-    g.fallback.clone()
+    guess.fallback.clone()
 }

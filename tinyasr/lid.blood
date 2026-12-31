@@ -9,7 +9,7 @@ struct TransformerBlock {
     first_norm: LayerNorm, queries: tinyasr.linear.Linear, keys: tinyasr.linear.Linear, values: tinyasr.linear.Linear,
     output: tinyasr.linear.Linear, second_norm: LayerNorm, widen: tinyasr.linear.Linear, narrow: tinyasr.linear.Linear
 }
-struct Finder {
+struct LanguageFinder {
     labels: Vec<str>, weights: Vec<u8>, mel: tinyasr.linear.FloatMatrix,
     front: tinyasr.linear.Linear, stride: tinyasr.linear.Linear, layers: Vec<TransformerBlock>,
     last_norm: LayerNorm, pool_weights: Vec<f32>, pool_bias: f32, pooled_norm: LayerNorm, head: tinyasr.linear.Linear
@@ -83,7 +83,7 @@ fn ModelReader.linear(mut loader: ModelReader, file: [u8], outputs: u64, inputs:
     tinyasr.linear.Linear { weight: .Int(quant), bias: tinyasr.tensors.Vector { at: bias_at, length: if bias { outputs } else { 0 } } }
 }
 
-fn Finder.load(file: [u8]) -> Finder fails { tinyasr.tensors.Wrong } {
+fn LanguageFinder.load(file: [u8]) -> LanguageFinder fails { tinyasr.tensors.Wrong } {
     let loader = ModelReader { reader: tinyasr.tensors.Reader { at: 0 }, weights: Vec.with_capacity<u8>(5_000_000) }
     for expected in [0x44494c54u64, 1, 80, WIDTH, 6, 4, LABELS, 1536, 1536, 1536, 1536] {
         if loader.reader.word(file)? != expected { fail tinyasr.tensors.Wrong { why: "expected the pinned TinyLID v1 model" } }
@@ -120,7 +120,7 @@ fn Finder.load(file: [u8]) -> Finder fails { tinyasr.tensors.Wrong } {
     let pooled_norm = loader.norm(file)?
     let head = loader.linear(file, LABELS, WIDTH)?
     if loader.reader.at != file.len() { fail tinyasr.tensors.wrong_shape() }
-    Finder { labels, weights: loader.weights, mel, front, stride, layers, last_norm, pool_weights, pool_bias, pooled_norm, head }
+    LanguageFinder { labels, weights: loader.weights, mel, front, stride, layers, last_norm, pool_weights, pool_bias, pooled_norm, head }
 }
 
 fn LayerNorm.apply(norm: LayerNorm, mut rows: [f32]) {
@@ -181,7 +181,7 @@ fn TransformerBlock.forward(block: TransformerBlock, weights: [u8], mut rows: [f
     hagel.add_to(mut rows, block.narrow.apply_parallel(weights, widened, frames))
 }
 
-fn Finder.predict(finder: Finder, sound: [f32]) -> Vec<f32> needs { std.tasks.Tasks } {
+fn LanguageFinder.language_chances(finder: LanguageFinder, sound: [f32]) -> Vec<f32> needs { std.tasks.Tasks } {
     let frames = std.num.max(1, (sound.len() + 319) / 320)
     let mel = finder.features(sound, 2 * frames)
     let halfway = finder.front.apply_parallel(finder.weights, tinyasr.vad.three_frame_windows(mel, 2 * frames, 80, 2 * frames, 1), 2 * frames)
@@ -214,7 +214,7 @@ fn Finder.predict(finder: Finder, sound: [f32]) -> Vec<f32> needs { std.tasks.Ta
     chances
 }
 
-fn Finder.best(finder: Finder, chances: [f32], choices: [str]) -> (str, f32) {
+fn LanguageFinder.likeliest(finder: LanguageFinder, chances: [f32], choices: [str]) -> (str, f32) {
     // Spelling variants share a spoken label. Prefer the first listed.
     let best = choices[0].clone()
     let best_chance = -1.0f32

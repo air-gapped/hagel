@@ -44,7 +44,7 @@ pub fn open_engine(file: [u8]) -> Engine fails { tinyasr.tensors.Wrong } {
         let model = tinyasr.model.Model.load(tensors)?
         let (voice_on, voice_off) = (model.vad_on, model.vad_off)
         for language_index in 0..model.langs.len() {
-            let code = language(model.langs[language_index].code)
+            let code = short_language_code(model.langs[language_index].code)
             // Select the same multilingual recognizers regardless of archive order.
             if code == "en" && banks[first].name != "en-ru-uk.index" { continue }
             if code == "bn" && banks[first].name != "gu-bn-pa-si-or-as.index" { continue }
@@ -78,7 +78,7 @@ pub fn voice_limits(engine: Engine, code: str) -> (f32, f32) {
 /// 19 × 9 × 64 floats plus its input and result. Attention uses up to
 /// 8 heads of 50 × 50 scores per second squared. These peaks do not overlap.
 /// Allow another 16 MiB for decoder hypotheses, feature tables and padding.
-pub fn work_bytes(seconds: u64) -> u64 { (16 + std.num.min(seconds, 30) * 8) << 20 }
+pub fn work_bytes(seconds: u64) -> u64 { (16 + std.num.min(seconds, LONGEST_PIECE_SECONDS) * 8) << 20 }
 
 pub fn hear(engine: Engine, file: [u8], sound: [f32], speech: [bool], code: str, should_stop: || -> bool) -> Vec<Word> needs { std.tasks.Tasks } {
     recognize(engine, file, sound, speech, code, should_stop, 4)
@@ -96,7 +96,7 @@ fn recognize(engine: Engine, file: [u8], sound: [f32], speech: [bool], code: str
         let rules = model.langs[language]
         let heard = tinyasr.text.split_into_units(search(model, weights, engine.fbank, sound, speech, language, beam, should_stop), rules.units)
         let times = tinyasr.text.spoken_spans(heard, 0.0, { i => if i >= 0 && i.to_u64() < speech.len() { .Some(speech[i.to_u64()]) } else { .None } })
-        let duration = sound.len().to_f64() / 16000.0
+        let duration = sound.len().to_f64() / SAMPLES_PER_SECOND.to_f64()
         for i in 0..heard.len() {
             words.push(Word { text: heard[i].text.clone(), start: std.f64.min(times[i].0, duration), end: std.f64.min(times[i].1, duration), joins_previous: heard[i].joins_previous })
         }
@@ -105,18 +105,18 @@ fn recognize(engine: Engine, file: [u8], sound: [f32], speech: [bool], code: str
     words
 }
 
-fn rules(engine: Engine, code: str) -> tinyasr.langs.Lang {
+fn writing_rules(engine: Engine, code: str) -> tinyasr.langs.Lang {
     for route in engine.routes { if code == route.code { return engine.models[route.model].langs[route.language].clone() } }
     tinyasr.langs.Lang.new(code)
 }
 
-pub fn write_out(words: [Word], lang: tinyasr.langs.Lang) -> (str, Vec<u64>) {
+pub fn finished_text(words: [Word], lang: tinyasr.langs.Lang) -> (str, Vec<u64>) {
     let offsets: Vec<u64> = [0]
     if words.len() == 0 { return ("", offsets) }
     let quoted = words.to_vec()
-    quoted[0].text = tinyasr.text.cap(quoted[0].text)
+    quoted[0].text = tinyasr.text.capitalized(quoted[0].text)
     let last = quoted.len() - 1
-    if !tinyasr.text.is_end(quoted[last].text, lang) { quoted[last].text = "${tinyasr.text.without_trailing_marks(quoted[last].text, lang)}${lang.full_stop}" }
+    if !tinyasr.text.ends_sentence(quoted[last].text, lang) { quoted[last].text = "${tinyasr.text.without_trailing_marks(quoted[last].text, lang)}${lang.full_stop}" }
     let text = ""
     for word in tinyasr.text.with_paired_quotes(quoted) {
         if word.text != "" {
@@ -128,7 +128,7 @@ pub fn write_out(words: [Word], lang: tinyasr.langs.Lang) -> (str, Vec<u64>) {
     (text, offsets)
 }
 
-fn language(code: str) -> str {
+fn short_language_code(code: str) -> str {
     if code == "no-Bokmål" { return "no" }
     if code == "no-Nynorsk" { return "nn" }
     if code == "zh-Hans" { return "zh" }
@@ -198,7 +198,7 @@ fn split_at_sentence_or_gap(words: [tinyasr.text.Word], lang: tinyasr.langs.Lang
     for i in 1..words.len() {
         let previous = words[i - 1]
         let gap = words[i].first_at - previous.token_times[previous.token_times.len() - 1].1
-        if tinyasr.text.is_end(previous.text, lang) { count = i; replay = REPLAY_AFTER_SENTENCE }
+        if tinyasr.text.ends_sentence(previous.text, lang) { count = i; replay = REPLAY_AFTER_SENTENCE }
         else if replay == REPLAY_AFTER_GAP && gap > longest_gap { count = i; longest_gap = gap }
     }
     let times = words[count - 1].token_times
@@ -244,16 +244,16 @@ fn search(model: tinyasr.model.Model, weights: [u8], fbank: tinyasr.fbank.Fbank,
             let count = fresh.len()
             if pause_at > 0 || quiet {
                 let last = words[words.len() - 1].text
-                if !tinyasr.text.is_end(last, lang) { words[words.len() - 1].text = "${tinyasr.text.without_trailing_marks(last, lang)}${lang.full_stop}" }
+                if !tinyasr.text.ends_sentence(last, lang) { words[words.len() - 1].text = "${tinyasr.text.without_trailing_marks(last, lang)}${lang.full_stop}" }
             } else if end < frames && count > 1 {
                 let (keep, next_at, next_replay) = split_at_sentence_or_gap(fresh, lang)
                 count = keep
                 next = next_at
                 replay = next_replay
             }
-            if capital { words[repeated].text = tinyasr.text.cap(words[repeated].text) }
+            if capital { words[repeated].text = tinyasr.text.capitalized(words[repeated].text) }
             for index in repeated..repeated + count { found.push(words[index].clone()) }
-            capital = tinyasr.text.is_end(found[found.len() - 1].text, lang)
+            capital = tinyasr.text.ends_sentence(found[found.len() - 1].text, lang)
         }
         first = std.num.max(first + 1, next)
         pause_from = 0

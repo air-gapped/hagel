@@ -18,45 +18,45 @@ test "voice joins nearby edges, skips long silence and keeps short speech" {
 
 test "all five formats return the language" {
     for format in ["text", "json", "verbose_json", "srt", "vtt"] {
-        let reply = render([], Options { lang: "sv", format: format.clone() }, 1.0, tinyasr.langs.Lang.new("sv"))
+        let reply = transcription_response([], Options { lang: "sv", format: format.clone() }, 1.0, tinyasr.langs.Lang.new("sv"))
         assert reply.header("Content-Language") == .Some("sv")
     }
 }
 
 test "the owner narrows guesses only and an invalid code lists the choices" {
     let codes: Vec<str> = ["sv", "en", "no"]
-    assert candidates(" sv, en ", codes)? == ["sv", "en"]
-    assert candidates("no", codes)? == ["no"]
-    let .Err(wrong) = try candidates("sv,xx", codes) else { assert false; return }
+    assert configured_languages(" sv, en ", codes)? == ["sv", "en"]
+    assert configured_languages("no", codes)? == ["no"]
+    let .Err(wrong) = try configured_languages("sv,xx", codes) else { assert false; return }
     assert wrong.param == "HAGEL_LANGUAGES" && wrong.message.contains("sv, en, no")
-    assert options([("language", "no")], codes)?.lang == "no"
+    assert parse_options([("language", "no")], codes)?.lang == "no"
 }
 
 test "two simultaneous guesses agree with TinyLID on one second and whole speech" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let finder = Finder.load(std.sys.Fs.read("models/tinylid.bin")?)?
+        let finder = LanguageFinder.load(std.sys.Fs.read("models/tinylid.bin")?)?
         let vad = tinyasr.vad.Vad.from_onnx(std.sys.Fs.read("models/silero_vad.onnx")?)?
         let sounds: Vec<Vec<f32>> = []
         for path in [SWEDISH, ENGLISH] {
             let samples = hagel.read_sound(clip(path)?, 60, 60)?
             let state = tinyasr.vad.State.new()
-            let chances = vad.chunks(mut state, samples[..samples.len() / 512 * 512])
+            let chances = vad.speech_chances(mut state, samples[..samples.len() / 512 * 512])
             sounds.push(voice_clip(samples, chances, 480000))
         }
         assert sounds[0].len() == 183552 && sounds[1].len() == 126208
         for samples_used in [16000u64, 480000u64] {
-            let both = std.tasks.par_map_dynamic(sounds, 1) { samples => finder.predict(samples[..std.num.min(samples_used, samples.len())]) }
+            let both = std.tasks.par_map_dynamic(sounds, 1) { samples => finder.language_chances(samples[..std.num.min(samples_used, samples.len())]) }
             for i in 0..2u64 {
                 let code = ["sv", "en"][i]
                 let expected = if samples_used == 16000 { [0.374908537f32, 0.354983538f32][i] } else { [0.863020897f32, 0.953903794f32][i] }
-                let (picked, chance) = finder.best(both[i], ["sv", "en"])
+                let (picked, chance) = finder.likeliest(both[i], ["sv", "en"])
                 assert picked == code
                 assert (chance - expected).abs() < 0.0000005
             }
         }
-        let chance = finder.predict(sounds[0][..8000])
-        assert finder.best(chance, ["en", "no"]).0 == "no"
-        assert finder.best(finder.predict(sounds[0]), ["en", "no"]).0 == "no"
+        let chance = finder.language_chances(sounds[0][..8000])
+        assert finder.likeliest(chance, ["en", "no"]).0 == "no"
+        assert finder.likeliest(finder.language_chances(sounds[0]), ["en", "no"]).0 == "no"
     }
 }
 
@@ -79,16 +79,16 @@ test "two callers get their own language and silence has a default" {
         let engine = open_engine(model)?
         let codes = languages(engine, true)
         let vad = tinyasr.vad.Vad.from_onnx(std.sys.Fs.read("models/silero_vad.onnx")?)?
-        let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: about("", 1, codes).limits })
+        let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: program_facts("", 1, codes).limits })
         defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
         let kind = "multipart/form-data; boundary=a"
         let finder_file = std.sys.Fs.read("models/tinylid.bin")?
-        let guess = Guess.new(engine, "sv,en", finder_file)?
+        let guess = LanguageGuess.new(engine, "sv,en", finder_file)?
         let swedish = upload(SWEDISH)?
         let english = upload(ENGLISH)?
         let results = std.tasks.par_map_dynamic([1u64, 2], 1) { number =>
             let call = hagel.Call.new(traffic_lock, http.ConnId { slot: number.to_u32(), gen: 1 }, number)
-            let done = answer(engine, model, vad, codes, 1, call, kind, if number == 1 { swedish } else { english }, guess)
+            let done = transcribe_call(engine, model, vad, codes, 1, call, kind, if number == 1 { swedish } else { english }, guess)
             (done.response.header("Content-Language") ?? "", done.log_fields)
         }
         assert results[0].0 == "sv" && results[1].0 == "en"
@@ -97,8 +97,8 @@ test "two callers get their own language and silence has a default" {
         let path = "embeddinggemma-2/tests/sound/silence.flac"
         for (setting, lang, expected) in [("", "", "en"), ("sv,en", "", "sv"), ("no", "", "no"), ("sv", "en", "en")] {
             traffic_lock.with({ mut traffic => traffic.answers.clear() })
-            let choice = Guess.new(engine, setting, if setting.len() == 2 { finder_file[..0] } else { finder_file[..] })?
-            let done = answer(engine, model, vad, codes, 1, call, kind, upload(path, lang)?, choice)
+            let choice = LanguageGuess.new(engine, setting, if setting.len() == 2 { finder_file[..0] } else { finder_file[..] })?
+            let done = transcribe_call(engine, model, vad, codes, 1, call, kind, upload(path, lang)?, choice)
             assert done.response.header("Content-Language") == .Some(expected.clone())
             if lang != "" { assert done.log_fields.contains("named") }
             let .Text(text) = done.response.body else { assert false; return }

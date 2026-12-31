@@ -207,7 +207,7 @@ fn without_last(text: str, drop: u32 -> bool) -> str {
     text[..kept_to]
 }
 
-pub fn is_end(word: str, lang: tinyasr.langs.Lang) -> bool {
+pub fn ends_sentence(word: str, lang: tinyasr.langs.Lang) -> bool {
     let letters = scalars(word)
     let count = letters.len()
     if count > 0 && contains_scalar("\"»", letters[count - 1]) { count -= 1 }
@@ -221,7 +221,7 @@ pub fn with_language_quotes(word: str, lang: tinyasr.langs.Lang) -> str {
 
 pub fn without_trailing_marks(word: str, lang: tinyasr.langs.Lang) -> str { without_last(word, { scalar => contains_scalar(",;:—–-،؛", scalar) || contains_scalar(lang.trailing_marks, scalar) }) }
 
-pub fn cap(word: str) -> str {
+pub fn capitalized(word: str) -> str {
     let at: u64 = 0
     for scalar: u32 in word.chars() {
         let letter = std.text.from_scalar(scalar)
