@@ -83,11 +83,12 @@ pub fn sigmoid(x: f32) -> f32 { sigmoid8(splat8(x)).lane(0) }
 
 @inline(always)
 priv fn map_each(mut values: [f32], curve: simd<f32, 8> -> simd<f32, 8>) {
+    // Plain numbers here: named constants made this loop take more instructions when counted.
     let count = values.len()
     let padded: [f32; 8] = [0.0f32; 8]
     let at: u64 = 0
     while at < count {
-        let full = at + LANES <= count
+        let full = at + 8 <= count
         if !full { for j in at..count { padded[j - at] = values[j] } }
         let mapped = curve(if full { std.simd.f32x8.load_slice(values, at) } else { std.simd.f32x8.load_slice(padded, 0) })
         if full {
@@ -96,7 +97,7 @@ priv fn map_each(mut values: [f32], curve: simd<f32, 8> -> simd<f32, 8>) {
             mapped.store_slice(mut padded, 0)
             for j in at..count { values[j] = padded[j - at] }
         }
-        at += LANES
+        at += 8
     }
 }
 
