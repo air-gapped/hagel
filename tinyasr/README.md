@@ -28,6 +28,8 @@ A `prompt`, a temperature other than 0 and `stream` get status 400. Every answer
 
 `unheard` lists where TinyASR heard a voice for at least 1.4 seconds but found no words, even after trying again. `"unheard":[{"start":5.92,"end":11.82}]` tells you to listen to that part yourself. Shorter gaps and wrong words are not marked.
 
+Every answer, in any format, also has the sum of them in the `X-Unheard-Seconds` header: `X-Unheard-Seconds: 5.9`, or `0.0` when nothing was missed.
+
 ## Languages
 
     af am ar as az ba be bg bn bs ckb cs da de el en es et fa fi
@@ -44,7 +46,7 @@ It also takes these variants.
 Upper or lower case does not matter, and of other codes the first part counts: `sv-SE` is `sv`. An unknown code gets status 400 with the whole list.
 
 Without `language` it is guessed from up to 30 seconds of speech, also when there is little to go by. `HAGEL_LANGUAGES=sv,en,no` limits the guesses to those. The first of them is also the answer for silence, which else is `en`. A caller may still name any language.
-The request log has `language` and `language_source`: `named`, `configured` (only one to choose from) or `guessed`.
+The request log has `language` and `language_source`: `named`, `configured` (only one to choose from), `guessed`, or `fallback` (no speech to guess from).
 
 ## Limits
 

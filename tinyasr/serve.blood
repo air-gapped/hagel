@@ -149,8 +149,7 @@ pub fn transcribe_call(engine: Engine, model: [u8], vad: tinyasr.vad.Vad, codes:
         return hagel.CallResult { response: hagel.error_response(413, hagel.Refusal.new("the answer exceeds $MAX_ANSWER_BYTES bytes. Split the recording.", "file")) }
     }
     let comma_led_log_json = ",\"seconds\":$seconds,\"language\":\"${options.language_code}\",\"language_source\":\"$language_source\""
-    let unheard_seconds = 0.0f64
-    for (start, end) in unheard_spans { unheard_seconds += end - start }
+    let unheard_seconds = total_seconds(unheard_spans)
     if unheard_seconds > 0.0 { comma_led_log_json.push(",\"unheard_seconds\":${round_to_milliseconds(unheard_seconds)}") }
     if options.unknown_fields.len() > 0 { comma_led_log_json.push(",\"unknown_fields\":${std.json.encode(options.unknown_fields.clone())}") }
     hagel.CallResult { response: move response, counter_increments: [1, (samples.len() + SAMPLES_PER_SECOND - 1) / SAMPLES_PER_SECOND], comma_led_log_json }

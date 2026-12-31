@@ -20,6 +20,9 @@ test "all five formats return the language" {
     for format in ["text", "json", "verbose_json", "srt", "vtt"] {
         let reply = transcription_response([], Options { language_code: "sv", format: format.clone() }, 1.0, tinyasr.langs.Lang.new("sv"))
         assert reply.header("Content-Language") == .Some("sv")
+        assert reply.header("X-Unheard-Seconds") == .Some("0.0")
+        let reply_with_gaps = transcription_response([], Options { language_code: "sv", format: format.clone() }, 20.0, tinyasr.langs.Lang.new("sv"), [(1.0, 3.5), (10.0, 13.4)])
+        assert reply_with_gaps.header("X-Unheard-Seconds") == .Some("5.9")
     }
 }
 

@@ -19,7 +19,13 @@ priv fn json_reply(move text: str) -> http.Response {
 }
 
 pub fn transcription_response(words: [Word], options: Options, duration: f64, lang: tinyasr.langs.Lang, gaps: [(f64, f64)] = []) -> http.Response {
-    response_in_format(words, options, duration, lang, gaps).with_header("Content-Language", options.language_code)
+    response_in_format(words, options, duration, lang, gaps).with_header("Content-Language", options.language_code).with_header("X-Unheard-Seconds", "${round_to_milliseconds(total_seconds(gaps))}")
+}
+
+pub fn total_seconds(spans: [(f64, f64)]) -> f64 {
+    let seconds = 0.0f64
+    for (start, end) in spans { seconds += end - start }
+    seconds
 }
 
 priv fn response_in_format(words: [Word], options: Options, duration: f64, lang: tinyasr.langs.Lang, gaps: [(f64, f64)]) -> http.Response {
