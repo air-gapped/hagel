@@ -257,6 +257,7 @@ priv fn EmbeddingRequest.add_sound(mut request: EmbeddingRequest, mut ids: Vec<u
     } else {
         let samples = hagel.decode_sound(file, ffmpeg_path, max_seconds, std.u64.MAX, should_stop) catch {
             hagel.SoundError { message } => fail hagel.Refusal.new(message, param)
+            hagel.DecodingStopped {} => fail hagel.Refusal.new(hagel.CALLER_HUNG_UP, "")
             _ => ?
         }
         let token_count = sound_token_count(spectrum_frame_count(samples.len()))

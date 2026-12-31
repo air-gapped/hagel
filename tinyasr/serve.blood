@@ -120,6 +120,7 @@ pub fn transcribe_call(engine: Engine, model: [u8], vad: tinyasr.vad.Vad, codes:
     let wait_ms = std.u64.saturating_sub(MAX_LONG_WAIT_NS, call.waited_ns) / 1_000_000
     let samples = hagel.decode_sound(body[form.file_start..form.file_end], ffmpeg, MAX_RECORDING_SECONDS, MAX_EXPANDED_BYTES, { => call.should_stop() }, wait_ms) catch {
         hagel.NoRoomForFfmpeg {} => return hagel.CallResult { response: hagel.overloaded_response("file") }
+        hagel.DecodingStopped {} => return stopped_call_result(call)
         hagel.SoundError { message } => return bad_request_result(hagel.Refusal.new(message, "file"))
     }
     let chances = voice_chances(vad, samples, call)

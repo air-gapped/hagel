@@ -292,3 +292,47 @@ test "times are printed with three decimals at most and stay in order" {
     assert printed.contains("\"end\":2.76}")
     assert !printed.contains("0000") && !printed.contains("4375")
 }
+
+layer DecoderDuringWhichTheCallStops(traffic_lock: std.sync.Mutex<hagel.Traffic>, stopped_call: hagel.AcceptedCall): hagel.Decoder {
+    fn try_begin_film(mut _child: hagel.FfmpegChild, _workers: u64) -> bool { true }
+    fn end_film() {}
+    fn close(_fd: i32) {}
+    fn open(mut _child: hagel.FfmpegChild, _path: [u8], _is_version_check: bool) -> i32 { 0 }
+    fn set_input(mut _child: hagel.FfmpegChild, _bytes: [u8]) -> i32 { 0 }
+    fn start(mut _child: hagel.FfmpegChild, _timestamp: i64) -> i32 { 0 }
+    fn read(mut _child: hagel.FfmpegChild, mut _bytes: [u8]) -> i64 {
+        traffic_lock.with({ mut traffic => traffic.accepted_calls.push(stopped_call) })
+        hagel.READ_AGAIN
+    }
+    fn stop(mut _child: hagel.FfmpegChild) {}
+}
+
+fn stop_during_decoding(traffic_lock: std.sync.Mutex<hagel.Traffic>, engine: Engine, model: [u8], vad: tinyasr.vad.Vad, codes: Vec<str>, guess: LanguageGuess, stopped_call: hagel.AcceptedCall) -> (u16, str) needs { std.tasks.Tasks } {
+    defer traffic_lock.with({ mut traffic => { traffic.accepted_calls.clear(); traffic.answers.clear() } })
+    let form = b"--a\r\nContent-Disposition: form-data; name=file\r\n\r\nID3\r\n--a--"
+    provide { DecoderDuringWhichTheCallStops(traffic_lock, stopped_call) } {
+        let done = transcribe_call(engine, model, vad, codes, 1, hagel.Call.new(traffic_lock, stopped_call.conn, 1), "multipart/form-data; boundary=a", form, guess, "/ffmpeg")
+        (done.response.status, done.logged_error.clone())
+    }
+}
+
+test "a call that stops while ffmpeg decodes says whether its caller hung up or its time ran out" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let file = std.sys.Fs.open("models/$MODEL_FILE", .Read)?
+        defer std.sys.close_quiet(move file)
+        let map = std.sys.Fs.mmap_ro_fd(file)?
+        defer std.ReadMap.close(move map) ?? ()
+        let model = map.view_of()
+        let engine = open_engine(model)?
+        let codes = languages(engine, true)
+        let guess = LanguageGuess.new(engine, "sv", [])?
+        let vad = tinyasr.vad.Vad.from_onnx(std.sys.Fs.read("models/silero_vad.onnx")?)?
+        let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: program_config("", 1, codes).limits })
+        defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
+        let conn = http.ConnId { slot: 1, gen: 1 }
+        let (hung_up_status, hung_up_error) = stop_during_decoding(traffic_lock, engine, model, vad, codes, guess, hagel.AcceptedCall { fd: 1, conn, hung_up: true })
+        assert hung_up_status == 499 && hung_up_error == hagel.CALLER_HUNG_UP
+        let (late_status, late_error) = stop_during_decoding(traffic_lock, engine, model, vad, codes, guess, hagel.AcceptedCall { fd: 1, conn, past_work_deadline: true })
+        assert late_status == 400 && late_error.contains("Split it")
+    }
+}

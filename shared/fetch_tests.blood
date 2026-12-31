@@ -87,7 +87,10 @@ priv fn check_every_reply(plain: str, secure: str, standard_settings: FetchConfi
             MediaSource.read(media, media.size - 3, mut buffer, { => false })?
             assert buffer[2] == ((media.size - 3) % 251).to_u8()
             assert (try MediaSource.read(media, std.u64.MAX, mut buffer, { => false })) is .Err(_)
-            assert (try MediaSource.read(media, 0, mut buffer, { => true })) is .Err(_)
+            let .Err(hangup_while_reading) = try MediaSource.read(media, 0, mut buffer, { => true }) else { assert false; return }
+            assert hangup_while_reading.status == 499
+            let .Err(hangup_while_opening) = try MediaSource.open("$origin/whole", "film", { => true }) else { assert false; return }
+            assert hangup_while_opening.status == 499
             MediaSource.close(media)
             for path in ["whole", "chunks", "hop3"] {
                 let media = MediaSource.open("$origin/$path", "film", { => false })?

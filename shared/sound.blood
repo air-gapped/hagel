@@ -237,13 +237,18 @@ test "resampling stops when the caller leaves" {
     assert out.len() == 0 && checks == 2
 }
 
-pub fn decode_sound(file: [u8], ffmpeg_path: str, max_seconds: u64, max_expanded_bytes: u64, should_stop: () -> bool, max_wait_ms: u64 = 90000) -> Vec<f32> needs { Decoder } fails { SoundError, NoRoomForFfmpeg } {
+@derive(Copy) pub struct DecodingStopped {}
+
+pub fn decode_sound(file: [u8], ffmpeg_path: str, max_seconds: u64, max_expanded_bytes: u64, should_stop: () -> bool, max_wait_ms: u64 = 90000) -> Vec<f32> needs { Decoder } fails { SoundError, NoRoomForFfmpeg, DecodingStopped } {
     if ffmpeg_path == "" || is_wav(file) || starts_with_magic(file, b"fLaC") {
         return read_sound_until(file, max_seconds, max_seconds, max_expanded_bytes, should_stop)?
     }
     let child = FfmpegChild { max_wait_ms: std.num.max(1u64, max_wait_ms).to_i32() }
     open_decoder(mut child, ffmpeg_path, should_stop) catch {
-        Refusal { message, .. } => fail SoundError { message: if message == CALLER_HUNG_UP { CALLER_HUNG_UP } else { "Cannot open ffmpeg for this sound." } }
+        Refusal { message, .. } => {
+            if message == CALLER_HUNG_UP { fail DecodingStopped {} }
+            fail SoundError { message: "Cannot open ffmpeg for this sound." }
+        }
         _ => ?
     }
     defer Decoder.stop(mut child)
@@ -255,7 +260,7 @@ pub fn decode_sound(file: [u8], ffmpeg_path: str, max_seconds: u64, max_expanded
     let buffer = Vec.filled(65536, 0u8)
     let split_sample_bytes = 0u64
     loop {
-        if should_stop() { fail SoundError { message: CALLER_HUNG_UP } }
+        if should_stop() { fail DecodingStopped {} }
         let read_bytes = Decoder.read(mut child, mut buffer[split_sample_bytes..])
         if read_bytes == READ_AGAIN { continue }
         if read_bytes < 0 || (read_bytes == 0 && (split_sample_bytes != 0 || samples.is_empty())) {
