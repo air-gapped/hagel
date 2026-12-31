@@ -1,14 +1,14 @@
 # hagel
 
-Small self-contained programs, each with one model inside, that spend spare CPU so that GPUs are left for big models. Read README.md first.
+Small self-contained programs in Blood, each with one model inside, that spend spare CPU so that GPUs are left for big models. Read README.md first, and docs/many-models.md before you add a program.
 
-- Goal: many small containers in a cluster, scaled out and in. More models later: other embedders, speech to text, rerank.
-- Speak the APIs people already use: OpenAI's `/v1/embeddings` and `/v1/audio/transcriptions`; rerank as Cohere and Jina.
+- Speak the APIs people already use: OpenAI's for embeddings and transcriptions, Cohere's and Jina's for rerank.
 - Start and work without internet. Every outgoing TLS connection must verify certificates and accept a mounted CA bundle by environment variable (prefer `SSL_CERT_FILE`).
-- Tests and fixtures are in `embeddinggemma-2/tests/`. Run Blood from the workspace root so the test paths resolve.
-- A commit runs the quick tests. Before a branch is joined, run all with `BLOOD_JOBS=3 blood test --release`, also when git only moves `main` forward, since no hook runs then.
-- Three test jobs leave the slow-reader tests enough processor time to finish within 30 seconds while sound and video tests run.
-- `blood test --release` keeps the checks for overflow, bounds, division, shifts, assert, requires and ensures; conversions such as `to_u8` wrap silently in both builds (tried with Blood 0.0.26, 2026-12-30).
-- After a change to the sums: `BLOOD_JOBS=3 blood test --release` compares with known answers. Speed: lock to a named core and say which.
-- Blood is young: read `blood guide` and its topics before writing it.
+- Run Blood from the workspace root, or the test paths do not resolve. Tests lie with what they test: in a program's folder, or in `shared/`.
+- A commit runs the quick tests, a merge commit all of them. No hook runs when git only moves `main` forward, so run all before that: `BLOOD_JOBS=3 blood test --release`. They compare with known answers.
+- `blood test --release` keeps the checks for overflow, bounds, division, shifts, assert, requires and ensures. Conversions such as `to_u8` wrap silently.
 - A trap ends the whole server: check everything in a request before using it.
+- Speed: lock the program to a named core and say which. A container started under `taskset` can still see all cores.
+- A name says what it does or holds, without a look at the code around it. A comment is only for origin, licence, or why something looks odd when the code cannot say it.
+- Say each fact on one page and link to it from the others.
+- Blood is young: read `blood guide` and its topics before writing it.
