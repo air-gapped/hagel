@@ -331,10 +331,7 @@ test "sound stops before the next hearing layer when the caller hangs up" {
 
 fn hang_up_sound(port: u16, body: str) -> str needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
     let caller = send_embeddings_call(port, body)?
-    for _ in 0..100 {
-        if (ask(port, get_call("/metrics")) ?? "").contains("hagel_requests_running 1\n") { break }
-        pause_ms(10)
-    }
+    wait_until_metrics_say(port, "hagel_requests_running 1\n")
     pause_ms(100)
     std.sys.Net.close_quiet(move caller)
     ask(port, whole_short_call())?

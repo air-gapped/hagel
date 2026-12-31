@@ -13,8 +13,8 @@ priv layer StreamByBody(gate: std.sync.Channel<u8>, stopped: std.sync.Channel<u8
                 fail Refusal.new("broke halfway", "input", 500)
             }
             'h' => {
-                for _ in 0..500 { if call.should_stop() { break }; queue_test_pause() }
-                if call.should_stop() { let _ = stopped.send('h') }
+                let has_hung_up = std.r#test.wait_until(std.time.seconds(10)) { call.should_stop() }
+                if has_hung_up { let _ = stopped.send('h') }
             }
             's' => {
                 let piece = "\"${"a".repeat(10_000)}\""
@@ -29,12 +29,10 @@ priv layer StreamByBody(gate: std.sync.Channel<u8>, stopped: std.sync.Channel<u8
 }
 
 priv fn read_until(fd: std.os.Fd, mut received: std.bytes.Bytes, end: str) -> bool needs { std.sys.Net, std.sys.Clock } {
-    for _ in 0..500 {
-        if (received.to_str() ?? "").contains(end) { return true }
+    std.r#test.wait_until(std.time.seconds(10)) {
         let _ = std.sys.Net.recv_upto(fd, mut received, 4096) ?? 0
-        queue_test_pause()
+        (received.to_str() ?? "").contains(end)
     }
-    false
 }
 
 priv fn open_streaming_call(port: u16, body: str) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {

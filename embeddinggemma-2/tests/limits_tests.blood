@@ -83,6 +83,10 @@ fn get_call(path: str) -> str { "GET $path HTTP/1.1\r\nHost: x\r\nConnection: cl
 
 fn pause_ms(ms: i64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.Duration { ns: ms * 1_000_000 }) }
 
+fn wait_until_metrics_say(port: u16, line: str) needs { std.sys.Net, std.sys.Clock } {
+    let _ = std.r#test.wait_until(std.time.seconds(10), std.time.millis(10)) { (ask(port, get_call("/metrics")) ?? "").contains(line) }
+}
+
 fn is_status_200(answer: str) -> bool { answer.starts_with("HTTP/1.1 200 ") }
 
 fn refusals_metric(count: u64) -> str { "hagel_requests_total{path=\"/v1/embeddings\",status=\"503\"} $count\n" }
@@ -453,10 +457,7 @@ fn read_late_in_a_full_house(port: u16) -> str needs { std.sys.Net, std.sys.Cloc
     std.os.set_option(late_reader, std.os.SOL_SOCKET, std.os.SO_RCVBUF, 4096) ?? ()
     let call_body = body_with_texts(20)
     send_text(late_reader, "${embeddings_head(call_body.len())}$call_body")
-    for _ in 0..100 {
-        if (ask(port, get_call("/metrics")) ?? "").contains("hagel_texts_total 20\n") { break }
-        pause_ms(50)
-    }
+    wait_until_metrics_say(port, "hagel_texts_total 20\n")
     let received = std.bytes.Bytes.new()
     for _ in 0..3 {
         let others: Vec<i32> = []
@@ -488,10 +489,7 @@ fn leave_three_answers_unread(port: u16) -> str needs { std.sys.Net, std.sys.Clo
         std.os.set_option(connection, std.os.SOL_SOCKET, std.os.SO_RCVBUF, 2048) ?? ()
         send_text(connection, "POST /v1/embeddings HTTP/1.1\r\nHost: x\r\nContent-Length: ${call_body.len()}\r\n\r\n$call_body")
         unread_calls.push(std.os.into_raw(move connection))
-        for _ in 0..100 {
-            if (ask(port, get_call("/metrics")) ?? "").contains("hagel_texts_total $texts_done\n") { break }
-            pause_ms(50)
-        }
+        wait_until_metrics_say(port, "hagel_texts_total $texts_done\n")
     }
     let short_answer = ask(port, whole_short_call()) ?? ""
     for raw_fd in unread_calls { std.sys.Net.close_quiet(std.os.from_raw(raw_fd)) }
@@ -767,7 +765,7 @@ fn log_when_started_by_main(takes_media: bool) -> str needs { hagel.Decoder, Loc
     provide { std.sys.Env.Fixed(move env), std.sys.Signals.Test, std.sys.Stdio.Capture, http.SseHub.None, http.PipeLane.None, tls.Disabled } {
         scope {
             let stopper = fork {
-                for _ in 0..1000 { if std.sys.Signals.Test.is_watching(.Term) { break }; pause_ms(10) }
+                let _ = std.r#test.wait_until(std.time.seconds(10)) { std.sys.Signals.Test.is_watching(.Term) }
                 std.sys.Signals.Test.inject(.Term)
             }
             serve(free_maps, ModelRange { start: 0, end: model_file_bytes, media_offset_in_range: 0 }, model, tokenizer) ?? 1

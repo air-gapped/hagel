@@ -32,10 +32,7 @@ priv fn queue_test_client(handle: http.ServerHandle, traffic_lock: std.sync.Mute
     let first_caller = std.sys.Net.connect(address, .None)?
     defer std.sys.Net.close_quiet(move first_caller)
     std.sys.Net.send(first_caller, std.bytes.of_str("${head}x"))?
-    for _ in 0..100 {
-        if traffic_lock.with({ mut traffic => traffic.accepted_calls.len() == 1 }) { break }
-        queue_test_pause()
-    }
+    let _ = std.r#test.wait_until(std.time.seconds(10)) { traffic_lock.with({ mut traffic => traffic.accepted_calls.len() == 1 }) }
     let second_caller = std.sys.Net.connect(address, .None)?
     defer std.sys.Net.close_quiet(move second_caller)
     std.sys.Net.send(second_caller, std.bytes.of_str("${head}y"))?

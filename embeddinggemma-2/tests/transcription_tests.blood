@@ -112,13 +112,11 @@ fn send_small_file(port: u16) -> std.os.Fd needs { std.sys.Net } fails { std.sys
     connection
 }
 
-fn wait_until_waiting_calls_are(port: u16, count: u64) -> bool needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
-    for _ in 0..30 {
-        let metrics = ask(port, get_call("/metrics"))?
-        if metrics.contains("hagel_requests_waiting $count\n") && metrics.contains("hagel_requests_running 1\n") { return true }
-        pause_ms(20)
+fn wait_until_waiting_calls_are(port: u16, count: u64) -> bool needs { std.sys.Net, std.sys.Clock } {
+    std.r#test.wait_until(std.time.seconds(10), std.time.millis(20)) {
+        let metrics = ask(port, get_call("/metrics")) ?? ""
+        metrics.contains("hagel_requests_waiting $count\n") && metrics.contains("hagel_requests_running 1\n")
     }
-    false
 }
 
 fn is_file_too_large_refusal(reply: str, bytes: u64) -> bool {
@@ -134,7 +132,7 @@ fn check_file_size_limit(port: u16, traffic_lock: std.sync.Mutex<hagel.Traffic>)
     send_form_until_file(first_upload, MAX_FILE_BYTES)?
     std.sys.Net.send(first_upload, file)?
     std.sys.Net.send(first_upload, FORM_END)?
-    assert wait_until_waiting_calls_are(port, 0)?
+    assert wait_until_waiting_calls_are(port, 0)
     let charged_bytes = traffic_lock.with({ mut traffic => traffic.all_calls_bytes })
     assert charged_bytes >= whole_form_bytes && charged_bytes < MAX_BYTES_OF_ALL_CALLS_AND_ANSWERS
 
@@ -164,7 +162,7 @@ fn check_file_size_limit(port: u16, traffic_lock: std.sync.Mutex<hagel.Traffic>)
 fn check_queue_of_small_files(port: u16) needs { std.sys.Net, std.sys.Clock, std.test.Asserts } fails { std.sys.IoError } {
     let worked_on = send_small_file(port)?
     defer std.sys.Net.close_quiet(move worked_on)
-    assert wait_until_waiting_calls_are(port, 0)?
+    assert wait_until_waiting_calls_are(port, 0)
     let first = send_small_file(port)?
     defer std.sys.Net.close_quiet(move first)
     let second = send_small_file(port)?
@@ -174,16 +172,16 @@ fn check_queue_of_small_files(port: u16) needs { std.sys.Net, std.sys.Clock, std
     {
         let caller_who_leaves = send_small_file(port)?
         defer std.sys.Net.close_quiet(move caller_who_leaves)
-        assert wait_until_waiting_calls_are(port, 4)?
+        assert wait_until_waiting_calls_are(port, 4)
         let fifth = send_small_file(port)?
         defer std.sys.Net.close_quiet(move fifth)
         assert is_busy_refusal(read_until_closed(fifth))
     }
-    assert wait_until_waiting_calls_are(port, 3)?
+    assert wait_until_waiting_calls_are(port, 3)
 
     let call_in_the_free_place = send_small_file(port)?
     defer std.sys.Net.close_quiet(move call_in_the_free_place)
-    assert wait_until_waiting_calls_are(port, 4)?
+    assert wait_until_waiting_calls_are(port, 4)
     assert read_until_closed(worked_on).ends_with("{\"length\":20,\"sum\":1878}")
     let answer_after_the_longest_wait = read_until_closed(call_in_the_free_place)
     assert is_busy_refusal(answer_after_the_longest_wait) && answer_after_the_longest_wait.contains("in the queue")
