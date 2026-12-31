@@ -63,6 +63,12 @@ test "a long pause cuts a subtitle where the language writes no full stop" {
     assert srt == "1\n00:00:00,000 --> 00:00:05,000\nคำ คำ คำ คำ คำ\n\n2\n00:00:05,000 --> 00:00:08,000\nคำ คำ คำ\n\n"
 }
 
+test "the pieces that are not text leave no trace in the words around them" {
+    let pieces = ["<blk>", "<sos/eos>", "<unk>", "▁he", "j", "▁då"]
+    let tokens = [2u32, 3, 2, 4, 1, 0, 5, 2].to_vec().map({ id => tinyasr.model.Token { id, frame: 5 } })
+    assert tinyasr.text.join_pieces_into_words(pieces, tokens, 0.0).map({ heard => heard.text.clone() }) == ["hej", "då"]
+}
+
 test "only the last part of a split word stands before the pause" {
     let spoken = tinyasr.text.Word { text: "你好。", first_token_seconds: 0.0, last_sound_seconds: 0.4, token_bytes_and_seconds: [(0u64, 0.0f64)], joins_previous: false, before_long_pause: true }
     assert tinyasr.text.split_into_units([spoken], .Characters).map({ part => (part.text.clone(), part.before_long_pause) }) == [("你", false), ("好。", true)]

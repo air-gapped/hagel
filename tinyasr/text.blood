@@ -2,6 +2,7 @@
 namespace tinyasr.text
 
 pub const END_OF_SPEECH: u32 = 12
+priv const FIRST_PIECE_OF_TEXT: u32 = 3
 
 /// As the authors measured it.
 priv const WRITING_DELAY_SECONDS: f64 = 0.32
@@ -48,7 +49,7 @@ priv fn contains_scalar(marks: str, scalar: u32) -> bool { any_scalar(marks, { m
 pub fn join_pieces_into_words(pieces: [str], tokens: [tinyasr.model.Token], start_seconds: f64) -> Vec<Word> {
     let words = Vec.new<Word>()
     for token in tokens {
-        if token.id == END_OF_SPEECH { continue }
+        if token.id < FIRST_PIECE_OF_TEXT || token.id == END_OF_SPEECH { continue }
         let piece = if token.id.to_u64() < pieces.len() { pieces[token.id].clone() } else { "" }
         let at_seconds = start_seconds + token.frame.to_f64() * FRAME_SECONDS
         let count = words.len()

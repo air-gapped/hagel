@@ -31,7 +31,10 @@ test "the model lists each language once and stops between layers" {
             if route.code == "sv" { assert !engine.models[route.model].has_end_head() }
             if route.code == "bn" { assert engine.models[route.model].langs[0].code == "gu" }
         }
-        for i in 0..engine.models.len() { assert engine.routes.any({ route => route.model == i }) }
+        for i in 0..engine.models.len() {
+            assert engine.routes.any({ route => route.model == i })
+            assert engine.models[i].pieces[..3].to_vec() == ["<blk>", "<sos/eos>", "<unk>"]
+        }
         for i in 0..codes.len() {
             for j in 0..i { assert codes[i] != codes[j] }
         }
@@ -92,12 +95,12 @@ test "the limit starts at the first voice and three seconds of quiet ends a sent
 test "the last sentence takes priority over a longer gap at the time limit" {
     let lang = tinyasr.langs.Lang.new("en")
     let tokens = [
-        tinyasr.model.Token { id: 0, frame: 5 },
-        tinyasr.model.Token { id: 1, frame: 10 },
-        tinyasr.model.Token { id: 2, frame: 20 },
-        tinyasr.model.Token { id: 3, frame: 60 },
+        tinyasr.model.Token { id: 3, frame: 5 },
+        tinyasr.model.Token { id: 4, frame: 10 },
+        tinyasr.model.Token { id: 5, frame: 20 },
+        tinyasr.model.Token { id: 6, frame: 60 },
     ]
-    let words = tinyasr.text.join_pieces_into_words(["▁One", ".", "▁Two", "▁three"], tokens, 0.0)
+    let words = tinyasr.text.join_pieces_into_words(["<blk>", "<sos/eos>", "<unk>", "▁One", ".", "▁Two", "▁three"], tokens, 0.0)
     assert cut_after_sentence_or_gap(words, lang) == (1u64, 15u64, 25u64)
     words[0].text = "One"
     assert cut_after_sentence_or_gap(words, lang) == (2u64, 40u64, 100u64)
