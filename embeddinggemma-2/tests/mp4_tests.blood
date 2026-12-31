@@ -1,7 +1,7 @@
 namespace embeddinggemma_2
 
 fn mp4(file: [u8], param: str) -> Movie fails { hagel.Refusal } {
-    native_index(file, param) catch { NeedList { reason, .. } => fail hagel.Refusal.new(reason, param), _ => ? }
+    index_mp4(file, param) catch { NeedsFfmpegList { reason, .. } => fail hagel.Refusal.new(reason, param), _ => ? }
 }
 
 test "MP4 is off by default and tells how to turn it on" {
@@ -434,7 +434,7 @@ test "MP4 names the step that stopped ffmpeg at startup and how it is shut in" {
 fn box_at(b: [u8], name: str) -> u64 { std.bytes.find(b, 0, b.len(), std.bytes.of_str(name)) - 4 }
 
 fn add_be32(mut b: [u8], at: u64, more: u64) {
-    let v = number(b, at, 4, true) + more
+    let v = number_or_zero_past_end(b, at, 4, true) + more
     for i in 0..4u64 { b[at + i] = (v >> ((3 - i) * 8).to_u32()).to_u8() }
 }
 
@@ -448,7 +448,7 @@ test "MP4 names fragments and several edits, and says what helps" {
         for byte in b"\x00\x00\x00\x08moof" { pieces.push(byte) }
         // A second index after the film, with its one edit twice. The first one is hidden.
         let start = box_at(b, "moov")
-        let index = b[start..start + number(b, start, 4, true)]
+        let index = b[start..start + number_or_zero_past_end(b, start, 4, true)]
         let end = box_at(index, "elst") + 28
         let edits = b.clone()
         for i in 4..8u64 { edits[start + i] = b"____free"[i] }

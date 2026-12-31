@@ -119,13 +119,13 @@ fn read_order(b: [u8], m: hagel.Model, t: Tokens, body: [u8], gone: || -> bool, 
 /// A message without words counts as no text.
 fn Order.texts(o: Order) -> u64 {
     let media = 0u64
-    for p in o.pictures { media += (p.tokens + 2) * p.count() }
+    for p in o.pictures { media += (p.tokens + 2) * p.frame_count() }
     if o.sound is .Some(s) { media += s.tokens + 2 }
     if media > 0 && o.tokens == media + 2 { 0 } else { o.ids.len() }
 }
 
 fn Order.add_picture(mut o: Order, mut ids: Vec<u32>, move picture: Picture, token: u32) fails { hagel.Refusal } {
-    let count = picture.count()
+    let count = picture.frame_count()
     // Leave room for both marks and the message's last token.
     if ids.len() + count * (picture.tokens + 2) + 1 > MAX_TOKENS { fail hagel.Refusal.new("an input is longer than $MAX_TOKENS tokens", "input") }
     for _ in 0..count {
@@ -239,7 +239,7 @@ fn read_message(b: [u8], m: hagel.Model, t: Tokens, c: std.json.Cursor, mut orde
                     hagel.open_decoder(mut decoder, ffmpeg, gone)?
                     active = true
                 }
-                let v = if source is .Some(one) { sparse_index(mut decoder, one, param, gone, order.video_work)? } else {
+                let v = if source is .Some(one) { index_opened_film(mut decoder, one, param, gone, order.video_work)? } else {
                     if hagel.Decoder.set_input(mut decoder, file) != 0 { fail hagel.Refusal.new("cannot open the video in memory", param) }
                     film_index(mut decoder, file, param, gone)?
                 }
@@ -259,7 +259,7 @@ fn read_message(b: [u8], m: hagel.Model, t: Tokens, c: std.json.Cursor, mut orde
     if ids.len() > MAX_TOKENS { fail hagel.Refusal.new("an input is longer than $MAX_TOKENS tokens", "input") }
     if film {
         if !active { hagel.open_decoder(mut decoder, ffmpeg, gone)?; active = true }
-        prepare_videos(mut decoder, mut order.pictures, mut inputs, mut order.video_work, gone)?
+        decode_picked_frames(mut decoder, mut order.pictures, mut inputs, mut order.video_work, gone)?
     }
     ids
 }
@@ -365,7 +365,7 @@ fn answer(b: [u8], m: hagel.Model, t: Tokens, body: [u8], mut facts: Facts, room
     facts.texts = order.texts()
     facts.pictures = order.pictures.count({ p => p.budget == PICTURE_BUDGET })
     facts.sounds = if order.sound is .Some(_) { 1 } else { 0 }
-    for p in order.pictures { if p.budget == FRAME_BUDGET { facts.frames += p.count() } }
+    for p in order.pictures { if p.budget == FRAME_BUDGET { facts.frames += p.frame_count() } }
     facts.size = order.size
     facts.base64 = order.base64
     for list in order.ids {
@@ -461,7 +461,7 @@ fn serve(free: std.sync.Mutex<Vec<std.ReadMap>>, place: Place, m: hagel.Model, t
     let info = about(media, limits_for(media), ffmpeg)
     info.start_log_fields.push(shut_in)
     let root = if media { std.sys.Env.var("HAGEL_MEDIA_PATH") ?? "" } else { "" }
-    let folder = if root.len() > 0 { LocalHost.folder(root) } else { -1i32 }
+    let folder = if root.len() > 0 { LocalHost.open_folder(root) } else { -1i32 }
     if root.len() > 0 && folder < 0 {
         hagel.log_error("HAGEL_MEDIA_PATH needs an absolute directory and kernel support for openat2")
         return 2

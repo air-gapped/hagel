@@ -1,38 +1,45 @@
 namespace embeddinggemma_2
 
-// A picture in a request: what is let in, how large it is and which way up. All read before memory is taken for its pixels.
-
-/// Lets in a phone's photo of 24 million pixels. Working on one takes less memory than the longest text does.
-/// Only half as many when each colour has 16 bits: the image package holds those twice.
 const MAX_PIXELS: u64 = 25_000_000
-/// JPEG allows no longer side either. Without it, a picture one pixel wide would need gigabytes while it is resized.
+// Half as many: the image package holds 16-bit pictures twice.
+const MAX_PIXELS_OF_16_BITS: u64 = MAX_PIXELS / 2
+// Without it a picture one pixel wide would need gigabytes while it is resized.
 const MAX_SIDE: u32 = 65_535
 const NO_PICTURE: str = "a picture must be a whole PNG, JPEG, WebP or GIF file"
 const NO_FRAME: str = "a video frame must be a whole JPEG file"
 const PDF_PAGES: str = "Send PDF pages as PNG or JPEG."
 
-/// A picture's file, its place and number of tokens in the input, and its EXIF mark for the way up, 1 to 8.
+const UPRIGHT: u64 = 1
+const EXIF_ORIENTATION_TAG: u64 = 0x112
+const EXIF_SHORT_TYPE: u64 = 3
+const TIFF_MAGIC: u64 = 42
+const PNG_BIT_DEPTH_AT: u64 = 24
+
+const JPEG_MARKER: u64 = 0xff
+const JPEG_IMAGE_DATA: u64 = 0xda
+const JPEG_END: u64 = 0xd9
+const JPEG_EXIF_SEGMENT: u64 = 0xe1
+
 struct Picture { file: Vec<u8>, at: u64, tokens: u64, way: u64, size: (u32, u32), budget: u64, param: str, movie: Option<Movie> = .None, grids: Vec<Vec<u8>> = [] }
 
 fn picture_caps() -> image.Caps { image.Caps { max_pixels: MAX_PIXELS } }
 
-/// Only these four kinds reach the image package's readers.
-fn let_in(file: [u8]) -> bool {
+fn starts_as_supported_picture(file: [u8]) -> bool {
     file.starts_with(b"\x89PNG") || file.starts_with(b"\xff\xd8") || file.starts_with(b"GIF8") || file.starts_with(b"RIFF")
 }
 
 fn picture_file(move file: Vec<u8>, at: u64, budget: u64 = PICTURE_BUDGET, param: str = "input") -> Picture fails { hagel.Refusal } {
     if file[..].starts_with(b"%PDF-") { fail hagel.Refusal.new(PDF_PAGES, param) }
     let advice = if budget == FRAME_BUDGET { NO_FRAME } else { NO_PICTURE }
-    if !let_in(file) { fail hagel.Refusal.new(advice, param) }
+    if !starts_as_supported_picture(file) { fail hagel.Refusal.new(advice, param) }
     let header = image.inspect(file, picture_caps()) catch {
         image.Error.PixelLimit { .. } => fail hagel.Refusal.new("a picture has more than $MAX_PIXELS pixels: make it smaller first", param)
         _ => fail hagel.Refusal.new(advice, param)
     }
     if header.w > MAX_SIDE || header.h > MAX_SIDE { fail hagel.Refusal.new("a picture has a side longer than $MAX_SIDE pixels: make it smaller first", param) }
-    // Where a PNG says how many bits a colour has.
-    if file[0] == 0x89u8 && number(file, 24, 1, true) == 16 && header.w.to_u64() * header.h.to_u64() > MAX_PIXELS / 2 { fail hagel.Refusal.new("a picture has more than ${MAX_PIXELS / 2} pixels of 16 bits a colour: make it smaller, or save it with 8 bits", "input") }
-    let way = way_up(file)
+    let is_png_of_16_bits = file[..].starts_with(b"\x89PNG") && number_or_zero_past_end(file, PNG_BIT_DEPTH_AT, 1, true) == 16
+    if is_png_of_16_bits && header.w.to_u64() * header.h.to_u64() > MAX_PIXELS_OF_16_BITS { fail hagel.Refusal.new("a picture has more than $MAX_PIXELS_OF_16_BITS pixels of 16 bits a colour: make it smaller, or save it with 8 bits", "input") }
+    let way = exif_orientation(file)
     Picture { tokens: tokens_of(header.w, header.h, way, budget), file: move file, at, way, size: upright_size(header.w, header.h, way), budget, param: param.clone() }
 }
 
@@ -49,60 +56,64 @@ fn see(model_file: [u8], model: hagel.Model, picture: Picture, should_stop: || -
     picture_rows(model_file, model, move decoded, picture.way, should_stop, picture.budget)
 }
 
-/// A number of n bytes, or 0 when it does not lie wholly inside b.
-fn number(bytes: [u8], at: u64, count: u64, big_endian: bool) -> u64 {
+fn number_or_zero_past_end(bytes: [u8], at: u64, count: u64, big_endian: bool) -> u64 {
     if at > bytes.len() || count > bytes.len() - at { return 0 }
     let value = 0u64
     for i in 0..count { value = value << 8 | bytes[if big_endian { at + i } else { at + count - 1 - i }].to_u64() }
     value
 }
 
-/// The EXIF mark that says how the picture is to be turned; 1, as it lies, when there is none.
-fn way_up(file: [u8]) -> u64 {
+fn exif_orientation(file: [u8]) -> u64 {
     let exif = find_exif(file)
     let tiff = if exif.starts_with(b"Exif\0\0") { exif[6..] } else { exif }
     let big_endian = tiff.starts_with(b"MM")
-    if !(big_endian || tiff.starts_with(b"II")) || number(tiff, 2, 2, big_endian) != 42 { return 1 }
-    let directory = number(tiff, 4, 4, big_endian)
-    for i in 0..number(tiff, directory, 2, big_endian) {
+    if !(big_endian || tiff.starts_with(b"II")) || number_or_zero_past_end(tiff, 2, 2, big_endian) != TIFF_MAGIC { return UPRIGHT }
+    let directory = number_or_zero_past_end(tiff, 4, 4, big_endian)
+    for i in 0..number_or_zero_past_end(tiff, directory, 2, big_endian) {
         let entry = directory + 2 + i * 12
-        if number(tiff, entry, 2, big_endian) == 0x112 {
-            let orientation = if number(tiff, entry + 2, 2, big_endian) == 3 { number(tiff, entry + 8, 2, big_endian) } else { 0 }
-            return if orientation >= 1 && orientation <= 8 { orientation } else { 1 }
+        if number_or_zero_past_end(tiff, entry, 2, big_endian) == EXIF_ORIENTATION_TAG {
+            let orientation = if number_or_zero_past_end(tiff, entry + 2, 2, big_endian) == EXIF_SHORT_TYPE { number_or_zero_past_end(tiff, entry + 8, 2, big_endian) } else { 0 }
+            return if orientation >= 1 && orientation <= 8 { orientation } else { UPRIGHT }
         }
     }
-    1
+    UPRIGHT
 }
 
-/// Every step goes forward and stays inside the file, whatever lengths it claims.
 fn find_exif(file: [u8]) -> [u8] {
-    if file.starts_with(b"\xff\xd8") {
-        let cursor = 2u64
-        while number(file, cursor, 1, true) == 0xff {
-            let kind = number(file, cursor + 1, 1, true)
-            if kind == 0xff { cursor = cursor + 1; continue }
-            if kind == 0xda || kind == 0xd9 { break }
-            if kind == 1 || (kind >= 0xd0 && kind <= 0xd7) { cursor = cursor + 2; continue }
-            let size = number(file, cursor + 2, 2, true)
-            if size < 2 || size > file.len() - cursor - 2 { break }
-            let part = file[cursor + 4..cursor + 2 + size]
-            if kind == 0xe1 && part.starts_with(b"Exif\0\0") { return part }
-            cursor = cursor + 2 + size
-        }
-        return file[0..0]
-    }
-    let is_png = file.starts_with(b"\x89PNG")
-    if !is_png && !file.starts_with(b"RIFF") { return file[0..0] }
-    // PNG: length, name, content, sum. WebP: name, length, content, and a byte more if that is odd.
-    let cursor = if is_png { 8u64 } else { 12u64 }
-    while cursor + 8 <= file.len() {
-        let size = number(file, if is_png { cursor } else { cursor + 4 }, 4, is_png)
-        if size > file.len() - cursor - 8 { break }
-        let name = if is_png { file[cursor + 4..cursor + 8] } else { file[cursor..cursor + 4] }
-        if name == (if is_png { b"eXIf" } else { b"EXIF" }) { return file[cursor + 8..cursor + 8 + size] }
-        cursor = cursor + 8 + size + if is_png { 4 } else { size % 2 }
+    if file.starts_with(b"\xff\xd8") { return find_jpeg_exif(file) }
+    find_png_or_webp_exif(file)
+}
+
+fn find_jpeg_exif(file: [u8]) -> [u8] {
+    let cursor = 2u64
+    while number_or_zero_past_end(file, cursor, 1, true) == JPEG_MARKER {
+        let kind = number_or_zero_past_end(file, cursor + 1, 1, true)
+        if kind == JPEG_MARKER { cursor = cursor + 1; continue }
+        if kind == JPEG_IMAGE_DATA || kind == JPEG_END { break }
+        let has_no_length = kind == 1 || (kind >= 0xd0 && kind <= 0xd7)
+        if has_no_length { cursor = cursor + 2; continue }
+        let size = number_or_zero_past_end(file, cursor + 2, 2, true)
+        if size < 2 || size > file.len() - cursor - 2 { break }
+        let segment = file[cursor + 4..cursor + 2 + size]
+        if kind == JPEG_EXIF_SEGMENT && segment.starts_with(b"Exif\0\0") { return segment }
+        cursor = cursor + 2 + size
     }
     file[0..0]
 }
 
-fn Picture.count(picture: Picture) -> u64 { if picture.movie is .Some(movie) { movie.picks.len() } else { 1 } }
+fn find_png_or_webp_exif(file: [u8]) -> [u8] {
+    let is_png = file.starts_with(b"\x89PNG")
+    if !is_png && !file.starts_with(b"RIFF") { return file[0..0] }
+    let cursor = if is_png { 8u64 } else { 12u64 }
+    while cursor + 8 <= file.len() {
+        let size = number_or_zero_past_end(file, if is_png { cursor } else { cursor + 4 }, 4, is_png)
+        if size > file.len() - cursor - 8 { break }
+        let chunk_name = if is_png { file[cursor + 4..cursor + 8] } else { file[cursor..cursor + 4] }
+        if chunk_name == (if is_png { b"eXIf" } else { b"EXIF" }) { return file[cursor + 8..cursor + 8 + size] }
+        let (png_checksum_bytes, webp_padding_bytes) = (4u64, size % 2)
+        cursor = cursor + 8 + size + if is_png { png_checksum_bytes } else { webp_padding_bytes }
+    }
+    file[0..0]
+}
+
+fn Picture.frame_count(picture: Picture) -> u64 { if picture.movie is .Some(movie) { movie.picks.len() } else { 1 } }

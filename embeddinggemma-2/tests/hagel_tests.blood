@@ -383,7 +383,7 @@ test "a picture is turned upright by its EXIF mark" {
             let pixels: Vec<u8> = Vec.new()
             for v in 1..7u8 { pixels.push_bytes([v, v, v, 255u8]) }
             for file in marked(image.Image { w: 3, h: 2, pixels }, way.to_u8(), big)? {
-                assert way_up(file) == way
+                assert exif_orientation(file) == way
                 let read = image.decode(file, image.Caps {})?
                 assert read.w == 3 && read.h == 2
                 if file[0] == 0xffu8 { continue }
@@ -393,9 +393,9 @@ test "a picture is turned upright by its EXIF mark" {
         }
     }
     let plain = image.Image { w: 3, h: 2, pixels: Vec.filled(24, 255u8) }
-    for file in marked(plain, 0, true)? { assert way_up(file) == 1 }
-    for file in marked(plain, 9, false)? { assert way_up(file) == 1 }
-    assert way_up(image.gif_encode(plain)?) == 1
+    for file in marked(plain, 0, true)? { assert exif_orientation(file) == 1 }
+    for file in marked(plain, 9, false)? { assert exif_orientation(file) == 1 }
+    assert exif_orientation(image.gif_encode(plain)?) == 1
     assert tokens_of(100, 1000, 1) == tokens_of(1000, 100, 6)
 }
 

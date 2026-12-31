@@ -1054,7 +1054,7 @@ test "all ceilings and the cached program leave at least 100 MB in the container
     let limit = 2300u64 << 20
     provide { std.sys.Host } { assert std.sys.Fs.read_text("embeddinggemma-2/deploy.yaml")?.contains("memory: ${limit >> 20}Mi }") }
     for media in [false, true] {
-        let l = load(media, limits_for(media))
+        let l = memory_needs(media, limits_for(media))
         // On 4 CPUs three long calls work, and one short one. More CPUs do not take more than the limit.
         let r = l.work_memory_within(limit, 867_000_000)
         assert l.fixed_bytes + r.total_bytes + 867_000_000 + 100_000_000 == limit
@@ -1062,7 +1062,7 @@ test "all ceilings and the cached program leave at least 100 MB in the container
         assert r.max_calls_at_once(4) == (4, 3)
         assert r.max_calls_at_once(16) == (16, 3)
         // With ffmpeg the limit is 2700 MiB.
-        let f = load(media, limits_for(media), true)
+        let f = memory_needs(media, limits_for(media), true)
         let r = f.work_memory_within(2700 << 20, 867_000_000)
         assert f.fixed_bytes == l.fixed_bytes + 400_000_000
         assert r.max_calls_at_once(1) == (1, 1)
