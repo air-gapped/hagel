@@ -4,6 +4,7 @@
 # Before a commit they also run blood check, lint, a dev build of every program and the quick tests; before a merge
 # commit, a release build and all tests, also after a conflict. main moves only to what has passed. A rebase runs no
 # hook, so after it "check" does what a commit does.
+# Any remark of lint stops them, and so do more lines with comments in Blood and C than before (for "check": than on main).
 # Your own name may stand as author and in LICENSE.
 # Every worktree runs them, on any branch. LIST is your own file, never committed (git config hagel.names): one name
 # a line, any case, "#" begins a remark. A rule is a line of it.
@@ -24,6 +25,22 @@ rules() {
 # One name for all files of the tree or commit $1 but the pages, for no build or test reads those.
 pass_of() { echo "$passed/$(git ls-tree -r --full-tree "$1" | grep -v '\.md$' | git hash-object --stdin)"; }
 folder_is_index() { git diff --quiet && [ -z "$(git ls-files --others --exclude-standard -- '*.blood' '*.c')" ]; }
+comment='(^|[[:space:]])//|^[[:space:]]*/[*]'
+count_comments() { # a commit or --cached
+    case $1 in --cached) set -- --cached -e "$comment" ;; *) set -- -e "$comment" "$1" ;; esac
+    git grep -hE "$@" -- '*.blood' '*.c' | wc -l
+}
+refuse_more_comments() { # the commit before, and the one after or --cached
+    before=$(count_comments "$1")
+    after=$(count_comments "$2")
+    [ "$after" -gt "$before" ] || return 0
+    case $2 in --cached) set -- --cached "$1" ;; esac
+    git diff -U0 --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ "$@" -- '*.blood' '*.c' | awk '
+        /^\+\+\+ b\// { file = substr($0, 7); next }
+        /^@@/ { match($0, /\+[0-9]+/); line = substr($0, RSTART + 1, RLENGTH - 1); next }
+        /^\+/ { print file ":" line++ ": " substr($0, 2) }' | grep -E '^[^:]+:[0-9]+: (.*[[:space:]])?(//|/[*])' >&2
+    die "not passed: $after lines with comments, and $before before. Say it in a name, a type or a test, or take another comment away"
+}
 choose_quick_tests() {
     left_out=slow
     [ -x dist/ffmpeg-small ] && [ -x dist/ffmpeg-all ] || left_out="$left_out ffmpeg"
@@ -35,7 +52,7 @@ run_checks() { # --dev or --release, and the file that says they passed
     (
         # The model and test paths start in the workspace root. The checks read the folder: commit all of a change or stash the rest.
         unset GIT_DIR GIT_INDEX_FILE
-        blood check >"$t/out" 2>&1 && blood lint >"$t/out" 2>&1 || { cat "$t/out" >&2; die "not passed: blood check or lint"; }
+        blood check >"$t/out" 2>&1 && blood lint --format=compact >"$t/out" 2>&1 && ! grep -q ' lint\[' "$t/out" || { cat "$t/out" >&2; die "not passed: blood check or lint"; }
         . ./scripts/program.sh
         # blood check lets a program call what only test files have. The build does not.
         for program in $(program_folders); do
@@ -85,6 +102,7 @@ hooks.sh:check)
     pass=$(pass_of HEAD)
     if [ ! -f "$pass" ]; then
         t=$(mktemp -d) && trap 'rm -rf "$t"' EXIT || exit 2
+        ! git rev-parse -q --verify refs/heads/main >/dev/null || refuse_more_comments refs/heads/main HEAD
         choose_quick_tests
         run_checks --dev "$pass"
         [ -f "$pass" ] || die "not passed: the tests did not run, or a file changed meanwhile"
@@ -206,6 +224,7 @@ case ${0##*/} in
 pre-commit | pre-merge-commit) ;;
 *) exit 0 ;;
 esac
+refuse_more_comments HEAD --cached
 pass=$(pass_of "$(git write-tree)")
 if [ "${0##*/}" = pre-merge-commit ] || [ -n "$merged" ]; then
     left_out=
