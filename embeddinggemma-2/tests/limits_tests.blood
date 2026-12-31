@@ -30,7 +30,6 @@ fn host(limits: hagel.Limits, started: std.sync.Channel<http.ServerHandle>) need
     provide { http.SseHub.None, http.PipeLane.None, tls.Disabled, Embeddings(m, t, "", "", -1, hagel.FetchConfig {}), EmbeddingKinds(false) } { hagel.run_server(move server, signals, pool, free, 0, size, info, meters, traffic_lock, 2)? }
 }
 
-/// Runs the caller's part once the server stands, and stops the server after it.
 fn talk(started: std.sync.Channel<http.ServerHandle>, part: |u16| -> str) -> str {
     let handle = started.recv() catch { std.sync.ChannelClosed { .. } => return "the server did not start" }
     defer { handle.shutdown(); handle.release() }
@@ -132,8 +131,9 @@ test "all bodies together have a ceiling, and short calls are answered below it"
             let caller = fork {
                 talk(started, { port => fill_up(port) ?? "the server cannot be reached" })
             }
-            host(limits, started) ?? ()
+            let served: Option<()> = try host(limits, started)
             assert std.tasks.Task.join_ok(move caller) == ""
+            assert served.is_some()
         }
     }
 }
@@ -163,8 +163,9 @@ test "many small beginnings count too, and /health is never refused for memory" 
             let caller = fork {
                 talk(started, { port => begin_many(port) ?? "the server cannot be reached" })
             }
-            host(limits, started) ?? ()
+            let served: Option<()> = try host(limits, started)
             assert std.tasks.Task.join_ok(move caller) == ""
+            assert served.is_some()
         }
     }
 }
@@ -194,8 +195,9 @@ test "a body too long, one that stops and one that drips are given up" {
             let caller = fork {
                 talk(started, { port => send_badly(port) ?? "the server cannot be reached" })
             }
-            host(limits, started) ?? ()
+            let served: Option<()> = try host(limits, started)
             assert std.tasks.Task.join_ok(move caller) == ""
+            assert served.is_some()
         }
     }
 }
@@ -221,8 +223,9 @@ test "the time a call takes to come is not waiting" {
             let caller = fork {
                 talk(started, { port => call_slowly(port) ?? "the server cannot be reached" })
             }
-            host(limits, started) ?? ()
+            let served: Option<()> = try host(limits, started)
             assert std.tasks.Task.join_ok(move caller) == ""
+            assert served.is_some()
         }
     }
 }
@@ -266,8 +269,9 @@ test "a call that has waited too long is refused while the workers are busy" {
             let caller = fork {
                 talk(started, { port => wait_in_vain(port) ?? "the server cannot be reached" })
             }
-            host(limits, started) ?? ()
+            let served: Option<()> = try host(limits, started)
             assert std.tasks.Task.join_ok(move caller) == ""
+            assert served.is_some()
         }
     }
 }
@@ -281,8 +285,9 @@ test "a call is refused at once when the queue is full" {
             let caller = fork {
                 talk(started, { port => wait_in_vain(port) ?? "the server cannot be reached" })
             }
-            host(limits, started) ?? ()
+            let served: Option<()> = try host(limits, started)
             assert std.tasks.Task.join_ok(move caller) == ""
+            assert served.is_some()
         }
     }
 }
@@ -315,8 +320,9 @@ test "bodies that wait are counted too" {
             let caller = fork {
                 talk(started, { port => wait_with_much(port) ?? "the server cannot be reached" })
             }
-            host(limits, started) ?? ()
+            let served: Option<()> = try host(limits, started)
             assert std.tasks.Task.join_ok(move caller) == ""
+            assert served.is_some()
         }
     }
 }
@@ -353,8 +359,9 @@ test "long calls never hold all workers" {
             let caller = fork {
                 talk(started, { port => send_many_long(port) ?? "the server cannot be reached" })
             }
-            host(limits, started) ?? ()
+            let served: Option<()> = try host(limits, started)
             assert std.tasks.Task.join_ok(move caller) == ""
+            assert served.is_some()
         }
     }
 }
@@ -394,8 +401,9 @@ test "work stops when the caller has hung up" {
             let caller = fork {
                 talk(started, { port => hang_up(port) ?? "the server cannot be reached" })
             }
-            host(limits, started) ?? ()
+            let served: Option<()> = try host(limits, started)
             assert std.tasks.Task.join_ok(move caller) == ""
+            assert served.is_some()
         }
     }
 }
@@ -436,8 +444,9 @@ test "answers nobody reads are cut off, and lock nobody out" {
             let caller = fork {
                 talk(started, { port => leave_unread(port) ?? "the server cannot be reached" })
             }
-            host(limits, started) ?? ()
+            let served: Option<()> = try host(limits, started)
             assert std.tasks.Task.join_ok(move caller) == ""
+            assert served.is_some()
         }
     }
 }
@@ -462,8 +471,9 @@ test "an answer read too slowly has an end" {
             let caller = fork {
                 talk(started, { port => read_slowly(port) ?? "the server cannot be reached" })
             }
-            host(limits, started) ?? ()
+            let served: Option<()> = try host(limits, started)
             assert std.tasks.Task.join_ok(move caller) == ""
+            assert served.is_some()
         }
     }
 }
@@ -505,8 +515,9 @@ test "connections that say nothing are closed, and a full house locks nobody out
             let caller = fork {
                 talk(started, { port => say_nothing(port) ?? "the server cannot be reached" })
             }
-            host(limits, started) ?? ()
+            let served: Option<()> = try host(limits, started)
             assert std.tasks.Task.join_ok(move caller) == ""
+            assert served.is_some()
         }
     }
 }
@@ -550,8 +561,9 @@ test "a connection has its place until its caller has read all" {
             let caller = fork {
                 talk(started, { port => stay_after(port) ?? "the server cannot be reached" })
             }
-            host(limits, started) ?? ()
+            let served: Option<()> = try host(limits, started)
             assert std.tasks.Task.join_ok(move caller) == ""
+            assert served.is_some()
         }
     }
 }
@@ -593,8 +605,9 @@ test "an answer read late comes whole, also in a full house" {
             let caller = fork {
                 talk(started, { port => read_late(port) ?? "the server cannot be reached" })
             }
-            host(limits, started) ?? ()
+            let served: Option<()> = try host(limits, started)
             assert std.tasks.Task.join_ok(move caller) == ""
+            assert served.is_some()
         }
     }
 }
@@ -626,8 +639,9 @@ test "an answer that is made has no place in the queue" {
             let caller = fork {
                 talk(started, { port => sit(port) ?? "the server cannot be reached" })
             }
-            host(limits, started) ?? ()
+            let served: Option<()> = try host(limits, started)
             assert std.tasks.Task.join_ok(move caller) == ""
+            assert served.is_some()
         }
     }
 }
@@ -660,8 +674,9 @@ test "a call that still arrives does not give way to connections without one" {
             let caller = fork {
                 talk(started, { port => come_slowly(port) ?? "the server cannot be reached" })
             }
-            host(limits, started) ?? ()
+            let served: Option<()> = try host(limits, started)
             assert std.tasks.Task.join_ok(move caller) == ""
+            assert served.is_some()
         }
     }
 }
@@ -690,8 +705,9 @@ test "a full house of calls that never end locks out nobody" {
             let caller = fork {
                 talk(started, { port => hold_bodies(port) ?? "the server cannot be reached" })
             }
-            host(limits, started) ?? ()
+            let served: Option<()> = try host(limits, started)
             assert std.tasks.Task.join_ok(move caller) == ""
+            assert served.is_some()
         }
     }
 }

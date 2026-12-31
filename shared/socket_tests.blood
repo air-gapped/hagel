@@ -160,7 +160,7 @@ fn storm(handle: http.ServerHandle) -> StormTally needs { std.sys.Net, std.sys.C
     tally
 }
 
-fn check_sockets(watch: std.sync.Mutex<SocketWatch>) needs { std.sys.Host, std.os.Libc, LingerOption, std.tasks.Tasks, std.test.Asserts } fails { http.WorkerLimitExceeded, metrics.Error, std.sys.IoError, http.RouteConflict } {
+fn check_sockets(watch: std.sync.Mutex<SocketWatch>) needs { std.sys.Host, std.os.Libc, LingerOption, std.tasks.Tasks, std.test.Asserts } fails { http.WorkerLimitExceeded, metrics.Error, std.sys.IoError } {
     provide { std.sys.Stdio.Capture, std.sys.Signals.Test, http.SseHub.None, http.PipeLane.None, EveryCallIsShort } {
         let second = 1_000_000_000u64
         let limits = Limits {
