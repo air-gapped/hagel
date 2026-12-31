@@ -6,8 +6,8 @@ sv.wav   sv_se       10038003841559301831, unchanged
 en.wav   en_us       10052240106321793346, unchanged
 zh.flac  cmn_hans_cn 10026684690566417990, as 16-bit FLAC
 pt.flac  pt_br       11056406331523792259, as 16-bit FLAC
-da.flac  da_dk       the end of 10212735846411366127 and the start of 10243602616588494946, joined, as 16-bit FLAC
-ru.flac  ru_ru       the end of 1031274584441245050 and the start of 10314829247917661026, joined, as 16-bit FLAC
+da.flac  da_dk       the end of 10212735846411366127, 0.4 s of silence and the start of 10243602616588494946, as 16-bit FLAC
+ru.flac  ru_ru       the end of 1031274584441245050, 0.4 s of silence and the start of 10314829247917661026, as 16-bit FLAC
 
 sv.wav and en.wav stay as they came because the test compares with TinyLID's own answers for them, and rounding the samples
 moves those by up to 0.005.
