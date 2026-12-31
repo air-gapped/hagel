@@ -875,7 +875,7 @@ test "one without a call gives way first, then one with an answer, then one with
     while traffic.connection_to_evict(SECOND, { fd => fd == 4 }) is .Some(one) {
         order.push(one)
         traffic.mark_cut_off(one)
-        assert !traffic.remove_if_kept_open(one)
+        assert !traffic.remove_if_left_to_hagel(one)
     }
     assert order == [7i32, 8, 2, 3, 4, 6, 5]
     // One that has just come is not the first, but goes before a call that has moved later.

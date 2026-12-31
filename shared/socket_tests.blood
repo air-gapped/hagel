@@ -1,0 +1,215 @@
+namespace hagel
+
+struct SocketWatch {
+    open: Set<i32> = Set.new()
+    held_by_server: Set<i32> = Set.new()
+    closed: u64 = 0
+    faults: Vec<str> = []
+}
+
+fn SocketWatch.note_closing_of_open_socket(mut watch: SocketWatch, fd: i32) -> bool {
+    if watch.held_by_server.contains(fd) { watch.faults.push("socket $fd was closed while the server still held it") }
+    if !watch.open.contains(fd) {
+        watch.faults.push("socket $fd was closed, and it was not open")
+        return false
+    }
+    let _ = watch.open.remove(fd)
+    watch.closed += 1
+    true
+}
+
+layer WatchedNet(watch: std.sync.Mutex<SocketWatch>): std.sys.Net needs { std.sys.Net } {
+    fn listen(addr: std.sys.SocketAddr, options: std.sys.ListenOptions) -> std.os.Fd fails { std.sys.IoError } {
+        let fd = std.sys.Net.listen(addr, options)?
+        let raw = fd.borrow().raw_fd()
+        watch.with({ mut w => w.open.insert(raw) })
+        fd
+    }
+
+    fn accept_nonblocking(listener: std.os.Fd) -> std.os.Fd fails { std.sys.IoError } {
+        let fd = std.sys.Net.accept_nonblocking(listener)?
+        let raw = fd.borrow().raw_fd()
+        watch.with({ mut w => w.open.insert(raw) })
+        fd
+    }
+
+    fn close(move fd: std.os.Fd) fails { std.sys.IoError } {
+        let raw = fd.borrow().raw_fd()
+        let still_ours_to_close = watch.with({ mut w => w.note_closing_of_open_socket(raw) })
+        if still_ours_to_close { std.sys.Net.close(move fd)? } else { let _ = std.os.into_raw(move fd) }
+    }
+
+    fn native_fd(fd: std.os.Fd) -> Option<std.sys.NativeSocketFd> { .None }
+    ..
+}
+
+layer WatchedPoll(watch: std.sync.Mutex<SocketWatch>): std.sys.Poll needs { std.sys.Poll } {
+    fn register(mut p: std.sys.Poller, fd: i32, token: std.sys.Token, interest: std.sys.Interest) fails { std.sys.IoError } {
+        std.sys.Poll.register(mut p, fd, token, interest)?
+        let _ = watch.with({ mut w => w.held_by_server.insert(fd) })
+    }
+
+    fn deregister(mut p: std.sys.Poller, fd: i32) fails { std.sys.IoError } {
+        watch.with({ mut w => { let _ = w.held_by_server.remove(fd) } })
+        std.sys.Poll.deregister(mut p, fd)?
+    }
+    ..
+}
+
+layer EchoWork: CallHandler {
+    fn answer(_model: [u8], _path: str, req: http.Request, _call: Call) -> CallResult {
+        let said = std.bytes.Bytes.new()
+        said.push_bytes(req.body_bytes())
+        CallResult { response: http.Response.text(200, if req.body_bytes() == b"much" { "a".repeat(LONG_ANSWER_BYTES) } else { said.to_str() ?? "" }) }
+    }
+}
+
+const LONG_ANSWER_BYTES: u64 = 2_000_000
+const STORM_NS: u64 = 3_000_000_000
+
+@derive(Copy, std.Eq)
+enum CallerKind { Ordinary, NeverEnds, StopsInBody, SaysNothing, ReadsNothing, HangsUp }
+
+struct StormCaller { kind: CallerKind, fd: i32, number: u64, born_ns: u64, got: std.bytes.Bytes }
+
+struct StormTally {
+    answered: u64 = 0
+    wrong: Vec<str> = []
+    refused_too_long_in_body: u64 = 0
+    refused_no_room_in_body: u64 = 0
+    gave_way: u64 = 0
+    cut_off: u64 = 0
+}
+
+fn post_head(length: u64) -> str { "POST /call HTTP/1.1\r\nHost: local\r\nConnection: close\r\nContent-Length: $length\r\n\r\n" }
+
+fn storm_caller(port: u16, kind: CallerKind, number: u64) -> StormCaller needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+    let said = "$number"
+    let words = match kind {
+        .Ordinary => "${post_head(said.len())}$said"
+        .NeverEnds => "POST /call HTTP/1.1\r\nHost: local\r\nTransfer-Encoding: chunked\r\n\r\nffffff\r\n"
+        .StopsInBody => "${post_head(90_000)}${"x".repeat(80_000)}"
+        .SaysNothing => ""
+        .ReadsNothing => "${post_head(4)}much"
+        .HangsUp => if number % 2 == 0 { "${post_head(said.len())}$said" } else { "POST /call HT" }
+    }
+    std.sys.Net.set_nonblocking(fd, true) ?? ()
+    std.sys.Net.send(fd, std.bytes.of_str(words)) ?? ()
+    StormCaller { kind, fd: std.os.into_raw(move fd), number, born_ns: std.sys.Clock.now(), got: std.bytes.Bytes.new() }
+}
+
+fn StormCaller.is_still_busy_after_turn(mut caller: StormCaller, junk: [u8], mut tally: StormTally) -> bool needs { std.sys.Net, std.sys.Clock } {
+    let age_ms = (std.sys.Clock.now() - caller.born_ns) / 1_000_000
+    if caller.kind == .HangsUp { return false }
+    if caller.kind == .ReadsNothing && age_ms < 600 { return true }
+    let fd = std.os.from_raw(caller.fd)
+    defer { let _ = std.os.into_raw(move fd) }
+    if caller.kind == .NeverEnds { std.sys.Net.send(fd, junk) ?? () }
+    let sends_on_after_refusal = caller.number % 2 == 0
+    let ended = try { std.sys.Net.recv_upto(fd, mut caller.got, 65_536)? == 0 } catch { std.sys.IoError { kind, .. } => kind != .WouldBlock }
+    let got = caller.got.to_str() ?? ""
+    match caller.kind {
+        .Ordinary => {
+            if !ended && age_ms < 5000 { return true }
+            if got.starts_with("HTTP/1.1 200 ") && got.ends_with("\r\n\r\n${caller.number}") { tally.answered += 1 } else { tally.wrong.push("caller ${caller.number} got: $got") }
+            false
+        }
+        .NeverEnds | .StopsInBody => {
+            if !ended && age_ms < 900 && (got == "" || sends_on_after_refusal) { return true }
+            if got.starts_with("HTTP/1.1 413 ") { tally.refused_too_long_in_body += 1 }
+            if got.starts_with("HTTP/1.1 503 ") { tally.refused_no_room_in_body += 1 }
+            false
+        }
+        .SaysNothing => {
+            if ended { tally.gave_way += 1 }
+            !ended && age_ms < 900
+        }
+        .ReadsNothing => {
+            if ended && got.len() < LONG_ANSWER_BYTES { tally.cut_off += 1 }
+            !ended && age_ms < 5000
+        }
+        .HangsUp => false
+    }
+}
+
+fn storm(handle: http.ServerHandle) -> StormTally needs { std.sys.Net, std.sys.Clock, Sockets } fails { std.sys.IoError } {
+    defer handle.shutdown()
+    let kinds: Vec<CallerKind> = [.Ordinary, .NeverEnds, .SaysNothing, .Ordinary, .StopsInBody, .HangsUp, .Ordinary, .SaysNothing, .ReadsNothing, .StopsInBody]
+    let junk = std.bytes.of_str("x".repeat(65_536))
+    let tally = StormTally {}
+    let callers: Vec<StormCaller> = Vec.new()
+    let number = 0u64
+    let end = std.sys.Clock.now() + STORM_NS
+    while std.sys.Clock.now() < end || callers.len() > 0 {
+        if std.sys.Clock.now() < end && callers.len() < 60 {
+            callers.push(storm_caller(handle.port(), kinds[number % kinds.len()], number)?)
+            number += 1
+        }
+        let i = 0u64
+        while i < callers.len() {
+            if callers[i].is_still_busy_after_turn(junk, mut tally) { i += 1; continue }
+            let kind = callers[i].kind
+            let raw = callers[i].fd
+            let _ = callers.try_remove(i)
+            if kind == .HangsUp { discard_unsent_on_close(raw) }
+            std.sys.Net.close_quiet(std.os.from_raw(raw))
+        }
+        std.sys.Clock.sleep(std.time.Duration { ns: 500_000 })
+    }
+    tally
+}
+
+fn check_sockets(watch: std.sync.Mutex<SocketWatch>) needs { std.sys.Host, std.os.Libc, Sockets, std.tasks.Tasks, std.test.Asserts } fails { http.WorkerLimitExceeded, metrics.Error, std.sys.IoError, http.RouteConflict } {
+    provide { std.sys.Stdio.Capture, std.sys.Signals.Test, http.SseHub.None, http.PipeLane.None, EveryCallIsShort } {
+        let second = 1_000_000_000u64
+        let limits = Limits {
+            max_body_bytes: 100_000, max_all_calls_bytes: 2_100_000, small_call_extra_bytes: 100_000, max_all_answers_bytes: 64_000_000,
+            body_stall_timeout_ms: 5000, body_arrival_timeout_ms: 10_000, answer_read_timeout_ns: second, answer_stall_timeout_ns: second / 4,
+            max_short_call_wait_ns: 10 * second, max_long_call_wait_ns: second, max_media_call_wait_ns: second,
+            queue_places: 64, short_call_extra_places: 4, max_connections: 48, refused_caller_keep_open_ns: second / 5
+        }
+        let about = queue_test_about(limits)
+        about.max_answer_bytes = LONG_ANSWER_BYTES
+        let pool = open_worker_pool(2, about)?
+        defer pool.release()
+        let meters = Meters.new(2, about)?
+        defer Meters.close(move meters)
+        let traffic_lock = std.sync.Mutex.new(Traffic { limits: limits.clone() })
+        defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
+        let free = std.sync.Mutex.new(Vec.new_linear<std.ReadMap>())
+        defer close_maps(std.sync.Mutex.into_inner(move free))
+        let signals = std.sys.Signals.open([.Term])?
+        defer signals.close() ?? ()
+        let (server, handle) = provide { WatchedNet(watch) } { http.BoundServer.bind(http_server_config(limits, http.LOOPBACK, 0, about.drain_ms))? }
+        defer handle.release()
+        let tally = scope {
+            let callers = fork { try storm(handle) }
+            let served = provide { WatchedNet(watch), WatchedPoll(watch), EchoWork } {
+                try { run_server(move server, signals, pool, free, 0, 0, about, meters, traffic_lock, 2)?; true } catch {
+                    _ => { std.sys.Stdio.eprintln("the server failed"); false }
+                }
+            }
+            let tally = std.tasks.Task.join_ok(move callers)?
+            assert served
+            move tally
+        }
+        let faults = watch.with({ mut w => w.faults.clone() })
+        let closed = watch.with({ mut w => w.closed })
+        assert std.text.join(faults, "\n") == ""
+        assert std.text.join(tally.wrong, "\n") == ""
+        assert tally.answered > 100 && closed > 200
+        assert tally.refused_too_long_in_body > 0 && tally.refused_no_room_in_body > 0
+        assert tally.gave_way > 0 && tally.cut_off > 0
+        let left_to_hagel = traffic_lock.with({ mut traffic => traffic.connections.map({ connection => connection.fd }) })
+        assert watch.with({ mut w => w.open.len() }) == left_to_hagel.len()
+        assert left_to_hagel.all({ fd => watch.with({ mut w => w.open.contains(fd) }) })
+    }
+}
+
+@timeout(ms: 60000)
+test "every socket is closed once, by the one that holds it, whatever the callers do" {
+    let watch = std.sync.Mutex.new(SocketWatch {})
+    defer { let _ = std.sync.Mutex.into_inner(move watch) }
+    provide { std.sys.Host, std.os.Libc, Sockets, std.tasks.PoolTasks } { check_sockets(watch)? }
+}

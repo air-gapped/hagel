@@ -54,11 +54,11 @@ fn discard_unsent_on_close(fd: i32) needs { Sockets } {
 pub fn cut_off(traffic_lock: std.sync.Mutex<Traffic>, fd: i32) needs { std.sys.Net, std.os.Libc, Sockets } {
     discard_unsent_on_close(fd)
     std.os.Libc.shutdown(fd, SHUT_RDWR) catch { std.os.Errno { .. } => 0 }
-    let server_has_closed_it = traffic_lock.with({ mut traffic =>
+    let left_to_hagel = traffic_lock.with({ mut traffic =>
         traffic.mark_cut_off(fd)
-        traffic.remove_if_kept_open(fd)
+        traffic.remove_if_left_to_hagel(fd)
     })
-    if server_has_closed_it { std.sys.Net.close_quiet(std.os.from_raw(fd)) }
+    if left_to_hagel { std.sys.Net.close_quiet(std.os.from_raw(fd)) }
 }
 
 fn unsent_bytes_in_kernel(fd: i32) -> u64 needs { std.os.Libc } {
@@ -102,7 +102,7 @@ pub struct Traffic {
 }
 
 @derive(Copy)
-pub struct Connection { pub fd: i32, pub last_activity_ns: u64, pub call_arriving: bool = false, pub is_cut_off: bool = false, pub keep_open_until_ns: u64 = 0 }
+pub struct Connection { pub fd: i32, pub last_activity_ns: u64, pub call_arriving: bool = false, pub is_cut_off: bool = false, pub keep_open_until_ns: u64 = 0, pub left_to_hagel: bool = false }
 
 fn Connection.is_kept_open(connection: Connection) -> bool { connection.keep_open_until_ns > 0 }
 
@@ -321,8 +321,12 @@ pub fn Traffic.mark_cut_off(mut traffic: Traffic, fd: i32) {
     for connection in mut traffic.connections { if connection.fd == fd { connection.is_cut_off = true } }
 }
 
-pub fn Traffic.remove_if_kept_open(mut traffic: Traffic, fd: i32) -> bool {
-    let .Some(position) = traffic.connections.find_index({ connection => connection.fd == fd && connection.is_kept_open() }) else { return false }
+fn Traffic.leave_to_hagel(mut traffic: Traffic, fd: i32) {
+    for connection in mut traffic.connections { if connection.fd == fd { connection.left_to_hagel = true } }
+}
+
+pub fn Traffic.remove_if_left_to_hagel(mut traffic: Traffic, fd: i32) -> bool {
+    let .Some(position) = traffic.connections.find_index({ connection => connection.fd == fd && connection.left_to_hagel }) else { return false }
     traffic.connections.try_remove(position) is .Some(_)
 }
 
@@ -407,7 +411,7 @@ pub layer LimitedNet(traffic_lock: std.sync.Mutex<Traffic>, meters: Meters, call
             traffic.unbind_fd(raw_fd)
             if caller_has_more_to_read { traffic.keep_open_until(raw_fd, now + traffic.limits.answer_read_timeout_ns) }
             let stays_open = traffic.connections.any({ connection => connection.fd == raw_fd && connection.is_kept_open() && !connection.is_cut_off })
-            if !stays_open { traffic.connections.retain({ connection => connection.fd != raw_fd }) }
+            if stays_open { traffic.leave_to_hagel(raw_fd) } else { traffic.connections.retain({ connection => connection.fd != raw_fd }) }
             stays_open
         })
         if stays_open { let _ = std.os.into_raw(move fd) } else { std.sys.Net.close(move fd)? }
@@ -437,7 +441,7 @@ pub layer ConnectionCloser(traffic_lock: std.sync.Mutex<Traffic>): http.Ticker n
             cut_off(traffic_lock, slow_fd)
         }
         let kept_open = traffic_lock.with({ mut traffic => traffic.connections.clone() })
-        kept_open.retain({ connection => connection.is_kept_open() })
+        kept_open.retain({ connection => connection.left_to_hagel })
         if kept_open.len() == 0 { return .Continue }
         let discarded = std.bytes.Bytes.with_capacity(DISCARD_BYTES_PER_TICK)
         for connection in kept_open {
