@@ -211,7 +211,7 @@ pub fn numbers(b: [u8], w: Tensor) -> Vec<f32> {
 }
 
 @inline(always) @overflow(wrap)
-pub fn exp_fast(x: f32) -> f32 {
+pub fn approximate_exp(x: f32) -> f32 {
     let v = if x < -87.0f32 { -87.0f32 } else if x > 87.0f32 { 87.0f32 } else { x }
     let r = v * 1.44269504f32 + 12582912.0f32
     let k = r - 12582912.0f32
@@ -225,7 +225,7 @@ pub fn gelu_times(mut a: [f32], c: [f32]) requires a.len() == c.len() {
     for i in 0..a.len() {
         let x = a[i]
         let u = 0.7978845608f32 * (x + 0.044715f32 * x * x * x)
-        a[i] = x / (1.0f32 + exp_fast(-2.0f32 * u)) * c[i]
+        a[i] = x / (1.0f32 + approximate_exp(-2.0f32 * u)) * c[i]
     }
 }
 
@@ -375,14 +375,14 @@ priv fn share(mut score: [f32], a: u64, z: u64) {
     for i in z..score.len() { score[i] = 0.0f32 }
     let total = 0.0f32
     if groups > 0 {
-        // Keep the sum out of this loop so exp_fast can run eight at a time.
-        for i in a..tail { score[i] = exp_fast(score[i] - top) }
+        // Keep the sum out of this loop so approximate_exp can run eight at a time.
+        for i in a..tail { score[i] = approximate_exp(score[i] - top) }
         let sums = std.simd.f32x8.splat(0.0f32)
         for i in 0..groups { sums = std.simd.f32x8.add(sums, std.simd.f32x8.load_slice(score[a..z], i * 8)) }
         total = std.simd.f32x8.reduce_add(sums)
     }
     for i in tail..z {
-        score[i] = exp_fast(score[i] - top)
+        score[i] = approximate_exp(score[i] - top)
         total = total + score[i]
     }
     for i in a..z { score[i] = score[i] / total }

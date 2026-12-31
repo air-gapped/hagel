@@ -147,7 +147,7 @@ pub fn three_frame_windows(image: [f32], frames: u64, channels: u64, frames_out:
 
 fn push_all(mut target: Vec<f32>, values: [f32]) { for value in values { target.push(value) } }
 
-fn sigmoid(x: f32) -> f32 { 1.0f32 / (1.0f32 + hagel.exp_fast(-x)) }
+fn sigmoid(x: f32) -> f32 { 1.0f32 / (1.0f32 + hagel.approximate_exp(-x)) }
 
 struct Matrix { weights: Vec<f32>, outputs: u64, inputs: u64 }
 
