@@ -261,6 +261,7 @@ fn print_and_get_cosine(label: str, embedding: [f32], expected_embedding: [f32])
     cosine
 }
 
+@tag("slow")
 @timeout(ms: 180000)
 test "HTTP sound embeddings match Google with the same weights" {
     provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.PoolTasks } {
@@ -423,7 +424,7 @@ fn ask_short_text_while_fetching(port: u16, origin: str, silent: std.os.Fd) -> s
     ""
 }
 
-@tag("ffmpeg")
+@tag("slow", "ffmpeg")
 @timeout(ms: 150000)
 test "waiting films leave workers for pictures and give back both places" {
     provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.PoolTasks } {

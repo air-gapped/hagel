@@ -122,11 +122,13 @@ fn check_video_cases(with_several_frames: bool)
     assert checked_count > 0 && lowest_cosine >= 0.9995f32
 }
 
+@tag("slow")
 @timeout(ms: 180000)
 test "HTTP embeds single-frame videos at the expected sizes" {
     provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.PoolTasks } { check_video_cases(false)? }
 }
 
+@tag("slow")
 @timeout(ms: 180000)
 test "HTTP embeds multiple JPEG frames as one video" {
     provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.PoolTasks } { check_video_cases(true)? }
