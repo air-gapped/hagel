@@ -161,7 +161,7 @@ Apply [deploy.yaml](deploy.yaml) to run the media image with a Deployment, a Ser
 | 2 CPU | 33 |
 | 4 CPU | 64 |
 
-It works on as many requests at a time as it has CPUs, so one large container answers about as much as many small ones. A lone long text gets all the CPUs. The longest text, 8,192 tokens, takes 280 MB. Three of them at once take 820 MB and are the most that 4 CPUs work on together. That leaves out the model file in the shared file cache, about 210 MB as Podman counted it.
+It works on as many requests at a time as it has CPUs, so one large container answers about as much as many small ones. A lone long text gets all the CPUs. The longest text, 8,192 tokens, takes 280 MB. Three of them at once take 820 MB and are the most that 4 CPUs work on together. With more CPUs, hagel starts no more long calls at once than the container's memory limit has room for, and its `start` line says how many. That leaves out the model file in the shared file cache, about 210 MB as Podman counted it.
 
 ## Files
 

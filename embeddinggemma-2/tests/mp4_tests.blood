@@ -388,7 +388,7 @@ layer EndedDecoder(code: i64): hagel.Decoder {
     fn enter(mut _c: hagel.Child, _workers: u64) -> bool { true }
     fn leave() {}
     fn close(_fd: i32) {}
-    fn open(mut _c: hagel.Child, _path: [u8], _threads: u64) -> i32 { if code == -4 && _threads == 0 { -4 } else { _c.limit = 1_400_000_000; 0 } }
+    fn open(mut _c: hagel.Child, _path: [u8], _threads: u64) -> i32 { if code == -4 && _threads == 0 { -4 } else { _c.limit = 1_399_996_416; 0 } }
     fn file(mut _c: hagel.Child, _bytes: [u8]) -> i32 { 0 }
     fn start(mut _c: hagel.Child, _timestamp: i64) -> i32 { 0 }
     fn read(mut _c: hagel.Child, mut _bytes: [u8]) -> i64 { code }
@@ -420,8 +420,9 @@ test "MP4 names the step that stopped ffmpeg at startup and how it is shut in" {
         }
     }
     provide { EndedDecoder(-2) } {
-        let .Err(w) = try hagel.probe_ffmpeg("/ffmpeg", 1_000_000_001) else { assert false; return }
-        assert w.say.contains("1400000000") && w.say.contains("1400000001")
+        let .Err(w) = try hagel.probe_ffmpeg("/ffmpeg", 1_000_005_000) else { assert false; return }
+        assert w.say.contains("1399996416") && w.say.contains("1400005000")
+        // What the kernel makes of 1400M.
         assert Result.err(try hagel.probe_ffmpeg("/ffmpeg", 1_000_000_000)) is .Some(err) && err.say.contains("-version")
     }
     let line = hagel.decoder_fields(hagel.Child { landlock: 1 })

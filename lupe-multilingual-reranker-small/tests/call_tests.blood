@@ -169,3 +169,14 @@ test "rerank reserves the largest top_n quoted texts in any order" {
         assert order.bytes == 5 + 8
     }
 }
+
+test "all ceilings and the cached program fit in the container, however many CPUs there are" {
+    let limit = 1024u64 << 20
+    provide { std.sys.Host } { assert std.sys.Fs.read_text("$NAME/deploy.yaml")?.contains("memory: ${limit >> 20}Mi }") }
+    let l = load()
+    assert l.places(limit, 165_000_000, 4) == hagel.Places { workers: 4, long: 3 }
+    for cpus in [1u64, 2, 4, 8, 16, 64] {
+        let p = l.places(limit, 165_000_000, cpus)
+        assert l.rest + p.workers * l.long + 165_000_000 + 100_000_000 <= limit
+    }
+}

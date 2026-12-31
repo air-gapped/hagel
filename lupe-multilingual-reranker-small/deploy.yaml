@@ -35,7 +35,8 @@ spec:
             # By default at most one call runs per CPU, up to Blood's worker limit.
             # With two or more workers, one stays free for short calls.
             # Thus 2, 4 and 8 CPUs run at most 1, 3 and 7 long calls at once.
-            # Room for the model, admitted calls and work on four CPUs.
+            # Room for the model, admitted calls and work on four CPUs. With more CPUs, Lupe works on no more calls
+            # at once than the memory limit has room for. Its start line says how many.
             requests: { cpu: "4", memory: 320Mi }
             limits: { cpu: "4", memory: 1024Mi }
           readinessProbe:

@@ -47,6 +47,19 @@ priv fn work_bytes(media: bool, l: hagel.Limits) -> u64 {
     std.num.max(TEXT_WORK_BYTES, files + std.num.max(vision, std.num.max(unpack, std.num.max(convert, hearing))))
 }
 
+/// The memory it all takes when every ceiling is reached at once. ffmpeg has its own 400 MB.
+priv fn load(media: bool, l: hagel.Limits, ffmpeg: bool = false) -> hagel.Load {
+    // Four bytes for each number, twice that while the list grows, and the last text can be all bytes.
+    let numbers = 4 * 2 * (MAX_CALL_TOKENS + MAX_BYTES)
+    hagel.Load {
+        // Measured: hagel at rest takes 20 MB.
+        rest: 20_000_000 + l.most_bytes(answer_size(MAX_TEXTS, 768, false)) + if ffmpeg { 400_000_000 } else { 0 }
+        // The work on one text grows with its tokens. A short call of 1 KB can have a token for each byte.
+        short: TEXT_WORK_BYTES * LONG_CALL / MAX_TOKENS + numbers
+        long: work_bytes(media, l) + numbers
+    }
+}
+
 /// A call with a longer body is a long one. Long calls leave one worker to the others.
 const LONG_CALL: u64 = 1024
 

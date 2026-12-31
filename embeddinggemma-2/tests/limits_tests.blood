@@ -1045,33 +1045,22 @@ test "a connection's bytes in the kernel are few" {
     }
 }
 
-/// The most memory that can be needed when each ceiling is reached at once.
-fn all_full(media: bool, l: hagel.Limits) -> u64 {
-    // Measured: hagel at rest. The work on one text grows with its tokens.
-    let rest = 20_000_000u64
-    // On 4 CPUs three long calls work, and one short one of 1 KB with a token for each byte.
-    let work = 3 * work_bytes(media, l) + TEXT_WORK_BYTES * LONG_CALL / MAX_TOKENS
-    // Four bytes each, twice that while the list grows, and the last text can be all bytes.
-    let numbers = 4 * 8 * (MAX_CALL_TOKENS + MAX_BYTES)
-    let bodies = l.all + l.short + l.conns * hagel.PAGE
-    let answers = l.answers + l.short
-    // http copies an answer twice when it takes it over, and a body once when its room grows.
-    let copies = 2 * answer_size(MAX_TEXTS, 768, false) + l.body + hagel.MARGIN
-    // The kernel doubles what it is asked for, and goes over by up to a packet of 64 KB.
-    let sockets = l.conns * (2 * (hagel.SEND_BUFFER + hagel.READ_BUFFER).to_u64() + 65_536)
-    // http keeps so much of small answers nobody reads, one answer more, and a block of 16 KB that came in.
-    let unread = l.conns * (http.PIPE_CAP + 2 * 16_384)
-    // The kernel charges a waiting socket to the container only after accept. It then counts in sockets.
-    rest + work + numbers + bodies + answers + copies + sockets + unread
-}
-
 test "all ceilings and the cached program leave at least 100 MB in the container" {
-    let limit_mib = 2300u64
-    provide { std.sys.Host } { assert std.sys.Fs.read_text("embeddinggemma-2/deploy.yaml")?.contains("memory: ${limit_mib}Mi }") }
+    let limit = 2300u64 << 20
+    provide { std.sys.Host } { assert std.sys.Fs.read_text("embeddinggemma-2/deploy.yaml")?.contains("memory: ${limit >> 20}Mi }") }
     for media in [false, true] {
-        let all = all_full(media, limits_for(media))
-        assert (all <= 1_400_000_000, all) == (true, all)
-        assert all + 867_000_000 + 100_000_000 <= limit_mib * 1024 * 1024
+        let l = load(media, limits_for(media))
+        // On 4 CPUs three long calls work, and one short one. More CPUs do not take more than the limit.
+        assert l.places(limit, 867_000_000, 4) == hagel.Places { workers: 4, long: 3 }
+        for cpus in [1u64, 2, 4, 8, 16, 64] {
+            let p = l.places(limit, 867_000_000, cpus)
+            let all = l.rest + p.long * l.long + (p.workers - p.long) * l.short
+            assert cpus > 4 || all <= 1_400_000_000
+            assert all + 867_000_000 + 100_000_000 <= limit
+        }
+        assert l.places(limit, 867_000_000, 16) == hagel.Places { workers: 16, long: 1 }
+        // With ffmpeg the limit is 2700 MiB.
+        assert load(media, limits_for(media), true).places(2700 << 20, 867_000_000, 4) == hagel.Places { workers: 4, long: 3 }
     }
 }
 

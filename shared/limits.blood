@@ -111,8 +111,9 @@ pub struct Held {
     pub turned_away: Vec<(http.ConnId, http.Response)> = []
     /// Pool refusals already counted and logged, by connection and fd.
     pub pool_refused: Vec<(http.ConnId, i32)> = []
-    /// Long calls being worked on.
+    /// Long calls being worked on, and the most there may be.
     pub long: u64 = 0
+    pub most_long: u64 = std.u64.MAX
     /// Who is behind each call that waits or is worked on.
     pub callers: Vec<Caller> = []
     /// Answers being made or not read yet.
@@ -181,7 +182,7 @@ fn Held.ready(h: Held, w: Waiting, room: bool, now: u64) -> bool { (room || w.ki
 
 /// The next call to work on: long ones only while another worker is left for short ones.
 pub fn Held.next(mut h: Held, workers: u64, now: u64) -> Option<Waiting> {
-    let room = h.long == 0 || h.long + 1 < workers
+    let room = h.long == 0 || (h.long + 1 < workers && h.long < h.most_long)
     let old = h.waiting.find_index({ w => h.short_first && !(w.kind is .Short) && std.u64.saturating_sub(now, w.meta.start_ns) >= LONG_TURN_NS && h.ready(w, room, now) })
     let i = if old is .Some(first) { first } else { h.waiting.find_index({ w => h.ready(w, room, now) })? }
     if !(h.waiting[i].kind is .Short) { h.long += 1 }

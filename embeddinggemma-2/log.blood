@@ -17,7 +17,7 @@ fn about(media: bool, limits: hagel.Limits, ffmpeg: str = "") -> hagel.About {
         sha256: MODEL_SHA256, license: MODEL_LICENSE, version: VERSION, paths: [PATH],
         takes: if media { "text, pictures, sound and video" } else { "text" },
         start_fields: move extra.out, limit_fields: ",\"pictures\":$pictures", limits: limits.clone(),
-        drain_ms: 20_000, response_bytes: 64_000_000,
+        load: .Some(load(media, limits, ffmpeg.len() > 0)), drain_ms: 20_000, response_bytes: 64_000_000,
         counters: [("hagel_tokens_total", "Tokens worked on"), ("hagel_texts_total", "Texts worked on"), ("hagel_pictures_total", "Pictures worked on")]
     }
 }

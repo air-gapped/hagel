@@ -24,6 +24,9 @@
    and put short calls first with `About.short_first`. Each worker can still use the full thread pool.
    The worker finishes before the server opens the answer stream. Streaming words as they are made needs a separate service.
 
+   Set `About.load` to the most memory the program takes at rest, for a short call and for a long one.
+   Then it works on no more calls at once than the container's memory limit has room for.
+
 5. Put a `build.sh` in the program folder. The root scripts read it with `program` set to the folder name.
    Set `binary` to the default file name in `dist/`. Set `test_model` if tests need a model file to run.
    Write `build_program` to take the build mode (empty or `media`), check the sums, call `build_bare`

@@ -77,7 +77,7 @@ pub fn probe_ffmpeg(path: str, server_bytes: u64 = 0) -> str needs { Decoder } f
     let code = Decoder.open(mut c, path, 0)
     defer { if code == 0 { Decoder.stop(mut c) } }
     let need = server_bytes + 400_000_000
-    if c.limit < need { fail wrong("cgroup memory limit is ${c.limit} bytes. This server with ffmpeg needs at least $need bytes", "") }
+    if c.limit < whole_pages(need) { fail wrong("cgroup memory limit is ${c.limit} bytes. This server with ffmpeg needs at least $need bytes", "") }
     if code != 0 { fail wrong(decoder_fault(code.to_i64()), "") }
     if Decoder.file(mut c, []) != 0 { fail wrong("cannot make a memory file for the video", "") }
     if Decoder.start(mut c, -1) != 0 { fail wrong("cannot start a child process", "") }

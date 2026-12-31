@@ -34,6 +34,8 @@ pub struct About {
     pub queue_waiting_only: bool = false
     pub max_workers: u64 = std.u64.MAX
     pub short_first: bool = false
+    /// With this, fewer calls are worked on at once where the container's memory limit has no room for more.
+    pub load: Option<Load> = .None
     pub counters: Vec<(str, str)> = []
     pub start_fields: str = ""
     pub limit_fields: str = ""
@@ -242,6 +244,10 @@ pub fn serve(free: std.sync.Mutex<Vec<std.ReadMap>>, from: u64, to: u64, about: 
     let threads = std.tasks.Tasks.width()
     let limits = about.limits
     let workers = std.num.min(about.max_workers, std.num.min(threads, http.WorkerPool.max_workers()))
+    let memory = memory_limit()
+    let places = Places { workers, long: std.num.max(1u64, workers - 1) }
+    if about.load is .Some(load) && memory is .Some(limit) { places = load.places(limit, to - from, workers) }
+    workers = places.workers
     let pool = open_pool(workers, about) catch {
         _ => {
             log_error("cannot start the worker")
@@ -260,8 +266,8 @@ pub fn serve(free: std.sync.Mutex<Vec<std.ReadMap>>, from: u64, to: u64, about: 
     defer signals.close() ?? ()
     let (server, handle) = http.BoundServer.bind(server_config(limits, ip.bits(), port.to_u16(), about.drain_ms))?
     defer handle.release()
-    log_start(settings, threads, about)
-    let held = std.sync.Mutex.new(Held { limits: limits.clone() })
+    log_start(settings, threads, about, places, memory)
+    let held = std.sync.Mutex.new(Held { limits: limits.clone(), most_long: places.long })
     defer { let _ = std.sync.Mutex.into_inner(move held) }
     answer_calls(move server, signals, pool, free, from, to, about, meters, held, workers)?
     let l = line("info", "stop")
@@ -409,6 +415,39 @@ layer PairTestWork(fds: std.sync.Channel<i32>): Work {
 }
 
 const PAIRS: u64 = 200
+/// So many new connections send their first call at the same time.
+const NEW: u64 = 50
+
+/// All connect first, and then send the first piece of the head, and then the rest, with /health calls between.
+fn new_test_client(port: u16) -> bool needs { std.sys.Net } fails { std.sys.IoError } {
+    let addr = std.sys.SocketAddr.localhost(port)
+    let busy = std.sys.Net.connect(addr, .None)?
+    defer std.sys.Net.close_quiet(move busy)
+    let raw: Vec<i32> = []
+    for _ in 0..NEW { raw.push(std.os.into_raw(std.sys.Net.connect(addr, .None)?)) }
+    let sink = std.bytes.Bytes.new()
+    for piece in ["POST /call HTTP/1.1\r\nHost: lo", "cal\r\nContent-Length: 1\r\n\r\nx"] {
+        for i in 0..NEW {
+            let fd = std.os.from_raw(raw[i])
+            // Every other one sends its head whole.
+            let words = if i % 2 == 0 { piece } else if piece.starts_with("POST") { "" } else { "POST /call HTTP/1.1\r\nHost: local\r\nContent-Length: 1\r\n\r\nx" }
+            if words != "" { std.sys.Net.send(fd, std.bytes.of_str(words)) ?? () }
+            let _ = std.os.into_raw(move fd)
+            std.sys.Net.send(busy, b"GET /health HTTP/1.1\r\nHost: local\r\n\r\n")?
+        }
+        let _ = std.sys.Net.recv_upto(busy, mut sink, 65_536)?
+    }
+    let fine = true
+    for one in raw {
+        let fd = std.os.from_raw(one)
+        sink.clear()
+        let _ = std.sys.Net.recv_upto(fd, mut sink, 4096) ?? 0
+        let _ = std.os.into_raw(move fd)
+        if !(sink.to_str() ?? "").starts_with("HTTP/1.1 200 ") { fine = false }
+    }
+    for fd in raw { std.sys.Net.close_quiet(std.os.from_raw(fd)) }
+    fine
+}
 
 /// Two calls in one packet from one caller, again and again, while another caller is read from and written to all the time.
 fn pair_test_client(handle: http.ServerHandle) -> str needs { std.sys.Net } fails { std.sys.IoError } {
@@ -434,17 +473,17 @@ fn pair_test_client(handle: http.ServerHandle) -> str needs { std.sys.Net } fail
             if std.text.split(got.to_str() ?? "", "\r\n\r\nok\n").len() == 2 * n + 3 { break }
         }
     }
-    got.to_str() ?? ""
+    if new_test_client(handle.port())? { got.to_str() ?? "" } else { "a new caller got no answer" }
 }
 
-test "a second call in the same packet is booked on its own connection while another caller is busy" {
+test "each call is booked on its own connection, also the second in a packet and the first of many at once" {
     provide { std.sys.Host, std.os.Libc, Sockets, std.tasks.PoolTasks } { provide { std.sys.Stdio.Capture, std.sys.Signals.Test, http.SseHub.None, http.PipeLane.None, QueueTestKinds } {
         let second = 1_000_000_000u64
         let limits = Limits {
             body: 1, all: 640_000, short: 0, answers: 64_000,
             stop_ms: 5000, call_ms: 20_000, answer_ns: 20 * second, read_ns: 20 * second,
             wait_ns: 20 * second, long_wait_ns: second, media_wait_ns: second,
-            queue: 4, short_queue: 4, conns: 16, leave_ns: second
+            queue: 64, short_queue: 4, conns: 128, leave_ns: second
         }
         let about = queue_test_about(limits)
         let pool = open_pool(2, about)?
@@ -455,7 +494,7 @@ test "a second call in the same packet is booked on its own connection while ano
         defer { let _ = std.sync.Mutex.into_inner(move held) }
         let free = std.sync.Mutex.new(Vec.new_linear<std.ReadMap>())
         defer close_maps(std.sync.Mutex.into_inner(move free))
-        let fds = std.sync.Channel.new<i32>(2 * PAIRS)
+        let fds = std.sync.Channel.new<i32>(2 * PAIRS + NEW)
         defer fds.release()
         let signals = std.sys.Signals.open([.Term])?
         defer signals.close() ?? ()
@@ -478,5 +517,9 @@ test "a second call in the same packet is booked on its own connection while ano
         for _ in 1..2 * PAIRS { if (fds.recv() ?? -1) != first { wrong += 1 } }
         assert first >= 0
         assert wrong == 0
+        // All these were open at the same time.
+        let new: Set<i32> = Set.new()
+        for _ in 0..NEW { new.insert(fds.recv() ?? -1) }
+        assert !new.contains(-1) && new.len() == NEW
     } }
 }
