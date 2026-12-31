@@ -128,8 +128,12 @@ pub fn transcribe_call(engine: Engine, model: [u8], vad: tinyasr.vad.Vad, codes:
     }
     let chances = voice_chances(vad, samples, call)
     if call.should_stop() { return stopped_call_result(call) }
-    let language_source = if options.language_code != "" { "named" } else if guesser.choices.len() == 1 { "configured" } else { "guessed" }
-    if options.language_code == "" { options.language_code = guesser.guess_language_or_fallback(samples, chances) }
+    let language_source = "named"
+    if options.language_code == "" {
+        let (language_code, source) = guesser.choose_language_and_source(samples, chances)
+        options.language_code = language_code
+        language_source = source
+    }
     let words: Vec<Word> = []
     let language_rules = writing_rules(engine, options.language_code)
     let speech = transcribe_pieces(engine, model, vad, samples, chances, options.language_code, pieces_at_once, call) { _start, _end, heard =>
@@ -176,10 +180,9 @@ pub fn LanguageGuesser.new(engine: Engine, setting: str, finder_model: [u8]) -> 
     LanguageGuesser { choices, fallback, finder }
 }
 
-priv fn LanguageGuesser.guess_language_or_fallback(guesser: LanguageGuesser, samples: [f32], chances: [f32]) -> str needs { std.tasks.Tasks } {
-    if guesser.finder is .Some(finder) {
-        let clip = clip_of_voice(samples, chances, MAX_PIECE_SECONDS * SAMPLES_PER_SECOND)
-        if clip.len() > 0 { return finder.likeliest(finder.language_chances(clip), guesser.choices).0 }
-    }
-    guesser.fallback.clone()
+priv fn LanguageGuesser.choose_language_and_source(guesser: LanguageGuesser, samples: [f32], chances: [f32]) -> (str, str) needs { std.tasks.Tasks } {
+    let .Some(finder) = guesser.finder else { return (guesser.fallback.clone(), "configured") }
+    let clip = clip_of_voice(samples, chances, MAX_PIECE_SECONDS * SAMPLES_PER_SECOND)
+    if clip.is_empty() { return (guesser.fallback.clone(), "fallback") }
+    (finder.likeliest(finder.language_chances(clip), guesser.choices).0, "guessed")
 }

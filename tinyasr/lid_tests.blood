@@ -95,12 +95,12 @@ test "two callers get their own language and silence has a default" {
         for result in results { assert result.1.contains("guessed") }
         let call = hagel.Call.new(traffic_lock, http.ConnId { slot: 1, gen: 1 }, 1)
         let path = "embeddinggemma-2/tests/sound/silence.flac"
-        for (setting, lang, expected) in [("", "", "en"), ("sv,en", "", "sv"), ("no", "", "no"), ("sv", "en", "en")] {
+        for (setting, lang, expected, source) in [("", "", "en", "fallback"), ("sv,en", "", "sv", "fallback"), ("no", "", "no", "configured"), ("sv", "en", "en", "named")] {
             traffic_lock.with({ mut traffic => traffic.answers.clear() })
             let choice = LanguageGuesser.new(engine, setting, if setting.len() == 2 { finder_file[..0] } else { finder_file[..] })?
             let done = transcribe_call(engine, model, vad, codes, 1, call, kind, upload(path, lang)?, choice)
             assert done.response.header("Content-Language") == .Some(expected.clone())
-            if lang != "" { assert done.comma_led_log_json.contains("named") }
+            assert done.comma_led_log_json.contains("\"language_source\":\"$source\"")
             let .Text(text) = done.response.body else { assert false; return }
             assert std.json.Cursor.new(text).field("language")?.as_str()? == expected
             assert std.json.Cursor.new(text).field("text")?.as_str()? == ""
