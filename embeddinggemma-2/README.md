@@ -110,10 +110,14 @@ Whole films are off by default. The ordinary image has no ffmpeg. Start the medi
     {"type":"video_url","video_url":{"url":"data:video/x-msvideo;base64,…"}}
 
 The small build takes H.264 and H.265 in MOV and MP4. The full build also takes AVI, MTS, MKV, WMV
-and other camera formats. Hagel samples once per second,
-keeps up to 32 evenly spaced samples and ignores audio. A film may last 30 minutes and hold 108,000
-frames of up to 4096×2304 pixels in area. The body limit is 20,000,000 bytes. Give a four-CPU pod
-2700 MiB. See [video limits and selection](video.md#sending-a-film).
+and other camera formats. Hagel skips marked covers and sound, samples once per second and
+keeps up to 32 evenly spaced pictures. Each film may last 7,200 seconds and hold 432,000 packets,
+whether sent inline, from a folder or by address. In a film of two hours the 32 pictures lie
+almost four minutes apart, so cut a long film into parts if a short scene must be found.
+
+Each picture may cover up to 4096×2304 pixels. The ffmpeg packet list is limited to 46 MiB.
+The body limit is 20,000,000 bytes. Give a four-CPU video pod 2700 MiB.
+See [video limits and selection](video.md#sending-a-film).
 
 To choose the frames yourself, send JPEGs in playback order, all the same size after turning upright.
 This always works without ffmpeg. Longer lists are sampled uniformly down to 32, keeping both ends.

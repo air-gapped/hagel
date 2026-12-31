@@ -74,7 +74,8 @@ The ordinary image has none. With it unset, send JPEG frames instead.
     END
 
 - Use any `data:video/…;base64,` type except `jpeg`, which means separate frames. The bytes determine
-  the format. Hagel uses the first video stream and ignores sound. Other parts can go before or after.
+  the format. Hagel ignores sound and uses the first video track after skipping marked covers
+  and attached pictures. A cover alone cannot supply a video. Other parts can go before or after.
 - Hagel reads the sample table directly for ordinary H.264 and H.265 MP4 and MOV.
   For inline and local films with an unreadable index, multiple edits or fragments, it asks
   ffmpeg to list packets by stream copy. Limit refusals are final. Over HTTP or HTTPS the
@@ -84,8 +85,14 @@ The ordinary image has none. With it unset, send JPEG frames instead.
   time, drops discard packets and rejects missing or duplicate times or a missing final duration.
   Rate is packet count over the span from first display to last end. Some cameras store one
   packet per field. Each selected timestamp must yield a whole picture, even after a missed seek.
-- Allow 1,800 seconds, 108,000 packets and 9,437,184 pixels per frame (4096×2304 in either orientation).
-  The list has a 16 MiB ceiling. The 20,000,000-byte body and 8,192-token input limits still apply.
+- Each film may last 7,200 seconds and hold 432,000 packets (two hours at 60 fps), whether
+  sent inline, from a folder or by address. In a film of two hours the 32 pictures lie almost
+  four minutes apart, so cut a long film into parts if a short scene must be found.
+- The ffmpeg list has a 46 MiB ceiling. For 432,000 H.264 packets we measured 28,067,547 bytes
+  in MP4 and 47,507,512 in MPEG-TS, which includes a stream ID on every packet.
+  The parent reads the list in chunks and keeps only the selected times after indexing each film.
+- Allow 9,437,184 pixels per frame (4096×2304 in either orientation).
+  The 20,000,000-byte body and 8,192-token input limits still apply.
   Before decoding, hagel sums the pixels from each preceding key frame through its pick across all films
   and refuses more than 20 billion. A missed seek costs another full pass.
 - At most two film calls can wait or decode, fewer with one or two workers. Further calls get 503 with `Retry-After`.
@@ -94,6 +101,26 @@ The ordinary image has none. With it unset, send JPEG frames instead.
   decoding share 90 seconds per call. Give a four-CPU pod 2700 MiB. Insufficient room or a busy
   decoder at the end of the wait gives 503 with `Retry-After`. The start line reports Landlock and
   cgroup v2 memory accounting. Without a readable cgroup limit only the child's own ceiling applies.
+- A large film without an index can still time out with HTTP 504. On four cores, listing a
+  synthetic 30 GiB MKV without cues (30,720 padded MJPEG packets at 5 fps) hit the 15 CPU
+  second limit after 8.8 seconds elapsed. The child can use more than one core.
+
+### Index memory
+
+On four cores, a release test indexed two-hour films with 432,000 packets each and kept the
+results and open files together. The table shows the increase in the parent's peak RSS over
+the test baseline, before decoding and without the model. The range test used local bytes
+through the HTTP range planner. It bypassed the token check so all eight films could be measured.
+
+| Index path | One film | Eight films |
+|---|---:|---:|
+| Local MP4 | 5.1 MiB | 6.7 MiB |
+| MP4 with range planning | 15.3 MiB | 20.7 MiB |
+| MPEG-TS packet list | 13.3 MiB | 13.5 MiB |
+
+Each film releases its full packet table before the next one. These peaks fit the 1,400 MB
+working allowance in the 2,300 MiB deployment, so the packet count applies per film.
+The child and memory files are accounted for separately.
 
 ## Reading pieces
 

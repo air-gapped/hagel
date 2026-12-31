@@ -77,8 +77,120 @@ test "the small ffmpeg refuses AVI and names the unsupported MP4 codec" {
             if !std.sys.Fs.exists(name)? { std.sys.Stdio.eprintln("SKIP small ffmpeg refusal: missing $name"); continue }
             let file = std.sys.Fs.read(name)?
             assert Decoder.file(mut c, file) == 0
-            let r = try film_index(mut c, file, "url", { => false })
+            let r = try test_film_index(mut c, file)
             assert Result.err(move r) is .Some(err) && err.say.contains(word)
         }
+    }
+}
+
+fn test_film_index(mut c: Child, file: [u8]) -> Movie needs { Decoder } fails { hagel.Wrong } {
+    film_index(mut c, file, "url", { => false }) catch {
+        hagel.NoMedia { say, param, .. } => fail hagel.wrong(say, param)
+        _ => ?
+    }
+}
+
+// seed.mp4 is one 16x16 red H.264 key frame at 60 Hz, fixed sample size,
+// one chunk, no edits, mdat last. Repeat the 23-byte sample in that chunk.
+fn tiny_samples(seed: [u8], n: u64, hz: u64) -> Vec<u8> {
+    let data = box_at(seed, "mdat") + 8
+    let sample = seed[data..]
+    let file = Vec.filled(data + n * sample.len(), 0u8)
+    for i in 0..data { file[i] = seed[i] }
+    for i in 0..n {
+        for j in 0..sample.len() { file[data + i * sample.len() + j] = sample[j] }
+    }
+    for (name, offset, value) in [
+        ("mdat", 0u64, 8 + n * sample.len()), ("stsz", 16, n), ("stsc", 20, n), ("stts", 16, n),
+        ("mdhd", 20, hz), ("mdhd", 24, n), ("mvhd", 24, n * 1000 / hz), ("tkhd", 28, n * 1000 / hz)
+    ] {
+        let at = box_at(seed, name) + offset
+        for i in 0..4u64 { file[at + i] = (value >> ((3 - i) * 8).to_u32()).to_u8() }
+    }
+    move file
+}
+
+fn film_bounds(path: str) needs { std.sys.Fs, Decoder, std.test.Asserts } fails { std.sys.IoError, hagel.Wrong } {
+    let seed = std.sys.Fs.read("embeddinggemma-2/tests/video/seed.mp4")?
+    let c = Child {}
+    if path != "" { assert open_when_free(mut c, path) == 0 }
+    defer { if path != "" { Decoder.stop(mut c) } }
+    // Cross each boundary while staying below the other one.
+    for (n, hz, error) in [(7200u64, 1u64, ""), (7201, 1, "seconds"), (432_000, 60, ""), (432_001, 61, "frames")] {
+        let file = tiny_samples(seed, n, hz)
+        if path != "" { assert Decoder.file(mut c, file) == 0 }
+        // Hide the index from the native reader only. ffmpeg has the whole file.
+        let r = if path == "" { try mp4(file, "url") } else { try test_film_index(mut c, []) }
+        if error != "" {
+            assert Result.err(move r) is .Some(w) && w.say.contains(error)
+        } else {
+            let .Ok(v) = move r else { assert false; return }
+            assert v.frames == n && v.seconds == 7200.0 && v.picks.len() == 32
+            // Google's linspace selects whole seconds before multiplying by fps.
+            let seconds = [0u64, 232, 464, 696, 928, 1161, 1393, 1625, 1857, 2090, 2322, 2554, 2786, 3018, 3251, 3483,
+                           3715, 3947, 4180, 4412, 4644, 4876, 5108, 5341, 5573, 5805, 6037, 6270, 6502, 6734, 6966, 7199]
+            for i in 0..32u64 { assert v.picks[i] == seconds[i] * hz }
+        }
+    }
+}
+
+test "two hour film bounds in the MP4 index" {
+    provide { VideoDecoder, std.sys.Host } { film_bounds("")? }
+}
+
+fn full_ffmpeg() -> str needs { std.sys.Env, std.sys.Fs } {
+    std.sys.Env.var("HAGEL_FFMPEG") ?? installed("known/ffmpeg-now")
+}
+
+test "two hour film bounds in the ffmpeg list" {
+    provide { VideoDecoder, std.sys.Host } {
+        let path = full_ffmpeg()
+        if path == "" { std.sys.Stdio.eprintln("SKIP list bounds: no full ffmpeg"); return }
+        film_bounds(path)?
+    }
+}
+
+test "marked covers before the movie leave the same pictures in WMV and MP4" {
+    provide { VideoDecoder, std.sys.Host } {
+        let path = full_ffmpeg()
+        if path == "" { std.sys.Stdio.eprintln("SKIP marked covers: no full ffmpeg"); return }
+        let c = Child {}
+        assert open_when_free(mut c, path) == 0
+        defer Decoder.stop(mut c)
+        // WM/Picture before the ASF stream properties, MP4 udta/covr before trak.
+        for ext in ["wmv", "mp4"] {
+            let file = std.sys.Fs.read("embeddinggemma-2/tests/video/cover-first.$ext")?
+            let plain = file.clone()
+            if ext == "wmv" {
+                let tag = std.bytes.find(file, 0, file.len(), b"W\x00M\x00/\x00P\x00i\x00c\x00")
+                plain[tag] = 'X'
+            } else {
+                plain[box_at(file, "covr") + 4] = 'X'
+            }
+            let want: Vec<Vec<u8>> = []
+            for bytes in [plain, file] {
+                assert Decoder.file(mut c, bytes) == 0
+                let v = film_index(mut c, bytes, "url", { => false })?
+                let work = v.check_work("url")?
+                let (_, got) = collect_frames(mut c, v, "url", { => false }, mut work, { move rgb, _, _ => move rgb })?
+                assert got.len() == 2 && got[0] != got[1]
+                if want.is_empty() { want = move got } else { assert got == want }
+            }
+        }
+    }
+}
+
+test "a marked cover alone is not a video track" {
+    provide { VideoDecoder, std.sys.Host } {
+        let path = full_ffmpeg()
+        if path == "" { std.sys.Stdio.eprintln("SKIP cover alone: no full ffmpeg"); return }
+        let c = Child {}
+        assert open_when_free(mut c, path) == 0
+        defer Decoder.stop(mut c)
+        let file = std.sys.Fs.read("embeddinggemma-2/tests/video/cover-first.mp4")?
+        file[box_at(file, "trak") + 4] = 'X'
+        assert Decoder.file(mut c, file) == 0
+        let r = try test_film_index(mut c, file)
+        assert Result.err(move r) is .Some(w) && w.say.contains("video track") && w.say.contains("cover")
     }
 }

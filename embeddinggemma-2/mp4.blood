@@ -1,8 +1,8 @@
 namespace embeddinggemma_2
 
 const MAX_VIDEO_PIXELS: u64 = 4096 * 2304
-const MAX_SECONDS: u64 = 1800
-const MAX_FRAMES: u64 = 108_000
+const MAX_SECONDS: u64 = 7_200
+const MAX_FRAMES: u64 = 432_000
 const MAX_DECODE_PIXELS: u64 = 20_000_000_000
 
 struct Movie { absolute: bool = false, disk: hagel.DiskFile = hagel.DiskFile {}, source: Option<hagel.Opened> = .None, more: Vec<Vec<Span>> = [], size: (u32, u32), turn: u64, codec: str, work: u64, seek_us: Vec<u64>, pts: Vec<i64> = [], packets: u64 = 0, frames: u64, rate: f64, seconds: f64, picks: Vec<u64> }
@@ -177,7 +177,7 @@ priv fn timeline(table: [u8], n: u64, mut plan: Plan) -> (Vec<i64>, Vec<i64>, i6
 }
 
 // Native index errors survive a failed listing and are returned directly for remote films.
-struct NeedList { reason: str, native: bool = false }
+struct NeedList { reason: str = "ffmpeg could not find a readable video track. A cover picture alone is not a film. Send H.264 or H.265 in MP4 or JPEG frames.", native: bool = false }
 
 fn unsupported(reason: str) -> NeedList { NeedList { reason: reason.clone(), native: true } }
 
@@ -285,14 +285,14 @@ priv fn index_movie(file: [u8], param: str, mut plan: Plan) -> Movie fails { std
         }
         return Movie { absolute, size, turn, codec, work, seek_us, frames, rate, seconds, picks }
     }
-    fail unsupported("the MP4 holds no video track")
+    fail unsupported("the MP4 has no video track. A cover picture alone is not a film")
 }
 
 /// The native index needs a complete movie box and an AVC or HEVC sample table.
 /// Never use the caller's MIME type to choose a reader.
 fn native_index(file: [u8], param: str) -> Movie fails { hagel.Wrong, NeedList } {
     if file.len() < 8 || (file[4..8] != b"ftyp" && (child_box(file, b"moov") ?? file[..0]).len() == 0) {
-        fail NeedList { reason: "this ffmpeg cannot read the video. Send H.264 or H.265 in MP4 or JPEG frames." }
+        fail NeedList {}
     }
     let plan = Plan {}
     read_index(file, param, mut plan)?

@@ -116,7 +116,7 @@ test "MP4 refuses dimensions, count, duration and other codecs before decoding" 
         let b = std.sys.Fs.read("embeddinggemma-2/tests/video/short.mp4")?
         for (box, offset, value, reason) in [
             ("stsd", 44u64, 0xffff_ffffu32, "pixels"),
-            ("stsz", 12, 108_001, "frames"),
+            ("stsz", 12, 432_001, "frames"),
             ("stts", 16, 50_000_000, "seconds"),
             ("stsd", 16, 0x76703039, "vp09"),
             ("stco", 12, 0xffff_ffff, "index"),
@@ -388,11 +388,29 @@ layer EndedDecoder(code: i64): Decoder {
     fn enter(mut _c: Child, _workers: u64) -> bool { true }
     fn leave() {}
     fn close(_fd: i32) {}
-    fn open(mut _c: Child, _path: [u8], _threads: u64) -> i32 { if code == -4 { -4 } else { 0 } }
+    fn open(mut _c: Child, _path: [u8], _threads: u64) -> i32 { if code == -4 && _threads == 0 { -4 } else { 0 } }
     fn file(mut _c: Child, _bytes: [u8]) -> i32 { 0 }
     fn start(mut _c: Child, _timestamp: i64) -> i32 { 0 }
     fn read(mut _c: Child, mut _bytes: [u8]) -> i64 { code }
     fn stop(mut _c: Child) {}
+}
+
+test "film listing and decoding timeouts return 504" {
+    provide { LocalHost, std.sys.Host, std.tasks.PoolTasks, hagel.Offline } {
+        let (b, m) = both()?
+        let t = open_tokens(b, m)
+        let bytes = std.sys.Fs.read("embeddinggemma-2/tests/video/short.mp4")?
+        for data in ["AAAA", std.enc.base64_str(bytes, .Standard)] {
+            let body = message([test_video("data:video/mp4;base64,$data")])
+            for code in [-3i64, -4] {
+                provide { EndedDecoder(code) } {
+                    let facts = Facts {}
+                    let r = answer(b, m, t, body, mut facts, { _ => true }, { => false }, "/ffmpeg")
+                    assert r.status == 504
+                }
+            }
+        }
+    }
 }
 
 test "MP4 names the step that stopped ffmpeg at startup and how it is shut in" {
@@ -537,7 +555,7 @@ test "index fallback preserves the native reason and never starts on a frame lim
     provide { std.sys.Host, EndedDecoder(0) } {
         let c = Child {}
         let file = std.sys.Fs.read("embeddinggemma-2/tests/video/short.mp4")?
-        let cut = try film_index(mut c, file[..40], "url", { => false })
+        let cut = try test_film_index(mut c, file[..40])
         assert Result.err(move cut) is .Some(e) && e.say == "the MP4 index is broken or cut short"
         let at = box_at(file, "stsz") + 16
         add_be32(mut file, at, MAX_FRAMES)
@@ -550,7 +568,7 @@ test "index fallback preserves the native reason and never starts on a frame lim
 fn no_list_on_limit(starts: std.sync.Mutex<u64>, file: [u8]) needs { std.test.Asserts } {
     provide { FailedDecoder(starts, 0) } {
         let c = Child {}
-        let over = try film_index(mut c, file, "url", { => false })
+        let over = try test_film_index(mut c, file)
         assert Result.err(move over) is .Some(e) && e.say.contains("$MAX_FRAMES frames")
     }
 }
