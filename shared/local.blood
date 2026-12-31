@@ -26,7 +26,8 @@ pub layer MediaSource.Local(root: str, root_fd: i32, traffic_lock: std.sync.Mute
 
     fn open(address: str, param: str, should_stop: () -> bool) -> OpenMedia fails { MediaError } {
         if !address.starts_with("file:") { return MediaSource.open(address, param, should_stop)? }
-        if root_fd < 0 || should_stop() || !address.starts_with("file:///") || address.contains("?") || address.contains("#") { fail cannot_read_media(param) }
+        if should_stop() { fail media_error(param, CALLER_HUNG_UP, CALLER_HUNG_UP_STATUS) }
+        if root_fd < 0 || !address.starts_with("file:///") || address.contains("?") || address.contains("#") { fail cannot_read_media(param) }
         let path = ""
         std.enc.push_percent_decode(mut path, address[7..]) catch { _ => fail cannot_read_media(param) }
         let root_prefix = if root.ends_with("/") { root.clone() } else { "$root/" }
@@ -47,7 +48,8 @@ pub layer MediaSource.Local(root: str, root_fd: i32, traffic_lock: std.sync.Mute
         if !has_room { fail MediaError { status: 400, message: "more than 64 MB of media in one call", param: "input" } }
         let .Some(file) = found else { return MediaSource.read(media, offset, mut into, should_stop)? }
         state.with({ mut local_files => try charge_bytes(traffic_lock, mut local_files.charged_bytes, byte_count, file.param) })?
-        if should_stop() || LocalIO.read(file.disk_file, offset, mut into) != 0 { fail cannot_read_media(file.param) }
+        if should_stop() { fail media_error(file.param, CALLER_HUNG_UP, CALLER_HUNG_UP_STATUS) }
+        if LocalIO.read(file.disk_file, offset, mut into) != 0 { fail cannot_read_media(file.param) }
     }
     fn close(media: OpenMedia) {
         let closed = state.with({ mut local_files =>

@@ -91,6 +91,9 @@ priv fn check_every_reply(plain: str, secure: str, standard_settings: FetchConfi
             assert hangup_while_reading.status == 499
             let .Err(hangup_while_opening) = try MediaSource.open("$origin/whole", "film", { => true }) else { assert false; return }
             assert hangup_while_opening.status == 499
+            let stop_checks = 0u64
+            let .Err(hangup_while_fetching) = try MediaSource.open("$origin/whole", "film", { => { stop_checks += 1; stop_checks > 2 } }) else { assert false; return }
+            assert hangup_while_fetching.status == 499 && hangup_while_fetching.message == CALLER_HUNG_UP
             MediaSource.close(media)
             for path in ["whole", "chunks", "hop3"] {
                 let media = MediaSource.open("$origin/$path", "film", { => false })?

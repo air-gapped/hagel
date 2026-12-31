@@ -43,6 +43,9 @@ fn check_local_media(traffic_lock: std.sync.Mutex<hagel.Traffic>) needs { std.sy
         let last_two_bytes = [0u8, 0]
         hagel.MediaSource.read(media, 2, mut last_two_bytes, { => false })?
         assert last_two_bytes[..] == b"cd"
+        let .Err(hangup_while_opening) = try hagel.MediaSource.open("file://$root/in", "url", { => true }) else { assert false; return }
+        let .Err(hangup_while_reading) = try hagel.MediaSource.read(media, 0, mut last_two_bytes, { => true }) else { assert false; return }
+        for hangup in [hangup_while_opening, hangup_while_reading] { assert hangup.status == 499 && hangup.message == hagel.CALLER_HUNG_UP }
         std.sys.Fs.write("$root/a b", b"wxyz")?
         assert (try hagel.MediaSource.read(media, 0, mut last_two_bytes, { => false })).ok() is .None
     }

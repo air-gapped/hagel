@@ -61,7 +61,7 @@ test "MP4 ffmpeg reads a seekable file and returns exactly the selected frames" 
         assert frames.len() == 2 && frames[0] != frames[1]
         let gone_checks = 0u64
         let cancelled_result = try decode_from_start(ffmpeg_path, film_file, film, "url", { => { gone_checks += 1; gone_checks > 2 } })
-        assert Result.err(move cancelled_result) is .Some(refusal) && refusal.param == ""
+        assert Result.err(move cancelled_result) is .Some(refusal) && refusal.status == hagel.CALLER_HUNG_UP_STATUS
         for width in [65u32, 63u32] {
             film.size = (width, 48u32)
             let result = try decode_from_start(ffmpeg_path, film_file, film, "url", { => false })

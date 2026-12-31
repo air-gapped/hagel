@@ -109,7 +109,7 @@ pub fn check_ffmpeg_and_get_log_fields(path: str, server_bytes: u64 = 0) -> str 
 
 pub fn open_decoder(mut child: FfmpegChild, path: str, should_stop: () -> bool) needs { Decoder } fails { Refusal, NoRoomForFfmpeg } {
     loop {
-        if should_stop() { fail Refusal.new(CALLER_HUNG_UP, "") }
+        if should_stop() { fail caller_hung_up() }
         let code = Decoder.open(mut child, path, false)
         if code == 0 { return }
         if code == OPEN_NO_MEMORY || code == OPEN_TIMED_OUT { fail NoRoomForFfmpeg {} }

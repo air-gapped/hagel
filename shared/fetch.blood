@@ -170,7 +170,7 @@ pub layer MediaSource.Fetch(settings: FetchConfig, traffic_lock: std.sync.Mutex<
             ?? fail media_error("input", "media file is closed")
         defer state.with({ mut transfers => transfers.files.push(move file) })
         if offset > file.size || into.len() > file.size - offset { fail media_error(file.param, "read past end of media") }
-        if should_stop() { fail media_error(file.param, CALLER_HUNG_UP, 499) }
+        if should_stop() { fail media_error(file.param, CALLER_HUNG_UP, CALLER_HUNG_UP_STATUS) }
         if into.len() == 0 { return }
         let byte_count = into.len()
         state.with({ mut transfers => try charge_bytes(traffic_lock, mut transfers.charged_bytes, byte_count, file.param) })?
@@ -203,7 +203,7 @@ priv fn give_back_open_file(state: std.sync.Mutex<CallTransfers>, calls_fetching
 }
 
 priv fn next_deadline_ns_unless_stopped(deadline_ns: u64, timeout_ms: u64, param: str, should_stop: () -> bool) -> u64 needs { std.sys.Clock } fails { MediaError } {
-    if should_stop() { fail media_error(param, CALLER_HUNG_UP, 499) }
+    if should_stop() { fail media_error(param, CALLER_HUNG_UP, CALLER_HUNG_UP_STATUS) }
     let now_ns = std.sys.Clock.now()
     if now_ns >= deadline_ns { fail media_error(param, TOOK_TOO_LONG, 504) }
     std.num.min<u64>(deadline_ns, now_ns + timeout_ms * 1_000_000)
@@ -246,7 +246,7 @@ priv fn fetch_range(settings: FetchConfig, traffic_lock: std.sync.Mutex<Traffic>
             .Some(media_error(file.param, BAD_REPLY, 502))
     }
     if move failure is .Some(error) {
-        error.message.push(file.shown_address)
+        if error.status != CALLER_HUNG_UP_STATUS { error.message.push(file.shown_address) }
         fail error
     }
 }

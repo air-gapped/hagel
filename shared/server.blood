@@ -1,6 +1,6 @@
 namespace hagel
 
-pub struct Refusal { pub message: str, pub param: str }
+pub struct Refusal { pub message: str, pub param: str, pub status: u16 = 400 }
 
 @derive(std.Json)
 priv struct OpenAiError { pub message: str, pub type: str, param: str, code: Option<str> }
@@ -12,7 +12,9 @@ pub fn error_response(status: u16, refusal: Refusal) -> http.Response {
     http.Response.json(status, OpenAiErrorBody { error: OpenAiError { message: refusal.message.clone(), type: if status < 500 { "invalid_request_error" } else { "server_error" }, param: refusal.param.clone(), code: .None } })
 }
 
-pub fn Refusal.new(message: str, param: str) -> Refusal { Refusal { message: message.clone(), param: param.clone() } }
+pub fn Refusal.new(message: str, param: str, status: u16 = 400) -> Refusal { Refusal { message: message.clone(), param: param.clone(), status } }
+
+pub fn caller_hung_up(param: str = "input") -> Refusal { Refusal.new(CALLER_HUNG_UP, param, CALLER_HUNG_UP_STATUS) }
 
 pub struct ProgramConfig {
     pub model_name: str
@@ -60,9 +62,10 @@ pub shareable service CallHandler {
 }
 
 pub const CALLER_HUNG_UP: str = "the caller hung up"
+pub const CALLER_HUNG_UP_STATUS: u16 = 499
 
 pub fn require_served_model(name: str, asked: str) fails { Refusal } {
-    if asked != name { fail Refusal.new("this server has only the model $name", "model") }
+    if asked != name { fail Refusal.new("this server has only the model $name", "model", 404) }
 }
 
 priv const MODELS_ROUTE: u32 = 1

@@ -13,7 +13,7 @@ priv fn video_timeout(param: str, ffmpeg_exceeded: bool = false) -> hagel.MediaE
 
 priv fn read_some_or_end(mut child: hagel.FfmpegChild, mut bytes: [u8], param: str, should_stop: () -> bool, codec: str, reason: str = "ffmpeg could not read this video") -> u64 needs { hagel.Decoder } fails { hagel.Refusal, hagel.MediaError } {
     loop {
-        if should_stop() { fail hagel.Refusal.new(hagel.CALLER_HUNG_UP, "") }
+        if should_stop() { fail hagel.caller_hung_up() }
         let read_bytes = hagel.Decoder.read(mut child, mut bytes)
         if read_bytes == hagel.CALL_TIMED_OUT { fail video_timeout(param) }
         if read_bytes == hagel.CHILD_TIMED_OUT { let ffmpeg_exceeded = true; fail video_timeout(param, ffmpeg_exceeded) }
@@ -30,7 +30,7 @@ pub fn index_film(mut child: hagel.FfmpegChild, file: [u8], param: str, should_s
 }
 
 pub fn list_frames(mut child: hagel.FfmpegChild, param: str, should_stop: () -> bool, reason: str, keep_reason: bool) -> FilmIndex needs { hagel.Decoder } fails { hagel.Refusal, hagel.MediaError } {
-    if should_stop() { fail hagel.Refusal.new(hagel.CALLER_HUNG_UP, "") }
+    if should_stop() { fail hagel.caller_hung_up() }
     let start_code = hagel.Decoder.start(mut child, hagel.START_FRAME_LIST)
     if start_code == START_TIME_EXCEEDED { fail video_timeout(param) }
     if start_code != 0 { fail hagel.Refusal.new("cannot start ffmpeg to list video frames", param) }
@@ -85,7 +85,7 @@ pub fn collect_frames(mut child: hagel.FfmpegChild, film_index: FilmIndex, param
     let frames: Vec<Vec<u8>> = []
     let frame_size = film_index.size
     for pick in 0..film_index.picked_frames.len() {
-        if should_stop() { fail hagel.Refusal.new(hagel.CALLER_HUNG_UP, "") }
+        if should_stop() { fail hagel.caller_hung_up() }
         if pick > 0 && film_index.picked_frames[pick] == film_index.picked_frames[pick - 1] {
             let copy = frames[pick - 1].clone()
             frames.push(move copy)
@@ -103,12 +103,13 @@ pub fn collect_frames(mut child: hagel.FfmpegChild, film_index: FilmIndex, param
         }
         let rgb = Vec.filled(width.to_u64() * height.to_u64() * 3, 0u8)
         read_frame(mut child, mut rgb, param, should_stop, film_index.codec) catch {
-            hagel.Refusal { message, param: refused_param } => {
-                let .Some(remote_film) = film_index.fetched_from else { fail hagel.Refusal.new(message, refused_param) }
-                if child.pid != 0 || should_stop() || film_index.retry_spans[pick].is_empty() { fail hagel.Refusal.new(message, refused_param) }
+            hagel.Refusal { message, param: refused_param, status } => {
+                let refusal = hagel.Refusal { message, param: refused_param, status }
+                let .Some(remote_film) = film_index.fetched_from else { fail refusal }
+                if child.pid != 0 || should_stop() || film_index.retry_spans[pick].is_empty() { fail refusal }
                 decoded_pixels = film_index.decode_pixels_within_limit(param, decoded_pixels)?
                 fetch_pieces(remote_film, child.input_file, film_index.retry_spans[pick].clone(), param, should_stop)?
-                if should_stop() { fail hagel.Refusal.new(hagel.CALLER_HUNG_UP, "") }
+                if should_stop() { fail hagel.caller_hung_up() }
                 start_ffmpeg(mut child, seek_us, param, "cannot restart ffmpeg for this video")?
                 read_frame(mut child, mut rgb, param, should_stop, film_index.codec)?
             }
@@ -137,7 +138,7 @@ priv fn start_at_listed_frame(mut child: hagel.FfmpegChild, film_index: FilmInde
         let whole_film_pixels = width.to_u64() * height.to_u64() * film_index.packet_count
         decoded_pixels += whole_film_pixels
         if decoded_pixels > MAX_DECODE_PIXELS { fail hagel.Refusal.new("retrying a missed frame exceeds $MAX_DECODE_PIXELS pixels. Send fewer or shorter videos, or JPEG frames.", param) }
-        if should_stop() { fail hagel.Refusal.new(hagel.CALLER_HUNG_UP, "") }
+        if should_stop() { fail hagel.caller_hung_up() }
         seek_us = 0
         start_ffmpeg(mut child, seek_us, param)?
         header_bytes = read_some_or_end(mut child, mut header[..], param, should_stop, film_index.codec)?

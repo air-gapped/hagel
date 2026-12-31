@@ -245,8 +245,8 @@ pub fn decode_sound(file: [u8], ffmpeg_path: str, max_seconds: u64, max_expanded
     }
     let child = FfmpegChild { max_wait_ms: std.num.max(1u64, max_wait_ms).to_i32() }
     open_decoder(mut child, ffmpeg_path, should_stop) catch {
-        Refusal { message, .. } => {
-            if message == CALLER_HUNG_UP { fail DecodingStopped {} }
+        Refusal { status, .. } => {
+            if status == CALLER_HUNG_UP_STATUS { fail DecodingStopped {} }
             fail SoundError { message: "Cannot open ffmpeg for this sound." }
         }
         _ => ?
