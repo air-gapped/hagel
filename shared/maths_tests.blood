@@ -1,0 +1,29 @@
+namespace hagel
+
+fn check_shares(scores: [f32], a: u64, z: u64) {
+    let top = scores[a]
+    for i in a..z { if scores[i] > top { top = scores[i] } }
+    let sum = 0.0f32
+    for i in a..z { sum += exp_fast(scores[i] - top) }
+    let got = Vec.filled<f32>(scores.len(), 0.0f32)
+    copy(mut got, scores)
+    share(mut got, a, z)
+    for i in 0..scores.len() {
+        if i < a || i >= z { assert got[i] == 0.0f32 } else {
+            let want = exp_fast(scores[i] - top) / sum
+            assert (got[i] - want).abs() < 0.000001f32
+        }
+    }
+}
+
+test "shares with both window ends between lanes" {
+    check_shares([200.0f32, 99.0, -4.0, -5.0, -6.0, -2.0, -8.0, -10.0, -3.0, -4.0, -1.0, -2.0, -5.0, 100.0], 2, 13)
+}
+
+test "shares for a single score" {
+    check_shares([100.0f32, -20.0, 50.0], 1, 2)
+}
+
+test "shares for widely separated scores" {
+    check_shares([-200.0f32, -200.0, -200.0, -200.0, -200.0, -200.0, -200.0, 0.0], 0, 8)
+}

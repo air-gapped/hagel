@@ -362,12 +362,26 @@ pub fn attend(q: [f32], k: [f32], v: [f32], n: u64, heads: u64, kv: u64, d: u64,
 
 /// Scores to shares that add up to one, for the places from a to z; the others get none.
 priv fn share(mut score: [f32], a: u64, z: u64) {
+    let groups = (z - a) / 8
+    let tail = a + groups * 8
     let top = -1.0e30f32
-    for i in a..z { if score[i] > top { top = score[i] } }
+    if groups > 0 {
+        let high = std.simd.f32x8.splat(top)
+        for i in 0..groups { high = std.simd.f32x8.max(high, std.simd.f32x8.load_slice(score[a..z], i * 8)) }
+        top = std.simd.f32x8.reduce_max(high)
+    }
+    for i in tail..z { if score[i] > top { top = score[i] } }
     for i in 0..a { score[i] = 0.0f32 }
     for i in z..score.len() { score[i] = 0.0f32 }
     let total = 0.0f32
-    for i in a..z {
+    if groups > 0 {
+        // Keep the sum out of this loop so exp_fast can run eight at a time.
+        for i in a..tail { score[i] = exp_fast(score[i] - top) }
+        let sums = std.simd.f32x8.splat(0.0f32)
+        for i in 0..groups { sums = std.simd.f32x8.add(sums, std.simd.f32x8.load_slice(score[a..z], i * 8)) }
+        total = std.simd.f32x8.reduce_add(sums)
+    }
+    for i in tail..z {
         score[i] = exp_fast(score[i] - top)
         total = total + score[i]
     }
