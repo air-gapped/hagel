@@ -4,6 +4,8 @@
 # Before a commit they also run blood check, lint, a dev build of every program and the quick tests; before a merge
 # commit, a release build and all tests, also after a conflict. main moves only to what has passed. A rebase runs no
 # hook, so after it "check" does what a commit does.
+# When all that changed is Blood or C in the folders of some programs, only their tests and those of shared/ run. Any
+# other file runs all, also a sound or a list of numbers, for the tests of one program may read those of another.
 # Any remark of lint stops them, also code that nobody calls or only tests use. So do more lines with comments in Blood
 # and C than before (for "check": than on main); a first line that names origin and licence is not counted.
 # Your own name may stand as author and in LICENSE.
@@ -57,19 +59,41 @@ refuse_more_comments() {
         /^\+/ { print file ":" line++ ":" substr($0, 2) }' | grep -E '^[^:]+:[0-9]+:(.*[[:space:]])?(//|/[*])' | grep -vE "^[^:]+:$origin_line" >&2
     die "not passed: $after lines with comments, and $before before. Say it in a name, a type or a test, or take another comment away"
 }
+# Prints nothing when all tests must run. The rest of the tree counts as passed, so compare only with what has passed.
+print_programs_changed_alone() {
+    new_commit_or_cached=$1
+    for passed_commit in HEAD refs/heads/main ''; do [ ! -f "$(pass_file_of "$passed_commit" 2>/dev/null)" ] || break; done
+    [ -n "$passed_commit" ] || return 0
+    case $new_commit_or_cached in --cached) set -- --cached "$passed_commit" ;; *) set -- "$passed_commit" "$1" ;; esac
+    changed_files=$(git -c core.quotePath=false diff --name-only --no-renames "$@" -- ':!*.md') || return 0
+    changed_programs=
+    while IFS= read -r file; do
+        case $file in */*.blood | */*.c) ;; *) return 0 ;; esac
+        program_folders | grep -qxF -- "${file%%/*}" || return 0
+        changed_programs="$changed_programs ${file%%/*}"
+    done <<END
+$changed_files
+END
+    # shellcheck disable=SC2086 # one line for each folder
+    printf '%s\n' $changed_programs | sort -u
+}
 choose_quick_tests() {
     left_out=slow
     [ -x dist/ffmpeg-small ] && [ -x dist/ffmpeg-all ] || left_out="$left_out ffmpeg"
     [ -d dist/films ] || left_out="$left_out films"
 }
 run_checks() {
-    build_mode=$1 pass_file=$2
+    build_mode=$1 pass_file=$2 new_commit_or_cached=${3:-}
     checks_what_is_committed=
     ! folder_is_index || checks_what_is_committed=yes
     (
+        . ./scripts/program.sh
+        test_folders=
+        # shellcheck disable=SC2046,SC2116 # one line for all
+        [ -z "$new_commit_or_cached" ] || test_folders=$(echo $(print_programs_changed_alone "$new_commit_or_cached"))
+        [ -z "$test_folders" ] || test_folders="shared $test_folders"
         # The model and test paths start in the workspace root. The checks read the folder: commit all of a change or stash the rest.
         unset GIT_DIR GIT_INDEX_FILE
-        . ./scripts/program.sh
         blood check >"$scratch/out" 2>&1 && lint_strictly 2>"$scratch/out" || { cat "$scratch/out" >&2; die "not passed: blood check or lint"; }
         # blood check lets a program call what only test files have. The build does not.
         for program in $(program_folders); do
@@ -92,8 +116,8 @@ run_checks() {
         for tag in $left_out; do skip_options="$skip_options --skip-tag $tag"; done
         # Sound and video tests can starve the slow-reader tests past their 30 seconds.
         # shellcheck disable=SC2086 # two words a tag, or none
-        BLOOD_JOBS=${BLOOD_JOBS-3} blood test --release $skip_options >"$scratch/out" 2>&1 || { cat "$scratch/out" >&2; die "not passed: blood test"; }
-        [ -z "$left_out" ] || echo "hooks: ran $(sed -n 's/.* picked=\([0-9]*\).*/\1/p' "$scratch/out") of $(blood test --list 2>/dev/null | sed -n 's/^ok listed=\([0-9]*\).*/\1/p') tests, without those tagged: $left_out" >&2
+        BLOOD_JOBS=${BLOOD_JOBS-3} blood test --release $skip_options $test_folders >"$scratch/out" 2>&1 || { cat "$scratch/out" >&2; die "not passed: blood test"; }
+        [ -z "$left_out$test_folders" ] || echo "hooks: ran $(sed -n 's/.* picked=\([0-9]*\).*/\1/p' "$scratch/out") of $(blood test --list 2>/dev/null | sed -n 's/^ok listed=\([0-9]*\).*/\1/p') tests${test_folders:+, those of $test_folders}${left_out:+, without those tagged: $left_out}" >&2
     )
     case $? in 0) ;; 3) return ;; *) exit 1 ;; esac
     [ -n "$checks_what_is_committed" ] && folder_is_index || return 0
@@ -121,7 +145,7 @@ hooks.sh:check)
         scratch=$(mktemp -d) && trap 'rm -rf "$scratch"' EXIT || exit 2
         ! git rev-parse -q --verify refs/heads/main >/dev/null || refuse_more_comments refs/heads/main HEAD
         choose_quick_tests
-        run_checks --dev "$pass_file"
+        run_checks --dev "$pass_file" HEAD
         [ -f "$pass_file" ] || die "not passed: the tests did not run, or a file changed meanwhile"
     fi
     echo "hooks: $(git rev-parse --short HEAD) has passed, so main may move to it"
@@ -253,5 +277,5 @@ elif [ -f "$pass_file" ]; then
     echo "hooks: all but the pages has passed before, so nothing was built or tested" >&2
 else
     choose_quick_tests
-    run_checks --dev "$pass_file"
+    run_checks --dev "$pass_file" --cached
 fi
