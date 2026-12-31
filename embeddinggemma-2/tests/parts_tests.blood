@@ -161,17 +161,17 @@ fn media_test_host(started: std.sync.Channel<http.ServerHandle>, origin: str, ff
     defer pool.release()
     let meters = hagel.Meters.new(workers, info)?
     defer hagel.Meters.close(move meters)
-    let held = std.sync.Mutex.new(hagel.Held { limits: limits.clone() })
-    defer { let _ = std.sync.Mutex.into_inner(move held) }
+    let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: limits.clone() })
+    defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
     let signals = std.sys.Signals.open([.Term])?
     defer signals.close() ?? ()
-    let (server, handle) = http.BoundServer.bind(hagel.server_config(limits, http.LOOPBACK, 0, info.drain_ms))?
+    let (server, handle) = http.BoundServer.bind(hagel.http_server_config(limits, http.LOOPBACK, 0, info.drain_ms))?
     match move started.send(move handle) {
         .Ok(_) => ()
         .Err(.Full { item }) => item.release()
         .Err(.Closed { item }) => item.release()
     }
-    provide { http.SseHub.None, http.PipeLane.None, tls.Disabled, Embeddings(m, t, ffmpeg, "", -1, hagel.FetchSettings { hosts: origin.clone(), places: fetch_places(workers) }), EmbeddingKinds(true) } { hagel.answer_calls(move server, signals, pool, free, 0, size, info, meters, held, workers)? }
+    provide { http.SseHub.None, http.PipeLane.None, tls.Disabled, Embeddings(m, t, ffmpeg, "", -1, hagel.FetchSettings { hosts: origin.clone(), places: fetch_places(workers) }), EmbeddingKinds(true) } { hagel.answer_calls(move server, signals, pool, free, 0, size, info, meters, traffic_lock, workers)? }
 }
 
 fn media_call(call: |u16| -> str, origin: str = "", ffmpeg: str = "") -> str needs { hagel.Decoder, LocalHost, hagel.LocalIO, hagel.Media, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.Tasks, std.test.Asserts } {

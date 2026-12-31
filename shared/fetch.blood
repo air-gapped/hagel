@@ -112,18 +112,18 @@ struct Remote {
 
 struct Transfers { opens: u64 = 0, files: Vec<Remote> = [], used: u64 = 0, until: u64 }
 
-fn finish_fetch(move state: std.sync.Mutex<Transfers>, held: std.sync.Mutex<Held>, slots: std.sync.Mutex<u64>) {
+fn finish_fetch(move state: std.sync.Mutex<Transfers>, traffic_lock: std.sync.Mutex<Traffic>, slots: std.sync.Mutex<u64>) {
     let s = std.sync.Mutex.into_inner(move state)
     if s.opens > 0 { slots.with({ mut n => n -= 1 }) }
     let used = s.used
-    held.with({ mut h => h.total_bytes -= used })
+    traffic_lock.with({ mut traffic => traffic.total_bytes -= used })
 }
 
-fn charge(held: std.sync.Mutex<Held>, mut used: u64, n: u64, param: str) fails { NoMedia } {
+fn charge(traffic_lock: std.sync.Mutex<Traffic>, mut used: u64, n: u64, param: str) fails { NoMedia } {
     if n > 64 * 1024 * 1024 - used { fail refused(param, "more than 64 MB of media in one call") }
-    if !held.with({ mut h =>
-        if n > std.u64.saturating_sub(h.limits.max_all_calls_bytes, h.total_bytes) { return false }
-        h.total_bytes += n
+    if !traffic_lock.with({ mut traffic =>
+        if n > std.u64.saturating_sub(traffic.limits.max_all_calls_bytes, traffic.total_bytes) { return false }
+        traffic.total_bytes += n
         true
     }) { fail refused(param, BUSY, 503) }
     used += n
@@ -132,9 +132,9 @@ fn charge(held: std.sync.Mutex<Held>, mut used: u64, n: u64, param: str) fails {
 /// Provide once per call inside the worker. No lock spans I/O.
 /// Pieces can outlive close in the caller's file, so keep their charge until the scope ends.
 /// The program chooses who does the encryption by the tls.Tls it provides.
-pub layer Fetch(settings: FetchSettings, held: std.sync.Mutex<Held>, slots: std.sync.Mutex<u64>): Media needs { std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
+pub layer Fetch(settings: FetchSettings, traffic_lock: std.sync.Mutex<Traffic>, slots: std.sync.Mutex<u64>): Media needs { std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
     let state: std.sync.Mutex<Transfers> = start_fetch(settings)
-    defer finish_fetch(move state, held, slots)
+    defer finish_fetch(move state, traffic_lock, slots)
 
     fn open(address: str, param: str, gone: || -> bool) -> Opened fails { NoMedia } {
         if !state.with({ mut s =>
@@ -154,8 +154,8 @@ pub layer Fetch(settings: FetchSettings, held: std.sync.Mutex<Held>, slots: std.
         let original = if end <= 1024 { " (${dest.url.host}${dest.url.target[..end]})" } else { "" }
         let file = Remote { id, param: param.clone(), original, dest: move dest }
         let probe: [u8; 1] = [0]
-        errdefer release_cache(held, state, file.cached)
-        transfer(settings, held, state, mut file, 0, mut probe, gone)?
+        errdefer release_cache(traffic_lock, state, file.cached)
+        transfer(settings, traffic_lock, state, mut file, 0, mut probe, gone)?
         let size = file.size
         state.with({ mut s => s.files.push(move file) })
         Opened { id, size }
@@ -169,26 +169,26 @@ pub layer Fetch(settings: FetchSettings, held: std.sync.Mutex<Held>, slots: std.
         if gone() { fail refused(file.param, HUNG_UP) }
         if into.len() == 0 { return }
         let n = into.len()
-        state.with({ mut s => try charge(held, mut s.used, n, file.param) })?
+        state.with({ mut s => try charge(traffic_lock, mut s.used, n, file.param) })?
         if file.tag == "" {
             for j in 0..n { into[j] = file.body.byte(from + j) }
             return
         }
-        transfer(settings, held, state, mut file, from, mut into, gone)?
+        transfer(settings, traffic_lock, state, mut file, from, mut into, gone)?
     }
 
     fn close(one: Opened) {
         if state.with({ mut s => take_remote(mut s, one.id) }) is .Some(file) {
-            release_cache(held, state, file.cached)
+            release_cache(traffic_lock, state, file.cached)
             release_open(state, slots)
         }
     }
 }
 
-fn release_cache(held: std.sync.Mutex<Held>, state: std.sync.Mutex<Transfers>, bytes: u64) {
+fn release_cache(traffic_lock: std.sync.Mutex<Traffic>, state: std.sync.Mutex<Transfers>, bytes: u64) {
     if bytes == 0 { return }
     state.with({ mut s => s.used -= bytes })
-    held.with({ mut h => h.total_bytes -= bytes })
+    traffic_lock.with({ mut traffic => traffic.total_bytes -= bytes })
 }
 
 fn release_open(state: std.sync.Mutex<Transfers>, slots: std.sync.Mutex<u64>) {
@@ -225,12 +225,12 @@ fn connect_media(d: Destination, roots: tls.TrustStore, end: u64, param: str) ->
     http.Socket.handshake(move hs, end)?
 }
 
-fn transfer(settings: FetchSettings, held: std.sync.Mutex<Held>, state: std.sync.Mutex<Transfers>,
+fn transfer(settings: FetchSettings, traffic_lock: std.sync.Mutex<Traffic>, state: std.sync.Mutex<Transfers>,
     mut file: Remote, from: u64, mut into: [u8], gone: || -> bool)
     needs { std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { NoMedia } {
     let problem: Option<NoMedia> = try {
-        get_piece(settings, held, state, mut file, from, mut into, gone)?
+        get_piece(settings, traffic_lock, state, mut file, from, mut into, gone)?
         Option.None
     } catch {
         std.sys.IoError { kind: .TimedOut, .. } => .Some(refused(file.param, SLOW, 504))
@@ -247,7 +247,7 @@ fn transfer(settings: FetchSettings, held: std.sync.Mutex<Held>, state: std.sync
     }
 }
 
-fn get_piece(settings: FetchSettings, held: std.sync.Mutex<Held>, state: std.sync.Mutex<Transfers>,
+fn get_piece(settings: FetchSettings, traffic_lock: std.sync.Mutex<Traffic>, state: std.sync.Mutex<Transfers>,
     mut file: Remote, from: u64, mut into: [u8], gone: || -> bool)
     needs { std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { NoMedia, std.sys.IoError, tls.Error, http.BadReply, std.io.TooLong } {
@@ -305,14 +305,14 @@ fn get_piece(settings: FetchSettings, held: std.sync.Mutex<Held>, state: std.syn
             len
         } else { cap }
         if whole {
-            state.with({ mut s => try charge(held, mut s.used, limit, p) })?
+            state.with({ mut s => try charge(traffic_lock, mut s.used, limit, p) })?
             file.cached = limit
             file.body = std.bytes.Bytes.with_capacity(limit)
         }
         read_media(mut sock, head.framing, until, settings.idle_ms, p, gone, mut file.body, mut into, whole, limit)?
         if whole {
             file.size = file.body.len()
-            release_cache(held, state, file.cached - file.size)
+            release_cache(traffic_lock, state, file.cached - file.size)
             file.cached = file.size
         }
         return

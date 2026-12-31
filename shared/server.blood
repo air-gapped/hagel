@@ -49,19 +49,19 @@ pub struct Done { pub reply: http.Response, pub counts: Vec<u64> = [], pub field
 
 /// The caller can give up while work is running. Room for a large reply is set aside before making it.
 @derive(Copy)
-pub struct Call { priv held: view std.sync.Mutex<Held>, priv conn: http.ConnId, pub request_id: u64, pub waited_ns: u64 = 0 }
+pub struct Call { priv traffic_lock: view std.sync.Mutex<Traffic>, priv conn: http.ConnId, pub request_id: u64, pub waited_ns: u64 = 0 }
 
-pub fn Call.new(held: std.sync.Mutex<Held>, conn: http.ConnId, id: u64) -> Call from { held } {
-    let lock: view std.sync.Mutex<Held> = held
-    Call { held: lock, conn, request_id: id }
+pub fn Call.new(traffic_lock: std.sync.Mutex<Traffic>, conn: http.ConnId, id: u64) -> Call from { traffic_lock } {
+    let lock: view std.sync.Mutex<Traffic> = traffic_lock
+    Call { traffic_lock: lock, conn, request_id: id }
 }
 
 /// Stop working: the caller has left, or the call has had its time.
-pub fn Call.gone(c: Call) -> bool { c.held.with({ mut h => h.admitted_calls.any({ one => one.conn == c.conn && (one.hung_up || one.past_work_deadline) }) }) }
+pub fn Call.gone(c: Call) -> bool { c.traffic_lock.with({ mut traffic => traffic.admitted_calls.any({ one => one.conn == c.conn && (one.hung_up || one.past_work_deadline) }) }) }
 
-pub fn Call.late(c: Call) -> bool { c.held.with({ mut h => h.admitted_calls.any({ one => one.conn == c.conn && one.past_work_deadline }) }) }
+pub fn Call.late(c: Call) -> bool { c.traffic_lock.with({ mut traffic => traffic.admitted_calls.any({ one => one.conn == c.conn && one.past_work_deadline }) }) }
 
-pub fn Call.reserve(c: Call, bytes: u64) -> bool { c.held.with({ mut h => h.reserve(c.conn, bytes) }) }
+pub fn Call.reserve(c: Call, bytes: u64) -> bool { c.traffic_lock.with({ mut traffic => traffic.try_reserve_answer(c.conn, bytes) }) }
 
 pub shareable service Work {
     fn answer(b: [u8], path: str, req: http.Request, call: Call) -> Done;
@@ -97,10 +97,10 @@ pub fn size_refusal(bytes: u64, body: (str, str)) -> http.Response {
     http.Response.text(413, "${body.0}$bytes${body.1}").with_content_type("application/json")
 }
 
-fn Held.too_large(h: Held, bytes: u64) -> http.Response {
-    if h.body_refusal is .Some(body) { return size_refusal(bytes, body) }
-    let most = h.limits.max_body_bytes
-    refuse(413, wrong("a call may hold $most bytes: send less in one call", h.refusal_param))
+fn Traffic.too_large(traffic: Traffic, bytes: u64) -> http.Response {
+    if traffic.body_refusal is .Some(body) { return size_refusal(bytes, body) }
+    let most = traffic.limits.max_body_bytes
+    refuse(413, wrong("a call may hold $most bytes: send less in one call", traffic.refusal_param))
 }
 
 /// The same answer, for a caller http has not heard to the end.
@@ -119,24 +119,24 @@ pub fn answer_length(r: http.Response) -> u64 {
 }
 
 /// Work runs beside the loop that answers /health.
-layer OnWorker(free: std.sync.Mutex<Vec<std.ReadMap>>, from: u64, to: u64, paths: Vec<str>, meters: Meters, held: std.sync.Mutex<Held>): http.WorkerHandler needs { Work, std.sys.Clock, std.sys.Stdio } {
+layer OnWorker(free: std.sync.Mutex<Vec<std.ReadMap>>, from: u64, to: u64, paths: Vec<str>, meters: Meters, traffic_lock: std.sync.Mutex<Traffic>): http.WorkerHandler needs { Work, std.sys.Clock, std.sys.Stdio } {
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         let start = std.sys.Clock.now()
         let bytes = req.rx.len()
         let path = path_of(paths, req.route_id)
-        defer held.with({ mut h =>
-            h.worked(h.admitted_calls.any({ c => c.conn == meta.conn_id && c.is_long }))
-            h.done(meta.conn_id, bytes)
+        defer traffic_lock.with({ mut traffic =>
+            traffic.end_work(traffic.admitted_calls.any({ c => c.conn == meta.conn_id && c.is_long }))
+            traffic.remove_admitted_call(meta.conn_id, bytes)
         })
         meters.working.inc()
-        let call = Call.new(held, meta.conn_id, meta.request_id)
+        let call = Call.new(traffic_lock, meta.conn_id, meta.request_id)
         call.waited_ns = std.u64.saturating_sub(start, meta.start_ns)
         let done = if from == to { Work.answer([], path, req, call) } else {
-            lend(free, { map => Work.answer(map.view_of()[from..to], path, req, call) }) ?? Done { reply: overloaded(held.with({ mut h => h.refusal_param.clone() })) }
+            lend(free, { map => Work.answer(map.view_of()[from..to], path, req, call) }) ?? Done { reply: overloaded(traffic_lock.with({ mut traffic => traffic.refusal_param.clone() })) }
         }
         meters.working.dec()
         let end = std.sys.Clock.now()
-        held.with({ mut h => h.made(meta.conn_id, answer_length(done.reply), end) })
+        traffic_lock.with({ mut traffic => traffic.replace_reservation_with_answer(meta.conn_id, answer_length(done.reply), end) })
         // A 413 or 503 is logged and counted when it is sent, as for refusals before work.
         if done.reply.status != 413 && done.reply.status != 503 {
             meters.done(path, done.reply.status, std.u64.saturating_sub(end, meta.start_ns), end - start, done.counts)
@@ -147,11 +147,11 @@ layer OnWorker(free: std.sync.Mutex<Vec<std.ReadMap>>, from: u64, to: u64, paths
 }
 
 /// Count a refusal even if its caller hangs up before the answer goes out.
-layer CountPoolRefusals(meters: Meters, paths: Vec<str>, held: std.sync.Mutex<Held>): http.WorkerLane needs { http.WorkerLane, std.sys.Clock, std.sys.Stdio } {
+layer CountPoolRefusals(meters: Meters, paths: Vec<str>, traffic_lock: std.sync.Mutex<Traffic>): http.WorkerLane needs { http.WorkerLane, std.sys.Clock, std.sys.Stdio } {
     fn try_submit(reactor_id: u64, conn: http.ConnId, meta: http.RequestMeta, move req: http.Request, move body: http.CompletedBody) -> Result<(), (http.Overloaded, http.Request)> {
         let sent = http.WorkerLane.try_submit(reactor_id, conn, meta, move req, move body)
         if sent is .Err(_) {
-            held.with({ mut h => if !h.is_gone(conn) { h.logged_pool_refusals.push((conn, h.fd_of(conn))) } })
+            traffic_lock.with({ mut traffic => if !traffic.has_hung_up(conn) { traffic.logged_pool_refusals.push(PoolRefusal { conn, fd: traffic.fd_of_admitted_call(conn) }) } })
             let path = path_of(paths, meta.route_id)
             meters.count(path, 503)
             log_request(meta, "POST", path, 503, .None, 0)
@@ -162,21 +162,21 @@ layer CountPoolRefusals(meters: Meters, paths: Vec<str>, held: std.sync.Mutex<He
 }
 
 /// Logs what the worker never saw: other calls, wrong paths, and requests turned away because the queue is full. /health and /metrics are left out.
-layer Logged(meters: Meters, most: u64, held: std.sync.Mutex<Held>, paths: Vec<str>): http.Exchange needs { http.App, http.WorkerLane, std.sys.Clock, std.sys.Stdio } {
+layer Logged(meters: Meters, most: u64, traffic_lock: std.sync.Mutex<Traffic>, paths: Vec<str>): http.Exchange needs { http.App, http.WorkerLane, std.sys.Clock, std.sys.Stdio } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { http.App.routes(mut b)? }
 
     /// Before the body comes. http would say no in its own words.
     fn check_head(meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
-        let _ = held.with({ mut h => h.connection(meta.conn_id) })
+        let _ = traffic_lock.with({ mut traffic => traffic.bind_to_last_active_fd(meta.conn_id) })
         let bytes = req.head.content_length
-        if bytes > most { .Reply(held.with({ mut h => h.too_large(bytes) })) } else { .Proceed }
+        if bytes > most { .Reply(traffic_lock.with({ mut traffic => traffic.too_large(bytes) })) } else { .Proceed }
     }
 
     fn on_send(meta: http.RequestMeta, mut head: http.ResponseHead) {
         if meta.route_id >= CALL && (meta.route_id - CALL).to_u64() < paths.len() && (head.status == 503 || head.status == 413) {
-            if held.with({ mut h =>
-                let .Some(i) = h.logged_pool_refusals.find_index({ one => one.0 == meta.conn_id }) else { return false }
-                h.logged_pool_refusals.try_remove(i) is .Some(_)
+            if traffic_lock.with({ mut traffic =>
+                let .Some(position) = traffic.logged_pool_refusals.find_index({ refusal => refusal.conn == meta.conn_id }) else { return false }
+                traffic.logged_pool_refusals.try_remove(position) is .Some(_)
             }) { return }
             let path = path_of(paths, meta.route_id)
             meters.count(path, head.status)
@@ -200,20 +200,20 @@ layer Logged(meters: Meters, most: u64, held: std.sync.Mutex<Held>, paths: Vec<s
 }
 
 /// Answers calls until a signal or the server's handle says stop.
-pub fn answer_calls(move server: http.BoundServer, signals: std.sys.SignalWatcher, pool: http.WorkerPool, free: std.sync.Mutex<Vec<std.ReadMap>>, from: u64, to: u64, about: About, meters: Meters, held: std.sync.Mutex<Held>, workers: u64) needs { std.sys.Host, std.os.Libc, http.SseHub, http.PipeLane, std.tasks.Tasks, Work, Sockets, Classify } fails { std.sys.IoError, http.RouteConflict } {
-    held.with({ mut h =>
-        h.body_refusal = about.body_refusal.clone()
-        h.refusal_param = about.refusal_param.clone()
-        h.queue_counts_only_waiting = about.queue_counts_only_waiting
-        h.short_calls_first = about.short_calls_first
+pub fn answer_calls(move server: http.BoundServer, signals: std.sys.SignalWatcher, pool: http.WorkerPool, free: std.sync.Mutex<Vec<std.ReadMap>>, from: u64, to: u64, about: About, meters: Meters, traffic_lock: std.sync.Mutex<Traffic>, workers: u64) needs { std.sys.Host, std.os.Libc, http.SseHub, http.PipeLane, std.tasks.Tasks, Work, Sockets, CallClassifier } fails { std.sys.IoError, http.RouteConflict } {
+    traffic_lock.with({ mut traffic =>
+        traffic.body_refusal = about.body_refusal.clone()
+        traffic.refusal_param = about.refusal_param.clone()
+        traffic.queue_counts_only_waiting = about.queue_counts_only_waiting
+        traffic.short_calls_first = about.short_calls_first
     })
     scope {
-        let running = fork { provide { OnWorker(free, from, to, about.paths, meters, held) } { pool.run() } }
+        let running = fork { provide { OnWorker(free, from, to, about.paths, meters, traffic_lock) } { pool.run() } }
         defer std.tasks.Task.join_ok<()>(move running)
         defer pool.close()
-        provide { Doors(about), http.WorkerLane.FromPool(pool), SeenOut(held) } {
-            provide { CountPoolRefusals(meters, about.paths, held) } {
-                provide { CountedNet(held, meters, about.paths), Queue(held, workers) } { provide { Logged(meters, about.limits.max_body_bytes, held, about.paths) } { server.run_on_signals(signals)? } }
+        provide { Doors(about), http.WorkerLane.FromPool(pool), ConnectionCloser(traffic_lock) } {
+            provide { CountPoolRefusals(meters, about.paths, traffic_lock) } {
+                provide { LimitedNet(traffic_lock, meters, about.paths), CallQueue(traffic_lock, workers) } { provide { Logged(meters, about.limits.max_body_bytes, traffic_lock, about.paths) } { server.run_on_signals(signals)? } }
             }
         }
     }
@@ -227,7 +227,7 @@ pub fn open_pool(workers: u64, about: About) -> http.WorkerPool needs { std.task
     http.WorkerPool.new(http.WorkerConfig { offload: http.OffloadOptions { max_in_flight: active }, workers, max_response_bytes: about.response_bytes + 4096 })?
 }
 
-pub fn serve(free: std.sync.Mutex<Vec<std.ReadMap>>, from: u64, to: u64, about: About) -> u8 needs { std.sys.Host, std.os.Libc, http.SseHub, http.PipeLane, std.tasks.Tasks, Work, Sockets, Classify } fails { std.sys.IoError, http.RouteConflict } {
+pub fn serve(free: std.sync.Mutex<Vec<std.ReadMap>>, from: u64, to: u64, about: About) -> u8 needs { std.sys.Host, std.os.Libc, http.SseHub, http.PipeLane, std.tasks.Tasks, Work, Sockets, CallClassifier } fails { std.sys.IoError, http.RouteConflict } {
     // Not HAGEL_PORT: Kubernetes sets that itself, to tcp://…, when a Service is called hagel.
     let settings = [setting("HAGEL_LISTEN", "127.0.0.1"), setting("HAGEL_LISTEN_PORT", "8080"), setting("BLOOD_THREADS", "")]
     let ip = std.sys.Ipv4Addr.parse(settings[0].value) catch {
@@ -264,12 +264,12 @@ pub fn serve(free: std.sync.Mutex<Vec<std.ReadMap>>, from: u64, to: u64, about: 
     defer Meters.close(move meters)
     let signals = std.sys.Signals.open([.Int, .Term])?
     defer signals.close() ?? ()
-    let (server, handle) = http.BoundServer.bind(server_config(limits, ip.bits(), port.to_u16(), about.drain_ms))?
+    let (server, handle) = http.BoundServer.bind(http_server_config(limits, ip.bits(), port.to_u16(), about.drain_ms))?
     defer handle.release()
     log_start(settings, threads, about, most, memory)
-    let held = std.sync.Mutex.new(Held { limits: limits.clone(), work_memory: room })
-    defer { let _ = std.sync.Mutex.into_inner(move held) }
-    answer_calls(move server, signals, pool, free, from, to, about, meters, held, workers)?
+    let traffic_lock = std.sync.Mutex.new(Traffic { limits: limits.clone(), work_memory: room })
+    defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
+    answer_calls(move server, signals, pool, free, from, to, about, meters, traffic_lock, workers)?
     let l = line("info", "stop")
     l.write()
     0
@@ -290,8 +290,8 @@ layer Doors(about: About): http.App {
     }
 }
 
-layer QueueTestKinds: Classify {
-    fn kind(_req: http.Request, _check_media: bool) -> QueueKind { .Short }
+layer QueueTestKinds: CallClassifier {
+    fn kind(_req: http.Request, _check_media: bool) -> CallKind { .Short }
 }
 
 layer QueueTestWork(gate: std.sync.Channel<u8>): Work {
@@ -315,7 +315,7 @@ fn queue_test_read(fd: std.os.Fd) -> str needs { std.sys.Net, std.sys.Clock } fa
     got.to_str() ?? ""
 }
 
-fn queue_test_client(handle: http.ServerHandle, held: std.sync.Mutex<Held>, gate: std.sync.Channel<u8>) -> (str, str, str) needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+fn queue_test_client(handle: http.ServerHandle, traffic_lock: std.sync.Mutex<Traffic>, gate: std.sync.Channel<u8>) -> (str, str, str) needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
     defer handle.shutdown()
     defer gate.close()
     let addr = std.sys.SocketAddr.localhost(handle.port())
@@ -324,7 +324,7 @@ fn queue_test_client(handle: http.ServerHandle, held: std.sync.Mutex<Held>, gate
     defer std.sys.Net.close_quiet(move one)
     std.sys.Net.send(one, std.bytes.of_str("${head}x"))?
     for _ in 0..100 {
-        if held.with({ mut h => h.admitted_calls.len() == 1 }) { break }
+        if traffic_lock.with({ mut traffic => traffic.admitted_calls.len() == 1 }) { break }
         queue_test_pause()
     }
     let two = std.sys.Net.connect(addr, .None)?
@@ -363,27 +363,27 @@ fn check_short_queue(refuse: bool) needs { std.sys.Host, std.os.Libc, Sockets, s
         defer pool.release()
         let meters = Meters.new(2, about)?
         defer Meters.close(move meters)
-        let held = std.sync.Mutex.new(Held { limits: limits.clone() })
-        defer { let _ = std.sync.Mutex.into_inner(move held) }
+        let traffic_lock = std.sync.Mutex.new(Traffic { limits: limits.clone() })
+        defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
         let free = std.sync.Mutex.new(Vec.new_linear<std.ReadMap>())
         defer close_maps(std.sync.Mutex.into_inner(move free))
         let gate = std.sync.Channel.new<u8>(1)
         defer gate.release()
         let signals = std.sys.Signals.open([.Term])?
         defer signals.close() ?? ()
-        let (server, handle) = http.BoundServer.bind(server_config(limits, http.LOOPBACK, 0, about.drain_ms))?
+        let (server, handle) = http.BoundServer.bind(http_server_config(limits, http.LOOPBACK, 0, about.drain_ms))?
         defer handle.release()
         scope {
-            let caller = fork { try queue_test_client(handle, held, gate) }
+            let caller = fork { try queue_test_client(handle, traffic_lock, gate) }
             let served = provide { QueueTestWork(gate) } {
-                try { answer_calls(move server, signals, pool, free, 0, 0, about, meters, held, 2)?; true } catch {
+                try { answer_calls(move server, signals, pool, free, 0, 0, about, meters, traffic_lock, 2)?; true } catch {
                     _ => { std.sys.Stdio.eprintln("the queue test server failed"); false }
                 }
             }
             let (one, two, big) = std.tasks.Task.join_ok(move caller)?
             assert served
             assert one.starts_with("HTTP/1.1 200 ")
-            assert held.with({ mut h => h.total_bytes == 0 && h.admitted_calls.len() == 0 && h.waiting_calls.len() == 0 })
+            assert traffic_lock.with({ mut traffic => traffic.total_bytes == 0 && traffic.admitted_calls.len() == 0 && traffic.waiting_calls.len() == 0 })
             if refuse {
                 assert two.starts_with("HTTP/1.1 503 ") && two.contains("\r\nRetry-After: 1\r\n")
                 let http.Body.Text(body) = overloaded("documents").body else { assert false; return }
@@ -409,7 +409,7 @@ test "a program can name its request field when the pool refuses a call" {
 
 layer PairTestWork(fds: std.sync.Channel<i32>): Work {
     fn answer(_model: [u8], _path: str, _req: http.Request, call: Call) -> Done {
-        let _ = fds.send(call.held.with({ mut h => h.fd_of(call.conn) }))
+        let _ = fds.send(call.traffic_lock.with({ mut traffic => traffic.fd_of_admitted_call(call.conn) }))
         Done { reply: http.Response.text(200, "ok\n") }
     }
 }
@@ -490,20 +490,20 @@ test "each call is booked on its own connection, also the second in a packet and
         defer pool.release()
         let meters = Meters.new(2, about)?
         defer Meters.close(move meters)
-        let held = std.sync.Mutex.new(Held { limits: limits.clone() })
-        defer { let _ = std.sync.Mutex.into_inner(move held) }
+        let traffic_lock = std.sync.Mutex.new(Traffic { limits: limits.clone() })
+        defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
         let free = std.sync.Mutex.new(Vec.new_linear<std.ReadMap>())
         defer close_maps(std.sync.Mutex.into_inner(move free))
         let fds = std.sync.Channel.new<i32>(2 * PAIRS + NEW)
         defer fds.release()
         let signals = std.sys.Signals.open([.Term])?
         defer signals.close() ?? ()
-        let (server, handle) = http.BoundServer.bind(server_config(limits, http.LOOPBACK, 0, about.drain_ms))?
+        let (server, handle) = http.BoundServer.bind(http_server_config(limits, http.LOOPBACK, 0, about.drain_ms))?
         defer handle.release()
         scope {
             let caller = fork { try pair_test_client(handle) }
             let served = provide { PairTestWork(fds) } {
-                try { answer_calls(move server, signals, pool, free, 0, 0, about, meters, held, 2)?; true } catch {
+                try { answer_calls(move server, signals, pool, free, 0, 0, about, meters, traffic_lock, 2)?; true } catch {
                     _ => { std.sys.Stdio.eprintln("the server failed"); false }
                 }
             }

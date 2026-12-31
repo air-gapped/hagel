@@ -15,9 +15,9 @@ fn with_origins(trial: Trial) needs { std.sys.Host, std.tasks.Tasks, tls.Tls, st
     let leaf = tls.cert_leaf_p256(name, validity, root, [1; 32], [2; 32], [2; 16])?
     let ports = std.sync.Channel.new<(u16, u16)>(1)
     defer ports.release()
-    let held = fetch_held()
+    let traffic_lock = fetch_held()
     let slots = std.sync.Mutex.new(0u64)
-    defer { let _ = std.sync.Mutex.into_inner(move held); let _ = std.sync.Mutex.into_inner(move slots) }
+    defer { let _ = std.sync.Mutex.into_inner(move traffic_lock); let _ = std.sync.Mutex.into_inner(move slots) }
     scope {
         // The server speaks Blood's own TLS, so the client is held against another implementation.
         let task = fork { provide { tls.Unaudited } { serve_origins(ports, leaf) ?? () } }
@@ -43,10 +43,10 @@ fn with_origins(trial: Trial) needs { std.sys.Host, std.tasks.Tasks, tls.Tls, st
             (FetchSettings.env(), move other)
         }
         match trial {
-            .Cases => cases(plain, "https://$secure", settings, other, held, slots)?
-            .WrongName => wrong_name("https://$secure/whole", settings, held, slots)
-            .Forty => forty(plain, settings, held, slots)
-            .Walk => walk_object(plain, settings, held, slots)?
+            .Cases => cases(plain, "https://$secure", settings, other, traffic_lock, slots)?
+            .WrongName => wrong_name("https://$secure/whole", settings, traffic_lock, slots)
+            .Forty => forty(plain, settings, traffic_lock, slots)
+            .Walk => walk_object(plain, settings, traffic_lock, slots)?
         }
     }
 }

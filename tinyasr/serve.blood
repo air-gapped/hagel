@@ -84,9 +84,9 @@ pub fn about(sum: str, width: u64, codes: Vec<str>, threads: u64 = 1) -> hagel.A
     }
 }
 
-pub layer SoundKinds: hagel.Classify {
-    fn kind(req: http.Request, check_media: bool) -> hagel.QueueKind {
-        if check_media { return .Long }
+pub layer SoundKinds: hagel.CallClassifier {
+    fn kind(req: http.Request, look_for_media: bool) -> hagel.CallKind {
+        if look_for_media { return .Long }
         let body = req.body_bytes()
         let f = hagel.read_form(req.header("content-type") ?? "", body) ?? return .Long
         let n = hagel.sound_length(body[f.start..f.end], MAX_SECONDS) ?? return .Long

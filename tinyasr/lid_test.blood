@@ -79,24 +79,24 @@ test "two callers get their own language and silence has a default" {
         let engine = open_engine(model)?
         let codes = languages(engine, true)
         let vad = tinyasr.vad.Vad.from_onnx(std.sys.Fs.read("models/silero_vad.onnx")?)?
-        let held = std.sync.Mutex.new(hagel.Held { limits: about("", 1, codes).limits })
-        defer { let _ = std.sync.Mutex.into_inner(move held) }
+        let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: about("", 1, codes).limits })
+        defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
         let kind = "multipart/form-data; boundary=a"
         let finder_file = std.sys.Fs.read("models/tinylid.bin")?
         let guess = Guess.new(engine, "sv,en", finder_file)?
         let swedish = upload(SWEDISH)?
         let english = upload(ENGLISH)?
         let results = std.tasks.par_map_dynamic([1u64, 2], 1) { number =>
-            let call = hagel.Call.new(held, http.ConnId { slot: number.to_u32(), gen: 1 }, number)
+            let call = hagel.Call.new(traffic_lock, http.ConnId { slot: number.to_u32(), gen: 1 }, number)
             let done = answer(engine, model, vad, codes, 1, call, kind, if number == 1 { swedish } else { english }, guess)
             (done.reply.header("Content-Language") ?? "", done.fields)
         }
         assert results[0].0 == "sv" && results[1].0 == "en"
         for result in results { assert result.1.contains("guessed") }
-        let call = hagel.Call.new(held, http.ConnId { slot: 1, gen: 1 }, 1)
+        let call = hagel.Call.new(traffic_lock, http.ConnId { slot: 1, gen: 1 }, 1)
         let path = "embeddinggemma-2/tests/sound/silence.flac"
         for (setting, lang, expected) in [("", "", "en"), ("sv,en", "", "sv"), ("no", "", "no"), ("sv", "en", "en")] {
-            held.with({ mut held_now => held_now.answers.clear() })
+            traffic_lock.with({ mut traffic => traffic.answers.clear() })
             let choice = Guess.new(engine, setting, if setting.len() == 2 { finder_file[..0] } else { finder_file[..] })?
             let done = answer(engine, model, vad, codes, 1, call, kind, upload(path, lang)?, choice)
             assert done.reply.header("Content-Language") == .Some(expected.clone())

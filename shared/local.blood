@@ -14,15 +14,15 @@ struct Directory { files: Vec<LocalEntry> = [], used: u64 = 0, local: u64 = 0 }
 
 fn unavailable(param: str) -> NoMedia { NoMedia { status: 400, say: "cannot read this media file", param: param.clone() } }
 
-fn close_local(move state: std.sync.Mutex<Directory>, held: std.sync.Mutex<Held>) needs { LocalIO } {
+fn close_local(move state: std.sync.Mutex<Directory>, traffic_lock: std.sync.Mutex<Traffic>) needs { LocalIO } {
     let dir = std.sync.Mutex.into_inner(move state)
-    held.with({ mut h => h.total_bytes -= dir.local })
+    traffic_lock.with({ mut traffic => traffic.total_bytes -= dir.local })
     for entry in dir.files { LocalIO.close(entry.file.fd) }
 }
 
-pub layer Local(root: str, folder: i32, held: std.sync.Mutex<Held>): Media needs { LocalIO, Media } {
+pub layer Local(root: str, folder: i32, traffic_lock: std.sync.Mutex<Traffic>): Media needs { LocalIO, Media } {
     let state: std.sync.Mutex<Directory> = std.sync.Mutex.new(Directory {})
-    defer close_local(move state, held)
+    defer close_local(move state, traffic_lock)
 
     fn open(address: str, param: str, gone: || -> bool) -> Opened fails { NoMedia } {
         if !address.starts_with("file:") { return Media.open(address, param, gone)? }
@@ -46,7 +46,7 @@ pub layer Local(root: str, folder: i32, held: std.sync.Mutex<Held>): Media needs
         })
         if !room { fail NoMedia { status: 400, say: "more than 64 MB of media in one call", param: "input" } }
         let .Some(entry) = found else { return Media.read(one, from, mut into, gone)? }
-        state.with({ mut s => try charge(held, mut s.local, n, entry.param) })?
+        state.with({ mut s => try charge(traffic_lock, mut s.local, n, entry.param) })?
         if gone() || LocalIO.read(entry.file, from, mut into) != 0 { fail unavailable(entry.param) }
     }
     fn close(one: Opened) {
@@ -63,4 +63,4 @@ pub layer Offline: Media {
     fn read(_one: Opened, _from: u64, mut _into: [u8], _gone: || -> bool) fails { NoMedia } { fail unavailable("input") }
     fn close(_one: Opened) {}
 }
-pub fn Call.media_budget(c: Call) -> view std.sync.Mutex<Held> from { c } { c.held }
+pub fn Call.media_budget(c: Call) -> view std.sync.Mutex<Traffic> from { c } { c.traffic_lock }

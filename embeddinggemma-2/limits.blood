@@ -71,10 +71,10 @@ fn is_long(media: bool, body: [u8]) -> bool {
     media && objects > 1
 }
 
-priv fn classify(media: bool, body: [u8], check_media: bool) -> hagel.QueueKind {
-    if !is_long(media, body) { .Short } else if check_media && media && (try has_media(body)).ok() == .Some(true) { .Media } else { .Long }
+priv fn classify(media: bool, body: [u8], look_for_media: bool) -> hagel.CallKind {
+    if !is_long(media, body) { .Short } else if look_for_media && media && (try has_media(body)).ok() == .Some(true) { .Media } else { .Long }
 }
 
-layer EmbeddingKinds(media: bool): hagel.Classify {
-    fn kind(req: http.Request, check_media: bool) -> hagel.QueueKind { classify(media, req.body_bytes(), check_media) }
+layer EmbeddingKinds(media: bool): hagel.CallClassifier {
+    fn kind(req: http.Request, look_for_media: bool) -> hagel.CallKind { classify(media, req.body_bytes(), look_for_media) }
 }

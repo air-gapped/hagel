@@ -27,8 +27,8 @@ fn is_short_call(body: [u8]) -> bool fails { std.json.Bad } {
     true
 }
 
-layer RerankKinds: hagel.Classify {
-    fn kind(req: http.Request, _check_media: bool) -> hagel.QueueKind {
+layer RerankKinds: hagel.CallClassifier {
+    fn kind(req: http.Request, _check_media: bool) -> hagel.CallKind {
         if (try is_short_call(req.body_bytes())).ok() == .Some(true) { .Short } else { .Long }
     }
 }

@@ -57,9 +57,9 @@ test "a quiet gap after a change of speaker still gets its words" {
         let model = map.view_of()
         let engine = open_engine(model)?
         let vad = tinyasr.vad.Vad.from_onnx(std.sys.Fs.read("models/silero_vad.onnx")?)?
-        let held = std.sync.Mutex.new(hagel.Held { limits: about("", 1, languages(engine)).limits })
-        defer { let _ = std.sync.Mutex.into_inner(move held) }
-        let call = hagel.Call.new(held, http.ConnId { slot: 1, gen: 1 }, 1)
+        let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: about("", 1, languages(engine)).limits })
+        defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
+        let call = hagel.Call.new(traffic_lock, http.ConnId { slot: 1, gen: 1 }, 1)
         for (lang, start, end, phrase) in [("da", 0u64, 478u64, "yderliggende øer"), ("ru", 36u64, 136u64, "главное направление"), ("ru", 0u64, 316u64, "Она")] {
             let samples = hagel.read_sound(clip("tinyasr/speech/$lang.flac")?, 30, 30)?
             let words: Vec<Word> = []
@@ -91,13 +91,13 @@ fn recordings(files: [(str,str)], missed: str = "") needs { hagel.Decoder, std.s
     let vad = tinyasr.vad.Vad.from_onnx(std.sys.Fs.read("models/silero_vad.onnx")?)?
     let width = parallelism(std.tasks.Tasks.width())
     assert width > 0 && width * work_bytes(30) + work_bytes(SHORT_SECONDS) <= ENGINE_ROOM
-    let held = std.sync.Mutex.new(hagel.Held { limits: about("", width, codes).limits })
-    defer { let _ = std.sync.Mutex.into_inner(move held) }
+    let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: about("", width, codes).limits })
+    defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
     let conn = http.ConnId { slot: 1, gen: 1 }
-    let call = hagel.Call.new(held, conn, 1)
+    let call = hagel.Call.new(traffic_lock, conn, 1)
     if missed != "" {
         let done = answer(engine, model, vad, codes, width, call, "multipart/form-data; boundary=a", upload(missed, "pt")?, guess)
-        held.with({ mut held_now => held_now.answers.clear() })
+        traffic_lock.with({ mut traffic => traffic.answers.clear() })
         let .Text(text) = done.reply.body else { assert false; return }
         let answer_json = std.json.Cursor.new(text)
         let gap = answer_json.field("unheard")?.index(0)?
@@ -121,20 +121,20 @@ fn recordings(files: [(str,str)], missed: str = "") needs { hagel.Decoder, std.s
             }
             form.push_bytes(b"\r\n--a--")
             if lang == "sv" && format == "json" {
-                held.with({ mut held_now => held_now.admitted_calls.push(hagel.Caller { fd: 1, conn }); held_now.hang_up(1) })
+                traffic_lock.with({ mut traffic => traffic.admitted_calls.push(hagel.AdmittedCall { fd: 1, conn }); traffic.mark_hung_up(1) })
                 assert answer(engine, model, vad, codes, width, call, "multipart/form-data; boundary=a", form, guess).reply.status == 499
-                held.with({ mut held_now => held_now.admitted_calls.clear() })
+                traffic_lock.with({ mut traffic => traffic.admitted_calls.clear() })
             }
             if first == "" {
-                held.with({ mut held_now => held_now.admitted_calls.push(hagel.Caller { fd: 1, conn, past_work_deadline: true }) })
+                traffic_lock.with({ mut traffic => traffic.admitted_calls.push(hagel.AdmittedCall { fd: 1, conn, past_work_deadline: true }) })
                 let late = answer(engine, model, vad, codes, width, call, "multipart/form-data; boundary=a", form, guess)
                 let .Text(why) = late.reply.body else { assert false; return }
                 assert late.reply.status == 400 && late.error != hagel.HUNG_UP
                 for part in ["more than 300 seconds", "Split it", "language"] { assert why.contains(part) && late.error.contains(part) }
-                held.with({ mut held_now => { held_now.admitted_calls.clear(); held_now.answers.clear() } })
+                traffic_lock.with({ mut traffic => { traffic.admitted_calls.clear(); traffic.answers.clear() } })
             }
             let done = answer(engine, model, vad, codes, width, call, "multipart/form-data; boundary=a", form, guess)
-            held.with({ mut held_now => held_now.answers.clear() })
+            traffic_lock.with({ mut traffic => traffic.answers.clear() })
             assert done.reply.status == 200 && done.counts[0] == 1
             let .Text(text) = done.reply.body else { assert false; return }
             if first == "" {
@@ -190,66 +190,66 @@ test "the queue, two decoders and the engine fit in one GB" {
 
 const SECOND: u64 = 1_000_000_000
 
-fn waits(mut held: hagel.Held, number: u64, kind: hagel.QueueKind, since: u64) fails { http.Rejected } {
+fn waits(mut traffic: hagel.Traffic, number: u64, kind: hagel.CallKind, since: u64) fails { http.Rejected } {
     let head = "POST / HTTP/1.1\r\nHost: x\r\n\r\n"
     let received = std.bytes.Bytes.new()
     received.push_str(head)
     let conn = http.ConnId { slot: number.to_u32(), gen: 1 }
     let request = http.Request { head: http.parse_head(received.view_of(), head.len())?, body_span: std.bytes.Span { off: head.len().to_u32(), len: 0 }, rx: move received }
-    held.last_active_fd = number.to_i32()
-    held.queue(hagel.Waiting { conn, meta: http.RequestMeta { conn_id: conn, start_ns: since }, request: move request, body: .Buffered, kind })
+    traffic.last_active_fd = number.to_i32()
+    traffic.enqueue(hagel.WaitingCall { conn, meta: http.RequestMeta { conn_id: conn, start_ns: since }, request: move request, body: .Buffered, kind })
 }
 
-fn queued() -> hagel.Held {
+fn queued() -> hagel.Traffic {
     let info = about("", 1, ["en"])
-    hagel.Held { limits: info.limits.clone(), queue_counts_only_waiting: info.queue_counts_only_waiting, short_calls_first: info.short_calls_first }
+    hagel.Traffic { limits: info.limits.clone(), queue_counts_only_waiting: info.queue_counts_only_waiting, short_calls_first: info.short_calls_first }
 }
 
-fn turn(mut held: hagel.Held, now: u64) -> u32 { if held.next(2, now) is .Some(one) { one.conn.slot } else { 0 } }
+fn turn(mut traffic: hagel.Traffic, now: u64) -> u32 { if traffic.start_next_call(2, now) is .Some(one) { one.conn.slot } else { 0 } }
 
 test "waiting short calls leave the long queue available" {
-    let held = queued()
-    for number in 1..39u64 { waits(mut held, number, .Short, 0)? }
-    assert held.is_full(2, false)
+    let traffic = queued()
+    for number in 1..39u64 { waits(mut traffic, number, .Short, 0)? }
+    assert traffic.is_queue_full(2, false)
     for number in 39..58u64 {
-        assert !held.is_full(2, true)
-        waits(mut held, number, .Long, 0)?
+        assert !traffic.is_queue_full(2, true)
+        waits(mut traffic, number, .Long, 0)?
     }
-    assert held.is_full(2, true)
+    assert traffic.is_queue_full(2, true)
 }
 
 test "a long call goes next after five seconds, but never takes the worker of short ones" {
-    let held = queued()
-    waits(mut held, 1, .Long, SECOND)?
-    waits(mut held, 2, .Long, SECOND)?
-    for number in 3..6u64 { waits(mut held, number, .Short, SECOND)? }
-    assert turn(mut held, 6 * SECOND - 1) == 3
-    assert turn(mut held, 6 * SECOND) == 1
-    assert turn(mut held, 6 * SECOND) == 4
-    held.short_calls_first = false
-    held.long_calls_at_work = 0
-    waits(mut held, 6, .Long, SECOND)?
-    assert turn(mut held, 7 * SECOND) == 5
+    let traffic = queued()
+    waits(mut traffic, 1, .Long, SECOND)?
+    waits(mut traffic, 2, .Long, SECOND)?
+    for number in 3..6u64 { waits(mut traffic, number, .Short, SECOND)? }
+    assert turn(mut traffic, 6 * SECOND - 1) == 3
+    assert turn(mut traffic, 6 * SECOND) == 1
+    assert turn(mut traffic, 6 * SECOND) == 4
+    traffic.short_calls_first = false
+    traffic.long_calls_at_work = 0
+    waits(mut traffic, 6, .Long, SECOND)?
+    assert turn(mut traffic, 7 * SECOND) == 5
 }
 
 test "a call of 1 MB can use the extra room, and one byte more cannot" {
-    let held = queued()
-    for (fd, bytes) in [(1i32, 25_000_000u64), (2i32, 25_000_000u64), (3i32, 2_000_000u64)] { assert held.take(fd, bytes) }
-    assert !held.take(4, 1_000_001)
-    for fd in 5..9i32 { assert held.take(fd, 1_000_000) }
-    assert !held.take(9, 1_000_000)
+    let traffic = queued()
+    for (fd, bytes) in [(1i32, 25_000_000u64), (2i32, 25_000_000u64), (3i32, 2_000_000u64)] { assert traffic.try_hold_received_bytes(fd, bytes) }
+    assert !traffic.try_hold_received_bytes(4, 1_000_001)
+    for fd in 5..9i32 { assert traffic.try_hold_received_bytes(fd, 1_000_000) }
+    assert !traffic.try_hold_received_bytes(9, 1_000_000)
 }
 
 test "work on a call stops 300 seconds after it began, however long it waited" {
     let one = queued()
     waits(mut one, 1, .Long, 0)?
-    let held = std.sync.Mutex.new(move one)
-    defer { let _ = std.sync.Mutex.into_inner(move held) }
-    let call = hagel.Call.new(held, http.ConnId { slot: 1, gen: 1 }, 1)
-    assert held.with({ mut held_now => { held_now.overdue(100 * SECOND); turn(mut held_now, 100 * SECOND) } }) == 1
-    held.with({ mut held_now => held_now.overdue(400 * SECOND) })
+    let traffic_lock = std.sync.Mutex.new(move one)
+    defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
+    let call = hagel.Call.new(traffic_lock, http.ConnId { slot: 1, gen: 1 }, 1)
+    assert traffic_lock.with({ mut traffic => { traffic.mark_overdue_work(100 * SECOND); turn(mut traffic, 100 * SECOND) } }) == 1
+    traffic_lock.with({ mut traffic => traffic.mark_overdue_work(400 * SECOND) })
     assert !call.gone() && !call.late()
-    held.with({ mut held_now => held_now.overdue(400 * SECOND + 1) })
+    traffic_lock.with({ mut traffic => traffic.mark_overdue_work(400 * SECOND + 1) })
     assert call.gone() && call.late() && stopped(call).reply.status == 400
 }
 

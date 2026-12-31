@@ -418,9 +418,9 @@ fn answer(b: [u8], m: hagel.Model, t: Tokens, body: [u8], mut facts: Facts, room
     http.Response.text(200, out.finish()).with_content_type("application/json")
 }
 
-fn routed(b: [u8], m: hagel.Model, t: Tokens, req: http.Request, call: hagel.Call, mut facts: Facts, ffmpeg: str, settings: hagel.FetchSettings, root: str, folder: i32, held: std.sync.Mutex<hagel.Held>, slots: std.sync.Mutex<u64>) -> http.Response needs { std.tasks.Tasks, hagel.Decoder, LocalHost, hagel.LocalIO, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
-    provide { hagel.Fetch(settings, held, slots) } {
-        provide { hagel.Local(root, folder, held) } {
+fn routed(b: [u8], m: hagel.Model, t: Tokens, req: http.Request, call: hagel.Call, mut facts: Facts, ffmpeg: str, settings: hagel.FetchSettings, root: str, folder: i32, traffic_lock: std.sync.Mutex<hagel.Traffic>, slots: std.sync.Mutex<u64>) -> http.Response needs { std.tasks.Tasks, hagel.Decoder, LocalHost, hagel.LocalIO, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
+    provide { hagel.Fetch(settings, traffic_lock, slots) } {
+        provide { hagel.Local(root, folder, traffic_lock) } {
             answer(b, m, t, req.body_bytes(), mut facts, { bytes => call.reserve(bytes) }, { => call.gone() }, ffmpeg, true)
         }
     }

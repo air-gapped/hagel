@@ -17,17 +17,17 @@ fn host(limits: hagel.Limits, started: std.sync.Channel<http.ServerHandle>) need
     defer pool.release()
     let meters = hagel.Meters.new(2, info)?
     defer hagel.Meters.close(move meters)
-    let held = std.sync.Mutex.new(hagel.Held { limits: limits.clone() })
-    defer { let _ = std.sync.Mutex.into_inner(move held) }
+    let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: limits.clone() })
+    defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
     let signals = std.sys.Signals.open([.Term])?
     defer signals.close() ?? ()
-    let (server, handle) = http.BoundServer.bind(hagel.server_config(limits, http.LOOPBACK, 0, info.drain_ms))?
+    let (server, handle) = http.BoundServer.bind(hagel.http_server_config(limits, http.LOOPBACK, 0, info.drain_ms))?
     match move started.send(move handle) {
         .Ok(_) => ()
         .Err(.Full { item }) => item.release()
         .Err(.Closed { item }) => item.release()
     }
-    provide { http.SseHub.None, http.PipeLane.None, tls.Disabled, Embeddings(m, t, "", "", -1, hagel.FetchSettings {}), EmbeddingKinds(false) } { hagel.answer_calls(move server, signals, pool, free, 0, size, info, meters, held, 2)? }
+    provide { http.SseHub.None, http.PipeLane.None, tls.Disabled, Embeddings(m, t, "", "", -1, hagel.FetchSettings {}), EmbeddingKinds(false) } { hagel.answer_calls(move server, signals, pool, free, 0, size, info, meters, traffic_lock, 2)? }
 }
 
 /// Runs the caller's part once the server stands, and stops the server after it.
@@ -703,22 +703,22 @@ const SECOND: u64 = 1_000_000_000
 fn conn(n: u64) -> http.ConnId { http.ConnId { slot: n.to_u32(), gen: 1 } }
 
 test "by default 80 MB of bodies fit, and 16 MB more for short calls" {
-    let h = hagel.Held { limits: LIMITS }
-    for fd in 0..10i32 { assert h.take(fd, 8_000_000) }
-    assert !h.take(10, 65_537)
-    for fd in 100..344i32 { assert h.take(fd, 65_536) }
-    assert !h.take(344, 65_536)
+    let traffic = hagel.Traffic { limits: LIMITS }
+    for fd in 0..10i32 { assert traffic.try_hold_received_bytes(fd, 8_000_000) }
+    assert !traffic.try_hold_received_bytes(10, 65_537)
+    for fd in 100..344i32 { assert traffic.try_hold_received_bytes(fd, 65_536) }
+    assert !traffic.try_hold_received_bytes(344, 65_536)
     // A page at most is always taken.
-    for fd in 1000..2000i32 { assert h.take(fd, 4096) }
-    assert !h.take(2000, 4097)
+    for fd in 1000..2000i32 { assert traffic.try_hold_received_bytes(fd, 4096) }
+    assert !traffic.try_hold_received_bytes(2000, 4097)
 }
 
 test "with pictures a body may hold 20 MB, four of them fit, and nothing else is different" {
     let l = limits_for(true)
     assert l.max_body_bytes == 20_000_000 && about(true, l).limit_fields == ",\"pictures\":8"
-    let h = hagel.Held { limits: l.clone() }
-    for fd in 0..4i32 { assert h.take(fd, 20_000_000) }
-    assert !h.take(4, 65_537)
+    let traffic = hagel.Traffic { limits: l.clone() }
+    for fd in 0..4i32 { assert traffic.try_hold_received_bytes(fd, 20_000_000) }
+    assert !traffic.try_hold_received_bytes(4, 65_537)
     let text = LIMITS
     assert about(false, text).limit_fields == ",\"pictures\":0"
     assert std.json.encode(hagel.Limits { max_body_bytes: text.max_body_bytes, ..l }) == std.json.encode(text)
@@ -735,87 +735,87 @@ test "a call that may hold a picture is a long one, however small" {
 }
 
 test "by default four of the longest answers fit, each until its last byte is read" {
-    let h = hagel.Held { limits: LIMITS }
+    let traffic = hagel.Traffic { limits: LIMITS }
     let most = answer_size(MAX_TEXTS, 768, false)
     for i in 0..4u64 {
-        h.admitted_calls.push(hagel.Caller { fd: i.to_i32(), conn: conn(i) })
-        assert h.reserve(conn(i), most)
-        h.made(conn(i), most, SECOND)
+        traffic.admitted_calls.push(hagel.AdmittedCall { fd: i.to_i32(), conn: conn(i) })
+        assert traffic.try_reserve_answer(conn(i), most)
+        traffic.replace_reservation_with_answer(conn(i), most, SECOND)
     }
-    assert !h.reserve(conn(4), most)
-    h.sent(0, 1, SECOND)
-    assert !h.reserve(conn(4), most)
+    assert !traffic.try_reserve_answer(conn(4), most)
+    traffic.record_send_progress(0, 1, SECOND)
+    assert !traffic.try_reserve_answer(conn(4), most)
     let short = 0u64
-    while short < 10_000 && h.reserve(conn(100 + short), hagel.SMALL_BODY_BYTES) { short += 1 }
+    while short < 10_000 && traffic.try_reserve_answer(conn(100 + short), hagel.SMALL_BODY_BYTES) { short += 1 }
     assert short * hagel.SMALL_BODY_BYTES > 16_000_000 && short * hagel.SMALL_BODY_BYTES < 18_000_000
-    h.answers.retain({ a => a.is_ready })
-    h.sent(0, 0, SECOND)
-    assert h.reserve(conn(4), most)
+    traffic.answers.retain({ a => a.is_ready })
+    traffic.record_send_progress(0, 0, SECOND)
+    assert traffic.try_reserve_answer(conn(4), most)
 }
 
 test "by default an answer ends after 60 seconds, however it is read, and after 10 without a byte" {
-    let h = hagel.Held { limits: LIMITS }
+    let traffic = hagel.Traffic { limits: LIMITS }
     for i in 0..2u64 {
-        h.admitted_calls.push(hagel.Caller { fd: i.to_i32(), conn: conn(i) })
-        assert h.reserve(conn(i), 1_000_000)
-        h.made(conn(i), 1_000_000, 0)
+        traffic.admitted_calls.push(hagel.AdmittedCall { fd: i.to_i32(), conn: conn(i) })
+        assert traffic.try_reserve_answer(conn(i), 1_000_000)
+        traffic.replace_reservation_with_answer(conn(i), 1_000_000, 0)
     }
-    assert h.slow(10 * SECOND).len() == 0
-    for s in 1..60u64 { h.sent(0, 1_000_000 - s, s * SECOND) }
-    assert h.slow(11 * SECOND) == [1i32]
-    h.sent(0, 100, 60 * SECOND)
-    assert h.slow(60 * SECOND).len() == 0
-    assert h.slow(60 * SECOND + 1) == [0i32]
-    assert h.slow(61 * SECOND).len() == 0
+    assert traffic.take_newly_slow_readers(10 * SECOND).len() == 0
+    for s in 1..60u64 { traffic.record_send_progress(0, 1_000_000 - s, s * SECOND) }
+    assert traffic.take_newly_slow_readers(11 * SECOND) == [1i32]
+    traffic.record_send_progress(0, 100, 60 * SECOND)
+    assert traffic.take_newly_slow_readers(60 * SECOND).len() == 0
+    assert traffic.take_newly_slow_readers(60 * SECOND + 1) == [0i32]
+    assert traffic.take_newly_slow_readers(61 * SECOND).len() == 0
 }
 
 test "by default a call waits 30 seconds, a long one 120, or 300 with media, and 64 have a place, and 16 more short ones" {
     let l = LIMITS
-    for (limit, kind) in [(30 * SECOND, hagel.QueueKind.Short), (120 * SECOND, hagel.QueueKind.Long), (300 * SECOND, hagel.QueueKind.Media)] {
-        assert !l.too_long(limit - 1, kind)
-        assert !l.too_long(limit, kind)
-        assert l.too_long(limit + 1, kind)
+    for (limit, kind) in [(30 * SECOND, hagel.CallKind.Short), (120 * SECOND, hagel.CallKind.Long), (300 * SECOND, hagel.CallKind.Media)] {
+        assert !l.is_exceeded_by_wait(limit - 1, kind)
+        assert !l.is_exceeded_by_wait(limit, kind)
+        assert l.is_exceeded_by_wait(limit + 1, kind)
     }
-    let h = hagel.Held { limits: l }
-    assert !h.is_full(63, true) && h.is_full(64, true)
-    assert !h.is_full(79, false) && h.is_full(80, false)
+    let traffic = hagel.Traffic { limits: l }
+    assert !traffic.is_queue_full(63, true) && traffic.is_queue_full(64, true)
+    assert !traffic.is_queue_full(79, false) && traffic.is_queue_full(80, false)
 }
 
-fn with_waiting(shorts: u64, longs: u64) -> hagel.Held fails { http.Rejected } {
-    let h = hagel.Held { limits: LIMITS }
+fn with_waiting(shorts: u64, longs: u64) -> hagel.Traffic fails { http.Rejected } {
+    let traffic = hagel.Traffic { limits: LIMITS }
     let head = "POST / HTTP/1.1\r\nHost: x\r\n\r\n"
     for n in 0..shorts + longs {
         let rx = std.bytes.Bytes.new()
         rx.push_str(head)
         let conn = http.ConnId { slot: n.to_u32(), gen: 1 }
         let req = http.Request { head: http.parse_head(rx.view_of(), head.len())?, body_span: std.bytes.Span { off: head.len().to_u32(), len: 0 }, rx: move rx }
-        h.last_active_fd = n.to_i32()
-        h.queue(hagel.Waiting { conn, meta: http.RequestMeta { conn_id: conn }, request: move req, body: .Buffered, kind: if n < shorts { hagel.QueueKind.Short } else { hagel.QueueKind.Long } })
+        traffic.last_active_fd = n.to_i32()
+        traffic.enqueue(hagel.WaitingCall { conn, meta: http.RequestMeta { conn_id: conn }, request: move req, body: .Buffered, kind: if n < shorts { hagel.CallKind.Short } else { hagel.CallKind.Long } })
     }
-    h
+    traffic
 }
 
 test "with two workers 80 short calls that wait leave the 64 places of long ones alone" {
-    let h = with_waiting(80, 63)?
-    assert h.is_full(0, false, 2) && !h.is_full(0, true, 2)
-    let h = with_waiting(80, 64)?
-    assert h.is_full(0, true, 2)
+    let traffic = with_waiting(80, 63)?
+    assert traffic.is_queue_full(0, false, 2) && !traffic.is_queue_full(0, true, 2)
+    let traffic = with_waiting(80, 64)?
+    assert traffic.is_queue_full(0, true, 2)
 }
 
 test "with one worker 64 short calls that wait take the places of long ones" {
-    let h = with_waiting(63, 0)?
-    assert !h.is_full(0, true, 1)
-    let h = with_waiting(64, 0)?
-    assert h.is_full(0, true, 1) && !h.is_full(0, false, 1)
+    let traffic = with_waiting(63, 0)?
+    assert !traffic.is_queue_full(0, true, 1)
+    let traffic = with_waiting(64, 0)?
+    assert traffic.is_queue_full(0, true, 1) && !traffic.is_queue_full(0, false, 1)
 }
 
-fn check_media_queue(held: std.sync.Mutex<hagel.Held>) needs { std.test.Asserts, std.sys.Clock, std.sys.Clock.TestControl, http.WorkerLane } fails { http.Rejected, std.json.Bad } {
+fn check_media_queue(traffic_lock: std.sync.Mutex<hagel.Traffic>) needs { std.test.Asserts, std.sys.Clock, std.sys.Clock.TestControl, http.WorkerLane } fails { http.Rejected, std.json.Bad } {
     let picture = r#"{"input":[{"content":[{"type":"im\u0061ge_url","image_url":{"url":"data:image/png;base64,AA=="}}]}]}"#
     let sound = r#"{"input":[{"content":[{"type":"input_audio","input_audio":{"data":"AA==","format":"wav"}}]}]}"#
     let video = r#"{"input":[{"content":[{"type":"video_url","video_url":{"url":"data:video/jpeg;base64,/9g="}}]}]}"#
     let text = r#"{"input":[{"content":[{"type":"text","text":"image_url"}]}]}"#
     let calls = [picture, "${sound}${" ".repeat(70_000)}", text, r#"{"input":"a"}"#, video]
-    provide { hagel.Queue(held, 0), EmbeddingKinds(true) } {
+    provide { hagel.CallQueue(traffic_lock, 0), EmbeddingKinds(true) } {
         for i in 0..calls.len() {
             let body = calls[i]
             let head = head_of(body.len())
@@ -825,7 +825,7 @@ fn check_media_queue(held: std.sync.Mutex<hagel.Held>) needs { std.test.Asserts,
             let parsed = http.parse_head(rx.view_of(), head.len())?
             let req = http.Request { head: parsed, body_span: std.bytes.Span { off: head.len().to_u32(), len: body.len().to_u32() }, rx: move rx }
             let conn = conn(i)
-            assert held.with({ mut h => h.take(i.to_i32(), req.rx.len()) })
+            assert traffic_lock.with({ mut traffic => traffic.try_hold_received_bytes(i.to_i32(), req.rx.len()) })
             assert http.WorkerLane.try_submit(1, conn, http.RequestMeta { conn_id: conn }, move req, .Buffered).is_ok()
         }
         let replies: Vec<http.OffloadResult<http.Outcome>> = []
@@ -836,11 +836,11 @@ fn check_media_queue(held: std.sync.Mutex<hagel.Held>) needs { std.test.Asserts,
         std.sys.Clock.Test.advance(std.time.Duration { ns: 90_000_000_000 })
         assert http.WorkerLane.drain_into(1, mut replies) == 1
         assert replies[0].conn.slot == 2
-        assert !held.with({ mut h => h.take(9, 70_000) })
+        assert !traffic_lock.with({ mut traffic => traffic.try_hold_received_bytes(9, 70_000) })
         replies.clear()
         std.sys.Clock.Test.advance(std.time.Duration { ns: 178_000_000_000 })
         assert http.WorkerLane.drain_into(1, mut replies) == 0
-        assert !held.with({ mut h => h.take(9, 70_000) })
+        assert !traffic_lock.with({ mut traffic => traffic.try_hold_received_bytes(9, 70_000) })
         std.sys.Clock.Test.advance(std.time.Duration { ns: 2_000_000_000 })
         assert http.WorkerLane.drain_into(1, mut replies) == 3
         for reply in replies {
@@ -850,49 +850,50 @@ fn check_media_queue(held: std.sync.Mutex<hagel.Held>) needs { std.test.Asserts,
             assert r.headers.contains("Retry-After: 1\r\n")
             assert std.json.decode<hagel.Problems>(body)?.error.message.contains("301000 ms")
         }
-        assert held.with({ mut h => h.take(9, 70_000) })
+        assert traffic_lock.with({ mut traffic => traffic.try_hold_received_bytes(9, 70_000) })
     }
 }
 
 test "media queue deadlines keep bodies charged until refusal" {
-    let held = std.sync.Mutex.new(hagel.Held { limits: hagel.Limits { max_all_calls_bytes: 100_000, ..limits_for(true) } })
-    defer { let _ = std.sync.Mutex.into_inner(move held) }
-    provide { std.sys.Clock.Test, http.WorkerLane.None } { check_media_queue(held)? }
+    let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: hagel.Limits { max_all_calls_bytes: 100_000, ..limits_for(true) } })
+    defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
+    provide { std.sys.Clock.Test, http.WorkerLane.None } { check_media_queue(traffic_lock)? }
 }
 
 test "one without a call gives way first, then one with an answer, then one with a call that arrives, and never one with a call" {
-    let h = hagel.Held { limits: hagel.Limits { max_connections: 0, ..LIMITS } }
-    for fd in 0..9i32 { h.connections.push(hagel.Open { fd, last_activity_ns: 100 + fd.to_u64() }) }
+    let traffic = hagel.Traffic { limits: hagel.Limits { max_connections: 0, ..LIMITS } }
+    for fd in 0..9i32 { traffic.connections.push(hagel.Connection { fd, last_activity_ns: 100 + fd.to_u64() }) }
     // 0 waits, 1 is worked on. 2 has an answer that is being sent, 3 a refusal, 4 an answer in the kernel. A call arrives on 5 and 6.
-    for i in 0..4u64 { h.admitted_calls.push(hagel.Caller { fd: i.to_i32(), conn: conn(i) }) }
-    for i in 1..3u64 { assert h.reserve(conn(i), 100_000) }
-    for i in 2..4u64 { h.made(conn(i), 100, 0) }
-    h.admitted_calls.retain({ c => c.fd < 2 })
-    h.sent(2, 1, 0)
-    h.moved(5, 10, true)
-    h.moved(6, 9, true)
+    for i in 0..4u64 { traffic.admitted_calls.push(hagel.AdmittedCall { fd: i.to_i32(), conn: conn(i) }) }
+    for i in 1..3u64 { assert traffic.try_reserve_answer(conn(i), 100_000) }
+    for i in 2..4u64 { traffic.replace_reservation_with_answer(conn(i), 100, 0) }
+    traffic.admitted_calls.retain({ c => c.fd < 2 })
+    traffic.record_send_progress(2, 1, 0)
+    traffic.record_activity(5, 10, true)
+    traffic.record_activity(6, 9, true)
     let order: Vec<i32> = Vec.new()
-    while h.gives_way(SECOND, { fd => fd == 4 }) is .Some(one) {
+    while traffic.connection_to_evict(SECOND, { fd => fd == 4 }) is .Some(one) {
         order.push(one)
-        assert !h.over(one)
+        traffic.mark_cut_off(one)
+        assert !traffic.remove_if_lingering(one)
     }
     assert order == [7i32, 8, 2, 3, 4, 6, 5]
     // One that has just come is not the first, but goes before a call that has moved later.
-    h.connections.push(hagel.Open { fd: 20, last_activity_ns: SECOND })
-    h.connections.push(hagel.Open { fd: 21, last_activity_ns: SECOND + 1, call_arriving: true })
-    h.connections.push(hagel.Open { fd: 22, last_activity_ns: 2 * SECOND - hagel.RECENT_ACTIVITY_NS })
-    assert h.gives_way(SECOND + hagel.RECENT_ACTIVITY_NS - 1, { _ => false }) == .Some(20)
-    h.connections.push(hagel.Open { fd: 23, last_activity_ns: 5, call_arriving: true })
-    assert h.gives_way(SECOND + hagel.RECENT_ACTIVITY_NS - 1, { _ => false }) == .Some(23)
-    assert h.gives_way(SECOND + hagel.RECENT_ACTIVITY_NS, { _ => false }) == .Some(20)
+    traffic.connections.push(hagel.Connection { fd: 20, last_activity_ns: SECOND })
+    traffic.connections.push(hagel.Connection { fd: 21, last_activity_ns: SECOND + 1, call_arriving: true })
+    traffic.connections.push(hagel.Connection { fd: 22, last_activity_ns: 2 * SECOND - hagel.RECENT_ACTIVITY_NS })
+    assert traffic.connection_to_evict(SECOND + hagel.RECENT_ACTIVITY_NS - 1, { _ => false }) == .Some(20)
+    traffic.connections.push(hagel.Connection { fd: 23, last_activity_ns: 5, call_arriving: true })
+    assert traffic.connection_to_evict(SECOND + hagel.RECENT_ACTIVITY_NS - 1, { _ => false }) == .Some(23)
+    assert traffic.connection_to_evict(SECOND + hagel.RECENT_ACTIVITY_NS, { _ => false }) == .Some(20)
 }
 
 test "by default the last eighth of 256 places is kept free" {
-    let h = hagel.Held { limits: LIMITS }
-    for fd in 0..224i32 { h.connections.push(hagel.Open { fd, last_activity_ns: 0 }) }
-    assert h.gives_way(SECOND, { _ => false }) is .None
-    h.connections.push(hagel.Open { fd: 224, last_activity_ns: 0 })
-    assert h.gives_way(SECOND, { _ => false }) is .Some(_)
+    let traffic = hagel.Traffic { limits: LIMITS }
+    for fd in 0..224i32 { traffic.connections.push(hagel.Connection { fd, last_activity_ns: 0 }) }
+    assert traffic.connection_to_evict(SECOND, { _ => false }) is .None
+    traffic.connections.push(hagel.Connection { fd: 224, last_activity_ns: 0 })
+    assert traffic.connection_to_evict(SECOND, { _ => false }) is .Some(_)
 }
 
 /// The first line hagel logs when it is started as main starts it, with nothing in the environment but a port.
@@ -935,7 +936,7 @@ test "main starts the server with these limits" {
 }
 
 test "the server gets these limits" {
-    let c = hagel.server_config(LIMITS, http.LOOPBACK, 0, 20_000)
+    let c = hagel.http_server_config(LIMITS, http.LOOPBACK, 0, 20_000)
     assert c.max_conns == 256
     assert c.config.idle_ms == 30_000 && c.config.read_progress_ms == 5_000 && c.config.write_ms == 60_000
 }
@@ -948,21 +949,21 @@ fn join(listener: std.os.Fd) -> (i32, i32) needs { std.sys.Net, std.sys.Clock } 
 }
 
 /// The server is done with the only connection. It must stay for a while, and then be closed.
-fn stays_a_while(held: std.sync.Mutex<hagel.Held>, raw: i32) -> str needs { std.sys.Net, std.sys.Clock, http.Ticker } {
+fn stays_a_while(traffic_lock: std.sync.Mutex<hagel.Traffic>, raw: i32) -> str needs { std.sys.Net, std.sys.Clock, http.Ticker } {
     std.sys.Net.close_quiet(std.os.from_raw(raw))
     let _ = http.Ticker.on_tick(0)
-    if held.with({ mut h => h.connections.len() }) != 1 { return "it was closed at once" }
+    if traffic_lock.with({ mut traffic => traffic.connections.len() }) != 1 { return "it was closed at once" }
     pause(400)
     let _ = http.Ticker.on_tick(0)
-    if held.with({ mut h => h.connections.len() }) == 0 { "" } else { "it was never closed" }
+    if traffic_lock.with({ mut traffic => traffic.connections.len() }) == 0 { "" } else { "it was never closed" }
 }
 
 /// An answer that nobody reads, and then a call that is refused in the middle of its body.
-fn step_by_step(held: std.sync.Mutex<hagel.Held>, listener: std.os.Fd) -> str needs { std.sys.Net, std.sys.Clock, std.os.Libc, http.Ticker } fails { std.sys.IoError } {
+fn step_by_step(traffic_lock: std.sync.Mutex<hagel.Traffic>, listener: std.os.Fd) -> str needs { std.sys.Net, std.sys.Clock, std.os.Libc, http.Ticker } fails { std.sys.IoError } {
     let (one, raw) = join(listener)?
     let come = std.bytes.Bytes.new()
     for (words, arriving) in [("POST /v1/embeddings HTTP/1.1\r\n", false), ("Content-Length: 9\r\n\r\n{", true)] {
-        held.with({ mut h => h.connections[0].last_activity_ns = 0 })
+        traffic_lock.with({ mut traffic => traffic.connections[0].last_activity_ns = 0 })
         let caller = std.os.from_raw(one)
         say(caller, words)
         let _ = std.os.into_raw(move caller)
@@ -972,12 +973,12 @@ fn step_by_step(held: std.sync.Mutex<hagel.Held>, listener: std.os.Fd) -> str ne
         let few = (std.os.get_option(server, std.os.SOL_SOCKET, std.os.SO_SNDBUF) ?? 0) == 2 * hagel.SEND_BUFFER_BYTES
         let _ = std.sys.Net.recv_upto(server, mut come, 4096) ?? 0
         let _ = std.os.into_raw(move server)
-        let o = held.with({ mut h => h.connections[0] })
+        let o = traffic_lock.with({ mut traffic => traffic.connections[0] })
         if !few { return "its bytes in the kernel are not few" }
         if o.last_activity_ns == 0 { return "what comes is no sign of life" }
         if o.call_arriving != arriving { return "a call arrives from its whole head on" }
     }
-    held.with({ mut h => h.connections[0].last_activity_ns = 0 })
+    traffic_lock.with({ mut traffic => traffic.connections[0].last_activity_ns = 0 })
     let much = std.bytes.Bytes.from_vec(Vec.filled(8_000_000, 97u8))
     // More than the caller's kernel takes.
     for _ in 0..200 {
@@ -985,10 +986,10 @@ fn step_by_step(held: std.sync.Mutex<hagel.Held>, listener: std.os.Fd) -> str ne
         let _ = std.sys.Net.send_from(server, much, 0) ?? 0
         let _ = std.os.into_raw(move server)
     }
-    let o = held.with({ mut h => h.connections[0] })
+    let o = traffic_lock.with({ mut traffic => traffic.connections[0] })
     if o.last_activity_ns == 0 { return "what goes is no sign of life" }
     if o.call_arriving { return "with an answer the call has not ended" }
-    let finished = stays_a_while(held, raw)
+    let finished = stays_a_while(traffic_lock, raw)
     std.sys.Net.close_quiet(std.os.from_raw(one))
     if finished != "" { return "an answer not read: $finished" }
 
@@ -1004,24 +1005,24 @@ fn step_by_step(held: std.sync.Mutex<hagel.Held>, listener: std.os.Fd) -> str ne
     if taken != 0 { return "too much was taken" }
     // Until the caller's kernel has the refusal, but not the caller.
     pause(100)
-    let refused = stays_a_while(held, second)
+    let refused = stays_a_while(traffic_lock, second)
     if refused != "" { return "a refused caller: $refused" }
     if is_full(answer_on(caller)) { "" } else { "a refused caller cannot read why" }
 }
 
-fn through_the_layers(held: std.sync.Mutex<hagel.Held>, meters: hagel.Meters, listener: std.os.Fd) -> str needs { std.sys.Host, std.os.Libc, hagel.Sockets } fails { std.sys.IoError } {
-    provide { hagel.SeenOut(held) } { provide { hagel.CountedNet(held, meters, [PATH]) } { step_by_step(held, listener)? } }
+fn through_the_layers(traffic_lock: std.sync.Mutex<hagel.Traffic>, meters: hagel.Meters, listener: std.os.Fd) -> str needs { std.sys.Host, std.os.Libc, hagel.Sockets } fails { std.sys.IoError } {
+    provide { hagel.ConnectionCloser(traffic_lock) } { provide { hagel.LimitedNet(traffic_lock, meters, [PATH]) } { step_by_step(traffic_lock, listener)? } }
 }
 
 test "each connection has small buffers, shows signs of life, and ends in time when the server is done with it" {
     provide { std.sys.Host, std.os.Libc, hagel.Sockets } {
-        let held = std.sync.Mutex.new(hagel.Held { limits: hagel.Limits { max_all_calls_bytes: 10_000, small_body_extra_bytes: 0, answer_read_timeout_ns: 300_000_000, refused_caller_linger_ns: 300_000_000, ..LIMITS } })
-        defer { let _ = std.sync.Mutex.into_inner(move held) }
+        let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: hagel.Limits { max_all_calls_bytes: 10_000, small_body_extra_bytes: 0, answer_read_timeout_ns: 300_000_000, refused_caller_linger_ns: 300_000_000, ..LIMITS } })
+        defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
         let meters = hagel.Meters.new(1, about(false, LIMITS))?
         defer hagel.Meters.close(move meters)
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
         defer std.sys.Net.close_quiet(move listener)
-        assert through_the_layers(held, meters, listener)? == ""
+        assert through_the_layers(traffic_lock, meters, listener)? == ""
     }
 }
 
@@ -1037,14 +1038,14 @@ test "a connection's bytes in the kernel are few" {
     provide { std.sys.Host, std.os.Libc, hagel.Sockets } {
         let fd = std.sys.Net.socket(.V4, .Stream)?
         defer std.sys.Net.close_quiet(move fd)
-        hagel.small_buffers(fd)
+        hagel.shrink_kernel_buffers(fd)
         // The kernel doubles what it is asked for.
         assert std.os.get_option(fd, std.os.SOL_SOCKET, std.os.SO_SNDBUF)? == 131_072
         assert std.os.get_option(fd, std.os.SOL_SOCKET, std.os.SO_RCVBUF)? == 262_144
         // One that is cut off is let go at once, with all it holds.
-        let held = std.sync.Mutex.new(hagel.Held { limits: LIMITS })
-        hagel.cut(held, fd.borrow().raw_fd())
-        let _ = std.sync.Mutex.into_inner(move held)
+        let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: LIMITS })
+        hagel.cut_off(traffic_lock, fd.borrow().raw_fd())
+        let _ = std.sync.Mutex.into_inner(move traffic_lock)
         assert std.os.get_option(fd, std.os.SOL_SOCKET, hagel.SO_LINGER)? == 1
     }
 }
