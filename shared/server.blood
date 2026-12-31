@@ -34,6 +34,7 @@ pub struct ProgramConfig {
     pub short_calls_first: bool = false
     pub memory_needs: Option<MemoryNeeds> = .None
     pub counter_names_and_help: Vec<(str, str)> = []
+    pub setting_names: Vec<str> = []
     pub comma_led_start_log_json: str = ""
     pub comma_led_limits_log_json: str = ""
     pub limits: Limits
@@ -221,7 +222,9 @@ pub fn serve_from_environment(free_maps: std.sync.Mutex<Vec<std.ReadMap>>, model
     // Not HAGEL_PORT: Kubernetes sets that itself, to tcp://…, when a Service is called hagel.
     let listen_ip = read_setting("HAGEL_LISTEN", "127.0.0.1")
     let listen_port = read_setting("HAGEL_LISTEN_PORT", "8080")
-    let blood_threads = read_setting("BLOOD_THREADS", "")
+    // Blood itself reads BLOOD_THREADS. Here it is only shown.
+    let settings: Vec<Setting> = [listen_ip.clone(), listen_port.clone(), read_setting("BLOOD_THREADS", "")]
+    for name in config.setting_names { settings.push(read_setting(name, "")) }
     let ip = std.sys.Ipv4Addr.parse(listen_ip.value) catch {
         _ => {
             log_error("HAGEL_LISTEN needs one IPv4 address")
@@ -258,7 +261,7 @@ pub fn serve_from_environment(free_maps: std.sync.Mutex<Vec<std.ReadMap>>, model
     defer signals.close() ?? ()
     let (server, handle) = http.BoundServer.bind(http_server_config(limits, ip.bits(), port.to_u16(), config.drain_ms))?
     defer handle.release()
-    log_server_start([listen_ip, listen_port, blood_threads], threads, config, max_calls_and_long_calls, memory_limit_bytes)
+    log_server_start(settings, threads, config, max_calls_and_long_calls, memory_limit_bytes)
     let traffic_lock = std.sync.Mutex.new(Traffic { limits: limits.clone(), work_memory_budget })
     defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
     run_server(move server, signals, pool, free_maps, model_start, model_end, config, meters, traffic_lock, workers)?

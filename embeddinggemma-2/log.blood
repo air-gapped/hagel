@@ -16,6 +16,7 @@ pub fn program_config(takes_media: bool, limits: hagel.Limits, ffmpeg: str = "")
         model_name: NAME, model_origin: MODEL_ORIGIN, model_owner: "google", model_file_name: MODEL_FILE, model_format: MODEL_FORMAT,
         model_sha256: MODEL_SHA256, model_license: MODEL_LICENSE, program_version: PROGRAM_VERSION, call_paths: [EMBEDDINGS_PATH],
         accepted_input: if takes_media { "text, pictures, sound and video" } else { "text" },
+        setting_names: if takes_media { ["HAGEL_FFMPEG", "HAGEL_MEDIA_HOSTS", "HAGEL_MEDIA_PATH", "HAGEL_MEDIA_CA", "SSL_CERT_FILE"] } else { [] },
         comma_led_start_log_json: move start_log_line.json, comma_led_limits_log_json: ",\"pictures\":$max_pictures", limits: limits.clone(),
         memory_needs: .Some(memory_needs(takes_media, limits, ffmpeg.len() > 0)), drain_ms: 20_000, max_answer_bytes: 64_000_000,
         counter_names_and_help: [("hagel_tokens_total", "Tokens worked on"), ("hagel_texts_total", "Texts worked on"), ("hagel_pictures_total", "Pictures worked on")]

@@ -763,7 +763,7 @@ fn log_when_started_by_main(takes_media: bool) -> str needs { hagel.Decoder, Loc
     let tokenizer = open_tokenizer(model_bytes_in(maps[0]), model)
     let free_maps = std.sync.Mutex.new(move maps)
     defer hagel.close_maps(std.sync.Mutex.into_inner(move free_maps))
-    let env = std.sys.EnvMap.from([("HAGEL_LISTEN_PORT", "$port")])?
+    let env = std.sys.EnvMap.from([("HAGEL_LISTEN_PORT", "$port"), ("HAGEL_MEDIA_HOSTS", "http://store")])?
     provide { std.sys.Env.Fixed(move env), std.sys.Signals.Test, std.sys.Stdio.Capture, http.SseHub.None, http.PipeLane.None, tls.Disabled } {
         scope {
             let stopper = fork {
@@ -785,6 +785,16 @@ test "main starts the server with these limits" {
     provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.PoolTasks } {
         assert log_when_started_by_main(false)?.contains("\"limits\":${hagel.limits_json(program_config(false, LIMITS))},")
         assert log_when_started_by_main(true)?.contains("\"limits\":${hagel.limits_json(program_config(true, limits_for(true)))},")
+    }
+}
+
+test "the start log shows every setting the program reads" {
+    provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.PoolTasks } {
+        let text_log = log_when_started_by_main(false)?
+        assert text_log.contains(r#""HAGEL_LISTEN":{"value":"127.0.0.1","from":"default"}"#) && !text_log.contains("HAGEL_MEDIA_HOSTS")
+        let media_log = log_when_started_by_main(true)?
+        assert media_log.contains(r#""HAGEL_MEDIA_HOSTS":{"value":"http://store","from":"environment"}"#)
+        for name in ["HAGEL_FFMPEG", "HAGEL_MEDIA_PATH", "HAGEL_MEDIA_CA", "SSL_CERT_FILE"] { assert media_log.contains("\"$name\":{\"value\":\"\",\"from\":\"default\"}") }
     }
 }
 

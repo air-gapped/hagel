@@ -71,7 +71,7 @@ pub fn program_config(model_sha256: str, pieces_at_once: u64, codes: Vec<str>, t
     hagel.ProgramConfig {
         model_name: MODEL_NAME, model_origin: "TelegramMessenger/TinyASR", model_owner: "TelegramMessenger", model_file_name: MODEL_FILE,
         model_sha256: model_sha256.clone(), model_format: "GGUF", model_license: "Apache-2.0", program_version: "0.1.0",
-        accepted_input: "WAV or FLAC", call_paths: ["/v1/audio/transcriptions"],
+        accepted_input: "WAV or FLAC", call_paths: ["/v1/audio/transcriptions"], setting_names: ["HAGEL_LANGUAGES", "HAGEL_FFMPEG"],
         refusal_param: "file", queue_counts_only_waiting: true, max_workers: MAX_WORKERS, short_calls_first: true,
         body_too_large_json_halves: .Some(("{\"error\":{\"message\":\"a call may hold 25 MB (25,000,000 bytes). Received ", " bytes\",\"type\":\"invalid_request_error\",\"param\":\"file\",\"code\":null}}")),
         comma_led_start_log_json: ",\"model_revision\":\"$MODEL_REVISION\",\"languages\":${std.json.encode(codes.clone())}",
