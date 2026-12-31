@@ -4,6 +4,8 @@ One program, one file, one job. A hagel is a small program for Linux x86-64, wri
 
 *Hagel* is Swedish for hail. It is small and hard, and it comes in numbers.
 
+hagel is written in Blood, a very young language, mostly by AI agents. It is opinionated: it does what we wanted, the way we wanted it. There are no guarantees of any kind. If you want it different, fork it.
+
 | Program | What it does |
 |---|---|
 | [EmbeddingGemma 2](embeddinggemma-2/README.md) | Makes embeddings |
@@ -14,7 +16,7 @@ One program, one file, one job. A hagel is a small program for Linux x86-64, wri
 
 You need Linux on x86-64, a CPU with AVX2, FMA, F16C, BMI1, BMI2 and LZCNT (nearly every server since 2015) and Podman or Docker. Nothing else is fetched, and no GPU or account is needed.
 
-Blood, the language, is pre-alpha by its own word. Its TLS is early and unaudited; hagel uses it only to fetch media over HTTPS, which is off until you [turn it on](docs/media.md).
+Blood's TLS is early and unaudited; hagel uses it only to fetch media over HTTPS, which is off until you [turn it on](docs/media.md).
 
 | Image | Size | Memory to give it |
 |---|---:|---:|
