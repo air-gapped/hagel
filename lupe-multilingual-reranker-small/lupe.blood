@@ -46,25 +46,25 @@ priv fn scratch_bytes(token_count: u64, attention_blocks: u64) -> u64 {
     hidden_branch_and_two_qkv + glu_input + multiply_scratch + attention_scores + pooled_and_weight_rows
 }
 
-priv fn find_tensor(model: hagel.Model, name: str) -> view hagel.Tensor { model.tensors[model.find(name)] }
+priv fn find_tensor(model: hagel.Model, name: str) -> view hagel.Tensor { model.tensors[model.tensor_index(name)] }
 
 priv fn layer_tensor(model: hagel.Model, layer_index: u64, name: str) -> view hagel.Tensor { find_tensor(model, "model.layers.$layer_index.$name.weight") }
 
 priv struct RotaryAngles { local_attention: Vec<f32>, global_attention: Vec<f32> }
 
 priv fn rotary_angles_for(token_count: u64) -> RotaryAngles {
-    RotaryAngles { local_attention: hagel.angles(token_count, HEAD_WIDTH, LOCAL_ROTARY_BASE), global_attention: hagel.angles(token_count, HEAD_WIDTH, GLOBAL_ROTARY_BASE) }
+    RotaryAngles { local_attention: hagel.rotation_angles(token_count, HEAD_WIDTH, LOCAL_ROTARY_BASE), global_attention: hagel.rotation_angles(token_count, HEAD_WIDTH, GLOBAL_ROTARY_BASE) }
 }
 
 priv struct Scratch {
-    multiply_scratch: hagel.Room, hidden: Vec<f32>, branch: Vec<f32>,
+    multiply_scratch: hagel.MultiplyScratch, hidden: Vec<f32>, branch: Vec<f32>,
     qkv: Vec<f32>, q: Vec<f32>, k: Vec<f32>, v: Vec<f32>, glu_input: Vec<f32>,
     pooled: Vec<f32>, round_logits: Vec<f32>
 }
 
 priv fn new_scratch(max_tokens: u64) -> Scratch {
     Scratch {
-        multiply_scratch: hagel.Room.new(max_tokens, 2 * FEED_FORWARD_WIDTH),
+        multiply_scratch: hagel.MultiplyScratch.new(max_tokens, 2 * FEED_FORWARD_WIDTH),
         hidden: Vec.with_capacity(max_tokens * HIDDEN_WIDTH),
         branch: Vec.filled(max_tokens * HIDDEN_WIDTH, 0.0f32),
         qkv: Vec.filled(max_tokens * 3 * HIDDEN_WIDTH, 0.0f32),
@@ -140,8 +140,8 @@ priv fn gelu(x: f32) -> f32 { 0.5f32 * x * (1.0f32 + (x * 0.7071067812f32).erf()
 priv fn score_pair(model_file: [u8], model: hagel.Model, rotary_angles: RotaryAngles, ids: [u32], mut scratch: Scratch, should_stop: || -> bool, on_one_worker: bool = false) -> Option<f32> needs { std.tasks.Tasks } {
     if should_stop() { return .None }
     scratch.hidden.clear()
-    hagel.word_rows(model_file, find_tensor(model, "model.embeddings.tok_embeddings.weight"), ids, 1.0f32, mut scratch.hidden)
-    layer_norm(mut scratch.hidden.items.slice_mut(0, ids.len() * HIDDEN_WIDTH), hagel.numbers(model_file, find_tensor(model, "model.embeddings.norm.weight")))
+    hagel.append_token_embeddings(model_file, find_tensor(model, "model.embeddings.tok_embeddings.weight"), ids, 1.0f32, mut scratch.hidden)
+    layer_norm(mut scratch.hidden.items.slice_mut(0, ids.len() * HIDDEN_WIDTH), hagel.read_f32_row(model_file, find_tensor(model, "model.embeddings.norm.weight")))
     for layer_index in 0..LAYER_COUNT {
         if should_stop() { return .None }
         add_attention(model_file, model, layer_index, rotary_angles, ids.len(), mut scratch, on_one_worker)
@@ -158,25 +158,25 @@ priv fn add_attention(model_file: [u8], model: hagel.Model, layer_index: u64, ro
     let q = scratch.q.items.slice_mut(0, token_count * HIDDEN_WIDTH)
     let k = scratch.k.items.slice_mut(0, token_count * HIDDEN_WIDTH)
     let v = scratch.v.items.slice_mut(0, token_count * HIDDEN_WIDTH)
-    hagel.copy(mut branch, hidden)
+    hagel.copy_to(mut branch, hidden)
     let embeddings_are_already_normed = layer_index == 0
-    if !embeddings_are_already_normed { layer_norm(mut branch, hagel.numbers(model_file, layer_tensor(model, layer_index, "attn_norm"))) }
-    hagel.times(model_file, layer_tensor(model, layer_index, "attn.Wqkv"), branch, token_count, mut scratch.multiply_scratch, mut qkv, on_one_worker)
+    if !embeddings_are_already_normed { layer_norm(mut branch, hagel.read_f32_row(model_file, layer_tensor(model, layer_index, "attn_norm"))) }
+    hagel.multiply_matrix(model_file, layer_tensor(model, layer_index, "attn.Wqkv"), branch, token_count, mut scratch.multiply_scratch, mut qkv, on_one_worker)
     for token in 0..token_count {
         let (source, target) = (token * 3 * HIDDEN_WIDTH, token * HIDDEN_WIDTH)
         for i in 0..HIDDEN_WIDTH { q[target + i] = qkv[source + i] * INVERSE_SQRT_HEAD_WIDTH }
-        hagel.copy(mut k[target..target + HIDDEN_WIDTH], qkv[source + HIDDEN_WIDTH..source + 2 * HIDDEN_WIDTH])
-        hagel.copy(mut v[target..target + HIDDEN_WIDTH], qkv[source + 2 * HIDDEN_WIDTH..source + 3 * HIDDEN_WIDTH])
+        hagel.copy_to(mut k[target..target + HIDDEN_WIDTH], qkv[source + HIDDEN_WIDTH..source + 2 * HIDDEN_WIDTH])
+        hagel.copy_to(mut v[target..target + HIDDEN_WIDTH], qkv[source + 2 * HIDDEN_WIDTH..source + 3 * HIDDEN_WIDTH])
     }
     let is_global = layer_index % GLOBAL_ATTENTION_EVERY == 0
     let layer_angles = if is_global { rotary_angles.global_attention[0..token_count * HEAD_WIDTH] } else { rotary_angles.local_attention[0..token_count * HEAD_WIDTH] }
-    hagel.turn(mut q, layer_angles, HEAD_COUNT, HEAD_WIDTH)
-    hagel.turn(mut k, layer_angles, HEAD_COUNT, HEAD_WIDTH)
+    hagel.rotate_heads(mut q, layer_angles, HEAD_COUNT, HEAD_WIDTH)
+    hagel.rotate_heads(mut k, layer_angles, HEAD_COUNT, HEAD_WIDTH)
     let window = if is_global { token_count } else { LOCAL_ATTENTION_WINDOW }
     let attended = scratch.qkv.items.slice_mut(0, token_count * HIDDEN_WIDTH)
     hagel.attend(q, k, v, token_count, HEAD_COUNT, HEAD_COUNT, HEAD_WIDTH, window, mut attended, on_one_worker)
-    hagel.times(model_file, layer_tensor(model, layer_index, "attn.Wo"), attended, token_count, mut scratch.multiply_scratch, mut branch, on_one_worker)
-    hagel.add(mut hidden, branch)
+    hagel.multiply_matrix(model_file, layer_tensor(model, layer_index, "attn.Wo"), attended, token_count, mut scratch.multiply_scratch, mut branch, on_one_worker)
+    hagel.add_to(mut hidden, branch)
 }
 
 priv fn add_feed_forward(model_file: [u8], model: hagel.Model, layer_index: u64, token_count: u64, mut scratch: Scratch, on_one_worker: bool) needs { std.tasks.Tasks } {
@@ -184,33 +184,33 @@ priv fn add_feed_forward(model_file: [u8], model: hagel.Model, layer_index: u64,
     let branch = scratch.branch.items.slice_mut(0, token_count * HIDDEN_WIDTH)
     let glu_input = scratch.glu_input.items.slice_mut(0, token_count * 2 * FEED_FORWARD_WIDTH)
     let gated = scratch.qkv.items.slice_mut(0, token_count * FEED_FORWARD_WIDTH)
-    hagel.copy(mut branch, hidden)
-    layer_norm(mut branch, hagel.numbers(model_file, layer_tensor(model, layer_index, "mlp_norm")))
-    hagel.times(model_file, layer_tensor(model, layer_index, "mlp.Wi"), branch, token_count, mut scratch.multiply_scratch, mut glu_input, on_one_worker)
-    hagel.chunks(mut gated, FEED_FORWARD_BLOCK_TOKENS * FEED_FORWARD_WIDTH, on_one_worker) { block, mut block_gated =>
+    hagel.copy_to(mut branch, hidden)
+    layer_norm(mut branch, hagel.read_f32_row(model_file, layer_tensor(model, layer_index, "mlp_norm")))
+    hagel.multiply_matrix(model_file, layer_tensor(model, layer_index, "mlp.Wi"), branch, token_count, mut scratch.multiply_scratch, mut glu_input, on_one_worker)
+    hagel.for_each_chunk(mut gated, FEED_FORWARD_BLOCK_TOKENS * FEED_FORWARD_WIDTH, on_one_worker) { block, mut block_gated =>
         for token in 0..block_gated.len() / FEED_FORWARD_WIDTH {
             let value_start = (block * FEED_FORWARD_BLOCK_TOKENS + token) * 2 * FEED_FORWARD_WIDTH
             let gate_start = value_start + FEED_FORWARD_WIDTH
             for i in 0..FEED_FORWARD_WIDTH { block_gated[token * FEED_FORWARD_WIDTH + i] = gelu(glu_input[value_start + i]) * glu_input[gate_start + i] }
         }
     }
-    hagel.times(model_file, layer_tensor(model, layer_index, "mlp.Wo"), gated, token_count, mut scratch.multiply_scratch, mut branch, on_one_worker)
-    hagel.add(mut hidden, branch)
+    hagel.multiply_matrix(model_file, layer_tensor(model, layer_index, "mlp.Wo"), gated, token_count, mut scratch.multiply_scratch, mut branch, on_one_worker)
+    hagel.add_to(mut hidden, branch)
 }
 
 priv fn classify(model_file: [u8], model: hagel.Model, token_count: u64, mut scratch: Scratch, on_one_worker: bool) -> f32 needs { std.tasks.Tasks } {
     let hidden = scratch.hidden.items.slice_mut(0, token_count * HIDDEN_WIDTH)
     let pooled = scratch.pooled.items.slice_mut(0, HIDDEN_WIDTH)
     let features = scratch.branch.items.slice_mut(0, HIDDEN_WIDTH)
-    layer_norm(mut hidden, hagel.numbers(model_file, find_tensor(model, "model.final_norm.weight")))
+    layer_norm(mut hidden, hagel.read_f32_row(model_file, find_tensor(model, "model.final_norm.weight")))
     for i in 0..HIDDEN_WIDTH { pooled[i] = 0.0f32 }
-    for token in 0..token_count { hagel.add(mut pooled, hidden[token * HIDDEN_WIDTH..(token + 1) * HIDDEN_WIDTH]) }
+    for token in 0..token_count { hagel.add_to(mut pooled, hidden[token * HIDDEN_WIDTH..(token + 1) * HIDDEN_WIDTH]) }
     for i in 0..HIDDEN_WIDTH { pooled[i] = pooled[i] / token_count.to_f32() }
-    hagel.times(model_file, find_tensor(model, "head.dense.weight"), pooled, 1, mut scratch.multiply_scratch, mut features, on_one_worker)
+    hagel.multiply_matrix(model_file, find_tensor(model, "head.dense.weight"), pooled, 1, mut scratch.multiply_scratch, mut features, on_one_worker)
     for i in 0..HIDDEN_WIDTH { features[i] = gelu(features[i]) }
-    layer_norm(mut features, hagel.numbers(model_file, find_tensor(model, "head.norm.weight")))
-    let classifier = hagel.numbers(model_file, find_tensor(model, "classifier.weight"))
-    hagel.dot(features, classifier) + hagel.real(model_file, find_tensor(model, "classifier.bias").offset)
+    layer_norm(mut features, hagel.read_f32_row(model_file, find_tensor(model, "head.norm.weight")))
+    let classifier = hagel.read_f32_row(model_file, find_tensor(model, "classifier.weight"))
+    hagel.dot(features, classifier) + hagel.read_f32(model_file, find_tensor(model, "classifier.bias").offset)
 }
 
 test "Lupe gives the maker's logit on the short layer example" {

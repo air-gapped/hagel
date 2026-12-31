@@ -18,7 +18,7 @@ fn find_models(whole: [u8]) -> Place {
         return Place { from, to, media_at: 0 }
     }
     if end < 16 { return none }
-    let (text, media) = (hagel.le(whole, end - 16, 8), hagel.le(whole, end - 8, 8))
+    let (text, media) = (hagel.read_le(whole, end - 16, 8), hagel.read_le(whole, end - 8, 8))
     end = end - 16
     if text == 0 || media == 0 || media > end || text > end - media { return none }
     Place { from: end - media - text, to: end, media_at: text }
@@ -61,7 +61,7 @@ pub fn main() fails { std.sys.IoError } {
             std.sys.Process.exit(2)
         }
         let model = hagel.open_model(model_bytes(maps[0]), media_at) catch {
-            hagel.WrongTensor { name, type_id } => {
+            hagel.UnsupportedTensor { name, type_id } => {
                 hagel.log_error("cannot open the model: tensor $name uses unsupported GGUF number kind $type_id")
                 hagel.close_maps(move maps)
                 return std.sys.Process.exit(2)

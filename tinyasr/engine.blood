@@ -16,7 +16,7 @@ fn recognizer_tensors(file: [u8], banks: [hagel.Tensor], first: u64) -> tinyasr.
 }
 
 pub fn open_engine(file: [u8]) -> Engine fails { tinyasr.tensors.Wrong } {
-    let .Some(banks) = hagel.flat_banks(file, "tinyasr", 38 * 3) else { fail tinyasr.tensors.Wrong { why: "expected a complete TinyASR GGUF with 38 recognizers" } }
+    let .Some(banks) = hagel.read_flat_tensors(file, "tinyasr", 38 * 3) else { fail tinyasr.tensors.Wrong { why: "expected a complete TinyASR GGUF with 38 recognizers" } }
     let routes: Vec<Route> = []
     let models: Vec<tinyasr.model.Model> = []
     for recognizer in 0..38u64 {
@@ -148,7 +148,7 @@ fn join_frames_and_quiet(sound: [f32], frames: [u64]) -> Vec<f32> {
     for i in 0..frames.len() {
         let sample_at = frames[i] * 640
         let length = std.num.min(640, sound.len() - sample_at)
-        hagel.copy(mut audio[i * 640..i * 640 + length], sound[sample_at..sample_at + length])
+        hagel.copy_to(mut audio[i * 640..i * 640 + length], sound[sample_at..sample_at + length])
     }
     audio
 }

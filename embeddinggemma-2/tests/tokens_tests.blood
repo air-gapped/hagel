@@ -5,7 +5,7 @@ namespace embeddinggemma_2
 @derive(Copy)
 struct Piece { from: u64, len: u64 }
 
-fn pair(b: [u8], t: Tokens, m: hagel.Model, text: [u8], x: Piece, y: Piece) -> u32 { hagel.rank(b, t.merge_table, m, text[x.from..x.from + x.len], text[y.from..y.from + y.len]) }
+fn pair(b: [u8], t: Tokens, m: hagel.Model, text: [u8], x: Piece, y: Piece) -> u32 { hagel.merge_rank(b, t.merge_table, m, text[x.from..x.from + x.len], text[y.from..y.from + y.len]) }
 
 fn join_slowly(b: [u8], t: Tokens, m: hagel.Model, text: [u8], mut out: Vec<u32>) {
     let parts: Vec<Piece> = Vec.new()

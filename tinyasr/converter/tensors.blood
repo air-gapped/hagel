@@ -117,7 +117,7 @@ fn read_tensor(file: [u8], mut reader: tinyasr.tensors.Reader, may_be_quantized:
     let scales = Vec.with_capacity<f32>(scale_count)
     for i in 0..scale_count {
         let scale_at = scales_at + i * scale_bytes
-        scales.push(if half_scales { hagel.half(file, scale_at) } else { hagel.real(file, scale_at) })
+        scales.push(if half_scales { hagel.read_f16(file, scale_at) } else { hagel.read_f32(file, scale_at) })
     }
     Tensor { rows, cols, bits, at, group, padded_cols, scales }
 }
@@ -137,7 +137,7 @@ fn integer_weight(tensor: Tensor, file: [u8], row: u64, col: u64) -> i32 {
 
 /// Weight (r, c).
 fn float_weight(tensor: Tensor, file: [u8], row: u64, col: u64) -> f32 {
-    if tensor.bits == 0 { return hagel.real(file, tensor.at + (row * tensor.cols + col) * 4) }
+    if tensor.bits == 0 { return hagel.read_f32(file, tensor.at + (row * tensor.cols + col) * 4) }
     integer_weight(tensor, file, row, col).to_f32() * tensor.scales[row * (tensor.padded_cols / tensor.group) + col / tensor.group]
 }
 

@@ -14,7 +14,7 @@ pub fn main() fails { std.sys.IoError } {
             return std.sys.Process.exit(2)
         }
         let model = hagel.open_model(b) catch {
-            hagel.WrongTensor { name, type_id } => {
+            hagel.UnsupportedTensor { name, type_id } => {
                 hagel.log_error("cannot open the model. Tensor $name uses unsupported GGUF number kind $type_id")
                 hagel.close_maps(move maps)
                 return std.sys.Process.exit(2)

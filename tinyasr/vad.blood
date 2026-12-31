@@ -62,7 +62,7 @@ pub fn Vad.from_onnx(file: [u8]) -> Vad fails { tinyasr.onnx.Wrong } {
         convs.push(Conv { weights: Matrix.from_rows(weights, outputs[i], inputs[i] * 3), bias: tensor_of_length(tensors, "${prefix}encoder.$i.reparam_conv.bias", outputs[i])?, stride: strides[i] })
     }
     let gate_bias = tensor_of_length(tensors, "${prefix}decoder.rnn.bias_ih", 4 * HIDDEN)?
-    hagel.add(mut gate_bias, tensor_of_length(tensors, "${prefix}decoder.rnn.bias_hh", 4 * HIDDEN)?)
+    hagel.add_to(mut gate_bias, tensor_of_length(tensors, "${prefix}decoder.rnn.bias_hh", 4 * HIDDEN)?)
     Vad {
         basis,
         convs,
@@ -113,7 +113,7 @@ pub fn Vad.chunks(vad: Vad, mut state: State, samples: [f32]) -> Vec<f32> {
     let chances: Vec<f32> = []
     for i in 0..chunks {
         let gates_now = gates[i * 4 * HIDDEN..(i + 1) * 4 * HIDDEN].to_vec()
-        hagel.add(mut gates_now, vad.hidden_weights.multiply(state.hidden, 1, []))
+        hagel.add_to(mut gates_now, vad.hidden_weights.multiply(state.hidden, 1, []))
         lstm_step(mut gates_now, mut state.hidden, mut state.cell)
         let logit: f32 = 0.0
         for j in 0..HIDDEN { logit += state.hidden[j].max(0.0) * vad.output_weights[j] }

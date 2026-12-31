@@ -83,10 +83,10 @@ fn read_tensor(message: [u8]) -> Tensor fails { tinyasr.onnx.Wrong } {
             }
         }
         if field.number == 2 { element_type = field.value }
-        if field.number == 4 && field.kind == 5 { values.push(hagel.real(message, field.at)) }
+        if field.number == 4 && field.kind == 5 { values.push(hagel.read_f32(message, field.at)) }
         if (field.number == 4 && field.kind == 2) || field.number == 9 {
             let packed = field_bytes(message, field)?
-            for at in 0..packed.len() / 4 { values.push(hagel.real(packed, at * 4)) }
+            for at in 0..packed.len() / 4 { values.push(hagel.read_f32(packed, at * 4)) }
         }
         if field.number == 8 { called = utf8_text(field_bytes(message, field)?)? }
     }

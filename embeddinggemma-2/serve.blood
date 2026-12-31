@@ -287,13 +287,13 @@ fn embed_mixed(b: [u8], m: hagel.Model, ids: [u32], move pictures: Vec<Picture>,
             for rgb in move p.grids {
                 if gone() { return .None }
                 let .Some(rows) = vision(b, m, rgb, grid, gone) else { return .None }
-                hagel.copy(mut x[at * 512..(at + p.tokens) * 512], rows)
+                hagel.copy_to(mut x[at * 512..(at + p.tokens) * 512], rows)
                 at += p.tokens + 2
             }
             continue
         }
         let .Some(seen) = see(b, m, p, gone)? else { return .None }
-        hagel.copy(mut x[p.at * 512..(p.at + p.tokens) * 512], seen)
+        hagel.copy_to(mut x[p.at * 512..(p.at + p.tokens) * 512], seen)
     }
     if move ready_sound is .Some(s) {
         if gone() { return .None }
@@ -308,7 +308,7 @@ fn embed_mixed(b: [u8], m: hagel.Model, ids: [u32], move pictures: Vec<Picture>,
             if gone() { return .None }
             let .Some(heard) = listen(b, m, bands, gone) else { return .None }
             if heard.len() != tokens * 512 { fail hagel.Refusal.new("The sound does not match the length in its header.", param) }
-            hagel.copy(mut x[at * 512..(at + tokens) * 512], heard)
+            hagel.copy_to(mut x[at * 512..(at + tokens) * 512], heard)
         }
     }
     embed_rows(b, m, move x, gone)

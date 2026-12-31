@@ -106,7 +106,7 @@ fn row_by_panel(row: [f32], inputs: u64, panel: [u8], panel_bias: [f32], mut til
 @inline(always)
 fn load_panel_bias(bias: [u8], first_output: u64, panel_outputs: u64, mut panel_bias: [f32]) {
     panel_bias.fill(0.0)
-    if bias.len() > 0 { for column in 0..panel_outputs { panel_bias[column] = hagel.real(bias, 4 * (first_output + column)) } }
+    if bias.len() > 0 { for column in 0..panel_outputs { panel_bias[column] = hagel.read_f32(bias, 4 * (first_output + column)) } }
 }
 
 /// Copies `rows` rows of a 16 wide tile to columns j0.. of `out` (rows of n).

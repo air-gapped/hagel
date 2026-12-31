@@ -93,8 +93,8 @@ fn fit_rgb(move rgb: Vec<u8>, width: u64, height: u64, token_budget: u64) -> Vec
 
 fn embed_patches(model_file: [u8], model: hagel.Model, rgb: [u8], patches_across: u64, patches_down: u64) -> Vec<f32> needs { std.tasks.Tasks } {
     let hidden: Vec<f32> = Vec.filled(patches_across * patches_down * VISION_WIDTH, 0.0f32)
-    let patch_filters = read_floats(model_file, model.tensors[model.find("v.patch_embd.weight")].offset, VISION_WIDTH * PATCH_VALUES)
-    let column_positions = model.tensors[model.find("v.position_embd.weight")].offset
+    let patch_filters = read_floats(model_file, model.tensors[model.tensor_index("v.patch_embd.weight")].offset, VISION_WIDTH * PATCH_VALUES)
+    let column_positions = model.tensors[model.tensor_index("v.position_embd.weight")].offset
     let row_positions = column_positions + MAX_PATCHES_PER_AXIS * VISION_WIDTH * 4
     std.tasks.par_for_chunks_mut(mut hidden, patches_across * VISION_WIDTH) { patch_row, mut row_out =>
         let patch: Vec<f32> = Vec.filled(PATCH_VALUES, 0.0f32)
@@ -104,15 +104,15 @@ fn embed_patches(model_file: [u8], model: hagel.Model, rgb: [u8], patches_across
                 patch[(channel * PATCH_PIXELS + pixel_row) * PATCH_PIXELS + pixel_column] = rgb[pixel * 3 + channel].to_f32() / 127.5f32 - 1.0f32
             } } }
             for i in 0..VISION_WIDTH {
-                let position = hagel.real(model_file, column_positions + (patch_column * VISION_WIDTH + i) * 4)
-                row_out[patch_column * VISION_WIDTH + i] = hagel.dot(patch_filters[i * PATCH_VALUES..(i + 1) * PATCH_VALUES], patch) + position + hagel.real(model_file, row_positions + (patch_row * VISION_WIDTH + i) * 4)
+                let position = hagel.read_f32(model_file, column_positions + (patch_column * VISION_WIDTH + i) * 4)
+                row_out[patch_column * VISION_WIDTH + i] = hagel.dot(patch_filters[i * PATCH_VALUES..(i + 1) * PATCH_VALUES], patch) + position + hagel.read_f32(model_file, row_positions + (patch_row * VISION_WIDTH + i) * 4)
             }
         }
     }
     hidden
 }
 
-struct VisionScratch { multiply_scratch: hagel.Room, branch: Vec<f32>, q: Vec<f32>, k: Vec<f32>, v: Vec<f32>, up: Vec<f32>, gate: Vec<f32> }
+struct VisionScratch { multiply_scratch: hagel.MultiplyScratch, branch: Vec<f32>, q: Vec<f32>, k: Vec<f32>, v: Vec<f32>, up: Vec<f32>, gate: Vec<f32> }
 
 fn vision(model_file: [u8], model: hagel.Model, rgb: [u8], grid: (u64, u64), should_stop: || -> bool) -> Option<Vec<f32>> needs { std.tasks.Tasks } {
     let (across, down) = grid
@@ -120,12 +120,12 @@ fn vision(model_file: [u8], model: hagel.Model, rgb: [u8], grid: (u64, u64), sho
     let patch_count = patches_across * patches_down
     let hidden = embed_patches(model_file, model, rgb, patches_across, patches_down)
     let scratch = VisionScratch {
-        multiply_scratch: hagel.Room.for_matrix(patch_count, vision_tensor(model, 0, "ffn_up")),
+        multiply_scratch: hagel.MultiplyScratch.for_matrix(patch_count, vision_tensor(model, 0, "ffn_up")),
         branch: Vec.filled(patch_count * VISION_WIDTH, 0.0f32),
         q: Vec.filled(patch_count * VISION_WIDTH, 0.0f32), k: Vec.filled(patch_count * VISION_WIDTH, 0.0f32), v: Vec.filled(patch_count * VISION_WIDTH, 0.0f32),
         up: Vec.filled(patch_count * VISION_FEED_FORWARD_WIDTH, 0.0f32), gate: Vec.filled(patch_count * VISION_FEED_FORWARD_WIDTH, 0.0f32)
     }
-    let axis_angles = hagel.angles(std.num.max(patches_across, patches_down), VISION_AXIS_WIDTH, VISION_ROTARY_BASE)
+    let axis_angles = hagel.rotation_angles(std.num.max(patches_across, patches_down), VISION_AXIS_WIDTH, VISION_ROTARY_BASE)
     for layer_index in 0..VISION_LAYER_COUNT {
         if should_stop() { return .None }
         add_vision_attention(model_file, model, layer_index, axis_angles, patches_across, mut hidden, mut scratch)
@@ -133,41 +133,41 @@ fn vision(model_file: [u8], model: hagel.Model, rgb: [u8], grid: (u64, u64), sho
     }
     let token_count = across * down
     let averaged = average_patches_per_token(hidden, across, patches_across)
-    hagel.norm(mut averaged, VISION_WIDTH, [])
+    hagel.rms_norm(mut averaged, VISION_WIDTH, [])
     let token_rows: Vec<f32> = Vec.filled(token_count * HIDDEN_WIDTH, 0.0f32)
-    hagel.times(model_file, model.tensors[model.find("mm.input_projection.weight")], averaged, token_count, mut scratch.multiply_scratch, mut token_rows)
+    hagel.multiply_matrix(model_file, model.tensors[model.tensor_index("mm.input_projection.weight")], averaged, token_count, mut scratch.multiply_scratch, mut token_rows)
     .Some(token_rows)
 }
 
 fn add_vision_attention(model_file: [u8], model: hagel.Model, layer_index: u64, axis_angles: [f32], patches_across: u64, mut hidden: [f32], mut scratch: VisionScratch) needs { std.tasks.Tasks } {
     let patch_count = hidden.len() / VISION_WIDTH
-    hagel.copy(mut scratch.branch, hidden)
-    hagel.norm(mut scratch.branch, VISION_WIDTH, vision_numbers(model, model_file, layer_index, "ln1"))
-    hagel.times(model_file, vision_tensor(model, layer_index, "attn_q"), scratch.branch, patch_count, mut scratch.multiply_scratch, mut scratch.q)
-    hagel.times(model_file, vision_tensor(model, layer_index, "attn_k"), scratch.branch, patch_count, mut scratch.multiply_scratch, mut scratch.k)
-    hagel.times(model_file, vision_tensor(model, layer_index, "attn_v"), scratch.branch, patch_count, mut scratch.multiply_scratch, mut scratch.v)
-    hagel.norm(mut scratch.q, VISION_HEAD_WIDTH, vision_numbers(model, model_file, layer_index, "attn_q_norm"))
-    hagel.norm(mut scratch.k, VISION_HEAD_WIDTH, vision_numbers(model, model_file, layer_index, "attn_k_norm"))
-    hagel.norm(mut scratch.v, VISION_HEAD_WIDTH, [])
+    hagel.copy_to(mut scratch.branch, hidden)
+    hagel.rms_norm(mut scratch.branch, VISION_WIDTH, vision_numbers(model, model_file, layer_index, "ln1"))
+    hagel.multiply_matrix(model_file, vision_tensor(model, layer_index, "attn_q"), scratch.branch, patch_count, mut scratch.multiply_scratch, mut scratch.q)
+    hagel.multiply_matrix(model_file, vision_tensor(model, layer_index, "attn_k"), scratch.branch, patch_count, mut scratch.multiply_scratch, mut scratch.k)
+    hagel.multiply_matrix(model_file, vision_tensor(model, layer_index, "attn_v"), scratch.branch, patch_count, mut scratch.multiply_scratch, mut scratch.v)
+    hagel.rms_norm(mut scratch.q, VISION_HEAD_WIDTH, vision_numbers(model, model_file, layer_index, "attn_q_norm"))
+    hagel.rms_norm(mut scratch.k, VISION_HEAD_WIDTH, vision_numbers(model, model_file, layer_index, "attn_k_norm"))
+    hagel.rms_norm(mut scratch.v, VISION_HEAD_WIDTH, [])
     rotate_half_by_column_half_by_row(mut scratch.q, axis_angles, patches_across)
     rotate_half_by_column_half_by_row(mut scratch.k, axis_angles, patches_across)
     hagel.attend(scratch.q, scratch.k, scratch.v, patch_count, VISION_HEADS, VISION_HEADS, VISION_HEAD_WIDTH, patch_count, mut scratch.branch)
     let projected = scratch.q.items.slice_mut(0, patch_count * VISION_WIDTH)
-    hagel.times(model_file, vision_tensor(model, layer_index, "attn_out"), scratch.branch, patch_count, mut scratch.multiply_scratch, mut projected)
-    hagel.norm(mut projected, VISION_WIDTH, vision_numbers(model, model_file, layer_index, "attn_post_norm"))
-    hagel.add(mut hidden, projected)
+    hagel.multiply_matrix(model_file, vision_tensor(model, layer_index, "attn_out"), scratch.branch, patch_count, mut scratch.multiply_scratch, mut projected)
+    hagel.rms_norm(mut projected, VISION_WIDTH, vision_numbers(model, model_file, layer_index, "attn_post_norm"))
+    hagel.add_to(mut hidden, projected)
 }
 
 fn add_vision_feed_forward(model_file: [u8], model: hagel.Model, layer_index: u64, mut hidden: [f32], mut scratch: VisionScratch) needs { std.tasks.Tasks } {
     let patch_count = hidden.len() / VISION_WIDTH
-    hagel.copy(mut scratch.branch, hidden)
-    hagel.norm(mut scratch.branch, VISION_WIDTH, vision_numbers(model, model_file, layer_index, "ln2"))
-    hagel.times(model_file, vision_tensor(model, layer_index, "ffn_up"), scratch.branch, patch_count, mut scratch.multiply_scratch, mut scratch.up)
-    hagel.times(model_file, vision_tensor(model, layer_index, "ffn_gate"), scratch.branch, patch_count, mut scratch.multiply_scratch, mut scratch.gate)
+    hagel.copy_to(mut scratch.branch, hidden)
+    hagel.rms_norm(mut scratch.branch, VISION_WIDTH, vision_numbers(model, model_file, layer_index, "ln2"))
+    hagel.multiply_matrix(model_file, vision_tensor(model, layer_index, "ffn_up"), scratch.branch, patch_count, mut scratch.multiply_scratch, mut scratch.up)
+    hagel.multiply_matrix(model_file, vision_tensor(model, layer_index, "ffn_gate"), scratch.branch, patch_count, mut scratch.multiply_scratch, mut scratch.gate)
     gelu_gate_in_parallel(mut scratch.gate, scratch.up)
-    hagel.times(model_file, vision_tensor(model, layer_index, "ffn_down"), scratch.gate, patch_count, mut scratch.multiply_scratch, mut scratch.branch)
-    hagel.norm(mut scratch.branch, VISION_WIDTH, vision_numbers(model, model_file, layer_index, "ffn_post_norm"))
-    hagel.add(mut hidden, scratch.branch)
+    hagel.multiply_matrix(model_file, vision_tensor(model, layer_index, "ffn_down"), scratch.gate, patch_count, mut scratch.multiply_scratch, mut scratch.branch)
+    hagel.rms_norm(mut scratch.branch, VISION_WIDTH, vision_numbers(model, model_file, layer_index, "ffn_post_norm"))
+    hagel.add_to(mut hidden, scratch.branch)
 }
 
 fn average_patches_per_token(hidden: [f32], tokens_across: u64, patches_across: u64) -> Vec<f32> {
@@ -185,16 +185,16 @@ fn rotate_half_by_column_half_by_row(mut heads: [f32], axis_angles: [f32], patch
     for half_head in 0..heads.len() / VISION_AXIS_WIDTH {
         let patch = half_head / (2 * VISION_HEADS)
         let position = if half_head % 2 == 0 { patch % patches_across } else { patch / patches_across }
-        hagel.turn_one(mut heads[half_head * VISION_AXIS_WIDTH..(half_head + 1) * VISION_AXIS_WIDTH], axis_angles[position * VISION_AXIS_WIDTH..(position + 1) * VISION_AXIS_WIDTH])
+        hagel.rotate(mut heads[half_head * VISION_AXIS_WIDTH..(half_head + 1) * VISION_AXIS_WIDTH], axis_angles[position * VISION_AXIS_WIDTH..(position + 1) * VISION_AXIS_WIDTH])
     }
 }
 
 fn read_floats(model_file: [u8], start: u64, count: u64) -> Vec<f32> {
     let values: Vec<f32> = Vec.with_capacity(count)
-    for i in 0..count { values.push(hagel.real(model_file, start + i * 4)) }
+    for i in 0..count { values.push(hagel.read_f32(model_file, start + i * 4)) }
     values
 }
 
-fn vision_tensor(model: hagel.Model, layer_index: u64, name: str) -> view hagel.Tensor { model.tensors[model.find("v.blk.$layer_index.$name.weight")] }
+fn vision_tensor(model: hagel.Model, layer_index: u64, name: str) -> view hagel.Tensor { model.tensors[model.tensor_index("v.blk.$layer_index.$name.weight")] }
 
-fn vision_numbers(model: hagel.Model, model_file: [u8], layer_index: u64, name: str) -> Vec<f32> { hagel.numbers(model_file, vision_tensor(model, layer_index, name)) }
+fn vision_numbers(model: hagel.Model, model_file: [u8], layer_index: u64, name: str) -> Vec<f32> { hagel.read_f32_row(model_file, vision_tensor(model, layer_index, name)) }

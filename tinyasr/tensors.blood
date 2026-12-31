@@ -231,6 +231,6 @@ pub fn Vector.bytes(vector: Vector, weights: [u8]) -> [u8] from { weights } { we
 
 pub fn Vector.to_floats(vector: Vector, weights: [u8]) -> Vec<f32> {
     let values = Vec.with_capacity<f32>(vector.length)
-    for i in 0..vector.length { values.push(hagel.real(weights, vector.at + i * 4)) }
+    for i in 0..vector.length { values.push(hagel.read_f32(weights, vector.at + i * 4)) }
     values
 }

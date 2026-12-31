@@ -137,7 +137,7 @@ test "parts read 100,000 parts iteratively" {
 }
 
 /// Starts the same router and worker as a media build on an unused loopback port.
-fn media_test_host(started: std.sync.Channel<http.ServerHandle>, origin: str, ffmpeg: str) needs { hagel.Decoder, LocalHost, hagel.LocalIO, hagel.Media, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.Tasks } fails { hagel.WrongTensor, std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded, metrics.Error } {
+fn media_test_host(started: std.sync.Channel<http.ServerHandle>, origin: str, ffmpeg: str) needs { hagel.Decoder, LocalHost, hagel.LocalIO, hagel.Media, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.Tasks } fails { hagel.UnsupportedTensor, std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded, metrics.Error } {
     defer started.close()
     let temp = std.r#test.TempDir.with_prefix("hagel-media-http")?
     defer std.r#test.TempDir.close_quiet(move temp)

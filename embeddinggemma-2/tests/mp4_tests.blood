@@ -359,7 +359,7 @@ test "MP4 ffmpeg taken over cannot signal hagel, pass its ceiling or outlast it 
                 at += n.to_u64()
             }
             assert at == asks.len() * 8
-            for i in 0..asks.len() { assert hagel.le(got, i * 8, 8).to_i64() == asks[i].1 }
+            for i in 0..asks.len() { assert hagel.read_le(got, i * 8, 8).to_i64() == asks[i].1 }
             assert c.pid == 0 && !std.sys.Fs.exists("/proc/$pid")?
         }
     }

@@ -20,7 +20,7 @@ struct ModelReader { reader: tinyasr.tensors.Reader, weights: Vec<u8> }
 fn ModelReader.floats(mut loader: ModelReader, file: [u8], count: u64) -> Vec<f32> fails { tinyasr.tensors.Wrong } {
     let start = loader.reader.take(file, count * 4)?
     let values = Vec.with_capacity<f32>(count)
-    for i in 0..count { values.push(hagel.real(file, start + i * 4)) }
+    for i in 0..count { values.push(hagel.read_f32(file, start + i * 4)) }
     values
 }
 
@@ -54,7 +54,7 @@ fn ModelReader.linear(mut loader: ModelReader, file: [u8], outputs: u64, inputs:
     for panel in 0..padded_outputs / 16 {
         for index in 0..groups {
             for output in panel * 16..panel * 16 + 16 {
-                let scaled = if output < outputs { hagel.half(file, file_scales + (output * groups + index) * 2) * scale } else { 0.0f32 }
+                let scaled = if output < outputs { hagel.read_f16(file, file_scales + (output * groups + index) * 2) * scale } else { 0.0f32 }
                 loader.weights.push_u32_le(scaled.to_bits())
             }
         }
@@ -114,7 +114,7 @@ fn Finder.load(file: [u8]) -> Finder fails { tinyasr.tensors.Wrong } {
     for i in 0..WIDTH {
         let pair = file[weights_at + i / 2]
         let code = if i % 2 == 0 { pair & 15 } else { pair >> 4 }
-        pool_weights.push((code.to_f32() - 8.0) * hagel.half(file, scales_at + i / 32 * 2))
+        pool_weights.push((code.to_f32() - 8.0) * hagel.read_f16(file, scales_at + i / 32 * 2))
     }
     let pool_bias = loader.vector(file, 1)?[0]
     let pooled_norm = loader.norm(file)?
@@ -150,7 +150,7 @@ fn multi_head_attention(queries: [f32], keys: [f32], values: [f32], frames: u64)
             let query = Vec.filled<f32>(rows * 64, 0.0)
             for i in 0..rows {
                 let at = (first + i) * WIDTH + head_at
-                hagel.copy(mut query[i * 64..i * 64 + 64], queries[at..at + 64])
+                hagel.copy_to(mut query[i * 64..i * 64 + 64], queries[at..at + 64])
             }
             let scores = key_rows.apply_here([], query, rows, [])
             for i in 0..rows { tinyasr.num.softmax(mut scores[i * frames..(i + 1) * frames]) }
@@ -163,7 +163,7 @@ fn multi_head_attention(queries: [f32], keys: [f32], values: [f32], frames: u64)
     for head in 0..6u64 {
         for frame in 0..frames {
             let at = frame * WIDTH + head * 64
-            hagel.copy(mut joined[at..at + 64], heads[head][frame * 64..frame * 64 + 64])
+            hagel.copy_to(mut joined[at..at + 64], heads[head][frame * 64..frame * 64 + 64])
         }
     }
     joined
@@ -173,12 +173,12 @@ fn TransformerBlock.forward(block: TransformerBlock, weights: [u8], mut rows: [f
     let normed = rows.to_vec()
     block.first_norm.apply(mut normed)
     let mixed = multi_head_attention(block.queries.apply_parallel(weights, normed, frames), block.keys.apply_parallel(weights, normed, frames), block.values.apply_parallel(weights, normed, frames), frames)
-    hagel.add(mut rows, block.output.apply_parallel(weights, mixed, frames))
-    hagel.copy(mut normed, rows)
+    hagel.add_to(mut rows, block.output.apply_parallel(weights, mixed, frames))
+    hagel.copy_to(mut normed, rows)
     block.second_norm.apply(mut normed)
     let widened = block.widen.apply_parallel(weights, normed, frames)
     tinyasr.model.gelu(mut widened, 1.453152)
-    hagel.add(mut rows, block.narrow.apply_parallel(weights, widened, frames))
+    hagel.add_to(mut rows, block.narrow.apply_parallel(weights, widened, frames))
 }
 
 fn Finder.predict(finder: Finder, sound: [f32]) -> Vec<f32> needs { std.tasks.Tasks } {
@@ -201,7 +201,7 @@ fn Finder.predict(finder: Finder, sound: [f32]) -> Vec<f32> needs { std.tasks.Ta
     let scores: Vec<f32> = []
     let row = Vec.filled<f32>(WIDTH, 0.0)
     for frame in 0..std.num.max(1, sound.len() / 320) {
-        hagel.copy(mut row, rows[frame * WIDTH..(frame + 1) * WIDTH])
+        hagel.copy_to(mut row, rows[frame * WIDTH..(frame + 1) * WIDTH])
         tinyasr.num.multiply_each(mut row, finder.pool_weights)
         scores.push(tinyasr.num.sum_in_lanes(row) + finder.pool_bias)
     }

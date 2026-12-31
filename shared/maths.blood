@@ -2,19 +2,22 @@ namespace hagel
 
 pub const Q8_BLOCK_BYTES: u64 = 34
 
+const ROUND_TO_WHOLE: f32 = 12582912.0f32
+const ROUND_TO_WHOLE_BITS: u32 = 0x4b40_0000u32
+const LARGEST_QUANTIZED: f32 = 32000.0f32
+
 @inline
-pub fn half(file: [u8], at: u64) -> f32 { std.f16.from_bits(file[at].to_u16() | file[at + 1].to_u16() << 8).to_f32() }
+pub fn read_f16(file: [u8], at: u64) -> f32 { std.f16.from_bits(file[at].to_u16() | file[at + 1].to_u16() << 8).to_f32() }
 
 @inline(always)
-pub fn real(file: [u8], at: u64) -> f32 { std.f32.from_bits(le(file, at, 4).to_u32()) }
+pub fn read_f32(file: [u8], at: u64) -> f32 { std.f32.from_bits(read_le(file, at, 4).to_u32()) }
 
-/// Append the Q8_0 row for each token, with the embedding scale used by the model.
-pub fn word_rows(model_file: [u8], embeddings: Tensor, tokens: [u32], embedding_scale: f32, mut hidden: Vec<f32>) {
+pub fn append_token_embeddings(model_file: [u8], embeddings: Tensor, tokens: [u32], embedding_scale: f32, mut hidden: Vec<f32>) {
     let blocks = embeddings.columns / 32
     for token in tokens {
         for block in 0..blocks {
             let at = embeddings.offset + (token.to_u64() * blocks + block) * Q8_BLOCK_BYTES
-            let scale = half(model_file, at) * embedding_scale
+            let scale = read_f16(model_file, at) * embedding_scale
             for i in 0..32u64 { hidden.push(model_file[at + 2 + i].to_i8().to_f32() * scale) }
         }
     }
@@ -35,26 +38,25 @@ pub fn dot(left: [f32], right: [f32]) -> f32 requires left.len() == right.len() 
 }
 
 @inline(always) @overflow(wrap)
-priv fn block(low_weights: simd<i16, 16>, high_weights: simd<i16, 16>, quantized: [i16], at: u64) -> simd<f32, 8> {
+priv fn dot_block(low_weights: simd<i16, 16>, high_weights: simd<i16, 16>, quantized: [i16], at: u64) -> simd<f32, 8> {
     std.simd.i32x8.to_f32(std.simd.i16x16.madd(low_weights, std.simd.i16x16.load_slice(quantized, at)) + std.simd.i16x16.madd(high_weights, std.simd.i16x16.load_slice(quantized, at + 16)))
 }
 
-/// One row of 8-bit weights, in blocks of 32 with a scale each, times four tokens in 16-bit numbers.
 @inline(always)
-priv fn dot_four(weight_row: [u8], tokens: [i16], token_scales: [f32], mut out: [f32]) requires out.len() == 4 requires token_scales.len() == 4 {
+priv fn dot_four_tokens(weight_row: [u8], tokens: [i16], token_scales: [f32], mut out: [f32]) requires out.len() == 4 requires token_scales.len() == 4 {
     let columns = tokens.len() / 4
     let (x0, x1, x2, x3) = (tokens[0..columns], tokens[columns..2 * columns], tokens[2 * columns..3 * columns], tokens[3 * columns..4 * columns])
     let zero = std.simd.f32x8.splat(0.0f32)
     let (a0, a1, a2, a3) = (zero, zero, zero, zero)
     for block_index in 0..columns / 32 {
         let (at, i) = (block_index * Q8_BLOCK_BYTES, block_index * 32)
-        let block_scale = std.simd.f32x8.splat(half(weight_row, at))
+        let block_scale = std.simd.f32x8.splat(read_f16(weight_row, at))
         let low_weights = std.simd.i16x16.widen_i8(std.simd.i8x16.load(weight_row, at + 2))
         let high_weights = std.simd.i16x16.widen_i8(std.simd.i8x16.load(weight_row, at + 18))
-        a0 = std.simd.f32x8.fma(block(low_weights, high_weights, x0, i), block_scale, a0)
-        a1 = std.simd.f32x8.fma(block(low_weights, high_weights, x1, i), block_scale, a1)
-        a2 = std.simd.f32x8.fma(block(low_weights, high_weights, x2, i), block_scale, a2)
-        a3 = std.simd.f32x8.fma(block(low_weights, high_weights, x3, i), block_scale, a3)
+        a0 = std.simd.f32x8.fma(dot_block(low_weights, high_weights, x0, i), block_scale, a0)
+        a1 = std.simd.f32x8.fma(dot_block(low_weights, high_weights, x1, i), block_scale, a1)
+        a2 = std.simd.f32x8.fma(dot_block(low_weights, high_weights, x2, i), block_scale, a2)
+        a3 = std.simd.f32x8.fma(dot_block(low_weights, high_weights, x3, i), block_scale, a3)
     }
     out[0] = std.simd.f32x8.reduce_add(a0) * token_scales[0]
     out[1] = std.simd.f32x8.reduce_add(a1) * token_scales[1]
@@ -62,8 +64,7 @@ priv fn dot_four(weight_row: [u8], tokens: [i16], token_scales: [f32], mut out: 
     out[3] = std.simd.f32x8.reduce_add(a3) * token_scales[3]
 }
 
-/// The same for eight tokens, which uses each weight twice as well.
-priv fn dot_wide(weight_row: [u8], tokens: [i16], token_scales: [f32], mut out: [f32]) requires out.len() == 8 requires token_scales.len() == 8 {
+priv fn dot_eight_tokens(weight_row: [u8], tokens: [i16], token_scales: [f32], mut out: [f32]) requires out.len() == 8 requires token_scales.len() == 8 {
     let columns = tokens.len() / 8
     let (x0, x1, x2, x3) = (tokens[0..columns], tokens[columns..2 * columns], tokens[2 * columns..3 * columns], tokens[3 * columns..4 * columns])
     let (x4, x5, x6, x7) = (tokens[4 * columns..5 * columns], tokens[5 * columns..6 * columns], tokens[6 * columns..7 * columns], tokens[7 * columns..8 * columns])
@@ -71,17 +72,17 @@ priv fn dot_wide(weight_row: [u8], tokens: [i16], token_scales: [f32], mut out: 
     let (a0, a1, a2, a3, a4, a5, a6, a7) = (z, z, z, z, z, z, z, z)
     for block_index in 0..columns / 32 {
         let (at, i) = (block_index * Q8_BLOCK_BYTES, block_index * 32)
-        let block_scale = std.simd.f32x8.splat(half(weight_row, at))
+        let block_scale = std.simd.f32x8.splat(read_f16(weight_row, at))
         let low_weights = std.simd.i16x16.widen_i8(std.simd.i8x16.load(weight_row, at + 2))
         let high_weights = std.simd.i16x16.widen_i8(std.simd.i8x16.load(weight_row, at + 18))
-        a0 = std.simd.f32x8.fma(block(low_weights, high_weights, x0, i), block_scale, a0)
-        a1 = std.simd.f32x8.fma(block(low_weights, high_weights, x1, i), block_scale, a1)
-        a2 = std.simd.f32x8.fma(block(low_weights, high_weights, x2, i), block_scale, a2)
-        a3 = std.simd.f32x8.fma(block(low_weights, high_weights, x3, i), block_scale, a3)
-        a4 = std.simd.f32x8.fma(block(low_weights, high_weights, x4, i), block_scale, a4)
-        a5 = std.simd.f32x8.fma(block(low_weights, high_weights, x5, i), block_scale, a5)
-        a6 = std.simd.f32x8.fma(block(low_weights, high_weights, x6, i), block_scale, a6)
-        a7 = std.simd.f32x8.fma(block(low_weights, high_weights, x7, i), block_scale, a7)
+        a0 = std.simd.f32x8.fma(dot_block(low_weights, high_weights, x0, i), block_scale, a0)
+        a1 = std.simd.f32x8.fma(dot_block(low_weights, high_weights, x1, i), block_scale, a1)
+        a2 = std.simd.f32x8.fma(dot_block(low_weights, high_weights, x2, i), block_scale, a2)
+        a3 = std.simd.f32x8.fma(dot_block(low_weights, high_weights, x3, i), block_scale, a3)
+        a4 = std.simd.f32x8.fma(dot_block(low_weights, high_weights, x4, i), block_scale, a4)
+        a5 = std.simd.f32x8.fma(dot_block(low_weights, high_weights, x5, i), block_scale, a5)
+        a6 = std.simd.f32x8.fma(dot_block(low_weights, high_weights, x6, i), block_scale, a6)
+        a7 = std.simd.f32x8.fma(dot_block(low_weights, high_weights, x7, i), block_scale, a7)
     }
     out[0] = std.simd.f32x8.reduce_add(a0) * token_scales[0]
     out[1] = std.simd.f32x8.reduce_add(a1) * token_scales[1]
@@ -93,38 +94,32 @@ priv fn dot_wide(weight_row: [u8], tokens: [i16], token_scales: [f32], mut out: 
     out[7] = std.simd.f32x8.reduce_add(a7) * token_scales[7]
 }
 
-/// One token in 16-bit whole numbers; gives the scale back. The largest becomes 32,000, so nothing can run over.
 @overflow(wrap)
-priv fn shrink(input: [f32], mut quantized: [i16]) -> f32 requires input.len() == quantized.len() {
+priv fn quantize(input: [f32], mut quantized: [i16]) -> f32 requires input.len() == quantized.len() {
     let largest = std.simd.f32x8.splat(0.0f32)
     for i in 0..input.len() / 8 { largest = std.simd.f32x8.max(largest, std.simd.f32x8.abs(std.simd.f32x8.load_slice(input, i * 8))) }
-    let scale = std.simd.f32x8.reduce_max(largest) / 32000.0f32
+    let scale = std.simd.f32x8.reduce_max(largest) / LARGEST_QUANTIZED
     let inverse = if scale > 0.0f32 { 1.0f32 / scale } else { 0.0f32 }
-    for i in 0..input.len() { quantized[i] = ((input[i] * inverse + 12582912.0f32).to_bits() - 0x4b40_0000u32).to_u16().to_i16() }
+    for i in 0..input.len() { quantized[i] = ((input[i] * inverse + ROUND_TO_WHOLE).to_bits() - ROUND_TO_WHOLE_BITS).to_u16().to_i16() }
     scale
 }
 
 priv const ROWS_PER_CHUNK: u64 = 32
 pub const MIN_NUMBERS_TO_SHARE_OUT: u64 = 65_536
 
-/// So many tokens at a time are multiplied, so that a long text does not need much more memory than a short one.
-priv const TOKENS_PER_STEP: u64 = 512
+priv const MAX_TOKENS_IN_SCRATCH: u64 = 512
 
-/// Memory used again and again: the tokens in whole numbers, and the answer row by row.
-pub struct Room { quantized: Vec<i16>, scales: Vec<f32>, by_row: Vec<f32> }
+pub struct MultiplyScratch { quantized: Vec<i16>, scales: Vec<f32>, by_row: Vec<f32> }
 
-/// most is the longest row of numbers that goes in or comes out.
-pub fn Room.new(token_count: u64, longest_row: u64) -> Room {
-    let whole_fours = if token_count < TOKENS_PER_STEP { (token_count + 3) / 4 * 4 } else { TOKENS_PER_STEP }
-    Room { quantized: Vec.filled(whole_fours * longest_row, 0i16), scales: Vec.filled(whole_fours, 0.0f32), by_row: Vec.filled(whole_fours * longest_row, 0.0f32) }
+pub fn MultiplyScratch.new(token_count: u64, longest_row: u64) -> MultiplyScratch {
+    let whole_fours = if token_count < MAX_TOKENS_IN_SCRATCH { (token_count + 3) / 4 * 4 } else { MAX_TOKENS_IN_SCRATCH }
+    MultiplyScratch { quantized: Vec.filled(whole_fours * longest_row, 0i16), scales: Vec.filled(whole_fours, 0.0f32), by_row: Vec.filled(whole_fours * longest_row, 0.0f32) }
 }
 
-/// Scratch for the widest matrix in this part of the model.
-pub fn Room.for_matrix(token_count: u64, matrix: Tensor) -> Room { Room.new(token_count, std.num.max(matrix.columns, matrix.rows)) }
+pub fn MultiplyScratch.for_matrix(token_count: u64, matrix: Tensor) -> MultiplyScratch { MultiplyScratch.new(token_count, std.num.max(matrix.columns, matrix.rows)) }
 
-/// Keep a short pair on its worker while using the same chunks as the pool.
 @inline(always)
-pub fn chunks(mut out: [f32], chunk_length: u64, on_one_worker: bool, work_on_chunk: |u64, mut [f32]| -> () from {}) needs { std.tasks.Tasks } {
+pub fn for_each_chunk(mut out: [f32], chunk_length: u64, on_one_worker: bool, work_on_chunk: |u64, mut [f32]| -> () from {}) needs { std.tasks.Tasks } {
     if !on_one_worker {
         std.tasks.par_for_chunks_mut(mut out, chunk_length, work_on_chunk)
     } else {
@@ -135,54 +130,52 @@ pub fn chunks(mut out: [f32], chunk_length: u64, on_one_worker: bool, work_on_ch
     }
 }
 
-/// x holds n tokens of w.k numbers; y gets n tokens of w.m numbers.
-pub fn times(model_file: [u8], matrix: Tensor, input: [f32], token_count: u64, mut scratch: Room, mut output: [f32], on_one_worker: bool = false) needs { std.tasks.Tasks } {
+pub fn multiply_matrix(model_file: [u8], matrix: Tensor, input: [f32], token_count: u64, mut scratch: MultiplyScratch, mut output: [f32], on_one_worker: bool = false) needs { std.tasks.Tasks } {
     let first_token = 0u64
     while first_token < token_count {
-        let end_token = if first_token + TOKENS_PER_STEP < token_count { first_token + TOKENS_PER_STEP } else { token_count }
-        times_step(model_file, matrix, input[first_token * matrix.columns..end_token * matrix.columns], end_token - first_token, mut scratch, mut output[first_token * matrix.rows..end_token * matrix.rows], on_one_worker)
+        let end_token = if first_token + MAX_TOKENS_IN_SCRATCH < token_count { first_token + MAX_TOKENS_IN_SCRATCH } else { token_count }
+        multiply_matrix_step(model_file, matrix, input[first_token * matrix.columns..end_token * matrix.columns], end_token - first_token, mut scratch, mut output[first_token * matrix.rows..end_token * matrix.rows], on_one_worker)
         first_token = end_token
     }
 }
 
-priv fn times_step(model_file: [u8], matrix: Tensor, input: [f32], token_count: u64, mut scratch: Room, mut output: [f32], on_one_worker: bool) needs { std.tasks.Tasks } {
+priv fn multiply_matrix_step(model_file: [u8], matrix: Tensor, input: [f32], token_count: u64, mut scratch: MultiplyScratch, mut output: [f32], on_one_worker: bool) needs { std.tasks.Tasks } {
     let (columns, rows) = (matrix.columns, matrix.rows)
     let whole_fours = (token_count + 3) / 4 * 4
-    let is_q8 = matrix.type_id == 8
-    if is_q8 { for token in 0..token_count { scratch.scales[token] = shrink(input[token * columns..token * columns + columns], mut scratch.quantized.items.slice_mut(token * columns, token * columns + columns)) } }
+    let is_q8 = matrix.type_id == GGUF_Q8_0
+    if is_q8 { for token in 0..token_count { scratch.scales[token] = quantize(input[token * columns..token * columns + columns], mut scratch.quantized.items.slice_mut(token * columns, token * columns + columns)) } }
     let (quantized, scales) = (scratch.quantized.view_of(), scratch.scales.view_of())
-    chunks(mut scratch.by_row.items.slice_mut(0, whole_fours * rows), ROWS_PER_CHUNK * whole_fours, on_one_worker) { chunk, mut out =>
+    for_each_chunk(mut scratch.by_row.items.slice_mut(0, whole_fours * rows), ROWS_PER_CHUNK * whole_fours, on_one_worker) { chunk, mut out =>
         let chunk_rows = out.len() / whole_fours
         if is_q8 {
             let row_bytes = columns / 32 * Q8_BLOCK_BYTES
             let chunk_start = matrix.offset + chunk * ROWS_PER_CHUNK * row_bytes
             for group in 0..whole_fours / 8 {
                 let token = group * 8
-                for row in 0..chunk_rows { dot_wide(model_file[chunk_start + row * row_bytes..chunk_start + row * row_bytes + row_bytes], quantized[token * columns..(token + 8) * columns], scales[token..token + 8], mut out[row * whole_fours + token..row * whole_fours + token + 8]) }
+                for row in 0..chunk_rows { dot_eight_tokens(model_file[chunk_start + row * row_bytes..chunk_start + row * row_bytes + row_bytes], quantized[token * columns..(token + 8) * columns], scales[token..token + 8], mut out[row * whole_fours + token..row * whole_fours + token + 8]) }
             }
             if whole_fours % 8 == 4 {
                 let token = whole_fours - 4
-                for row in 0..chunk_rows { dot_four(model_file[chunk_start + row * row_bytes..chunk_start + row * row_bytes + row_bytes], quantized[token * columns..(token + 4) * columns], scales[token..token + 4], mut out[row * whole_fours + token..row * whole_fours + token + 4]) }
+                for row in 0..chunk_rows { dot_four_tokens(model_file[chunk_start + row * row_bytes..chunk_start + row * row_bytes + row_bytes], quantized[token * columns..(token + 4) * columns], scales[token..token + 4], mut out[row * whole_fours + token..row * whole_fours + token + 4]) }
             }
         } else {
             let weights: Vec<f32> = Vec.filled(columns, 0.0f32)
             for row in 0..chunk_rows {
                 for column in 0..columns {
                     let number = (chunk * ROWS_PER_CHUNK + row) * columns + column
-                    weights[column] = if matrix.type_id == 0 { real(model_file, matrix.offset + number * 4) } else { std.f32.from_bits(le(model_file, matrix.offset + number * 2, 2).to_u32() << 16) }
+                    weights[column] = if matrix.type_id == GGUF_F32 { read_f32(model_file, matrix.offset + number * 4) } else { std.f32.from_bits(read_le(model_file, matrix.offset + number * 2, 2).to_u32() << 16) }
                 }
                 for token in 0..token_count { out[row * whole_fours + token] = dot(weights, input[token * columns..token * columns + columns]) }
             }
         }
     }
     let by_row = scratch.by_row.view_of()
-    if token_count < 32 { turn_over(by_row, whole_fours, rows, 0, mut output[0..token_count * rows]) } else {
-        chunks(mut output[0..token_count * rows], 32 * rows, on_one_worker) { chunk, mut out => turn_over(by_row, whole_fours, rows, chunk * 32, mut out) }
+    if token_count < 32 { transpose_to_tokens(by_row, whole_fours, rows, 0, mut output[0..token_count * rows]) } else {
+        for_each_chunk(mut output[0..token_count * rows], 32 * rows, on_one_worker) { chunk, mut out => transpose_to_tokens(by_row, whole_fours, rows, chunk * 32, mut out) }
     }
 }
 
-/// Rows to columns, for the tokens from first on, sixteen rows at a time so that it stays in the nearest memory.
-priv fn turn_over(by_row: [f32], whole_fours: u64, rows: u64, first_token: u64, mut by_token: [f32]) {
+priv fn transpose_to_tokens(by_row: [f32], whole_fours: u64, rows: u64, first_token: u64, mut by_token: [f32]) {
     for row_block in 0..rows / 16 {
         for token in 0..by_token.len() / rows {
             for row in row_block * 16..row_block * 16 + 16 { by_token[token * rows + row] = by_row[row * whole_fours + first_token + token] }
@@ -190,8 +183,7 @@ priv fn turn_over(by_row: [f32], whole_fours: u64, rows: u64, first_token: u64, 
     }
 }
 
-/// Every group of d numbers to the same strength, then times the learnt weights, if any.
-priv fn norm_part(mut values: [f32], row_length: u64, learnt_weights: [f32]) {
+priv fn rms_norm_rows(mut values: [f32], row_length: u64, learnt_weights: [f32]) {
     for row in 0..values.len() / row_length {
         let start = row * row_length
         let scale = 1.0f32 / (dot(values[start..start + row_length], values[start..start + row_length]) / row_length.to_f32() + 0.000001f32).sqrt()
@@ -199,29 +191,27 @@ priv fn norm_part(mut values: [f32], row_length: u64, learnt_weights: [f32]) {
     }
 }
 
-/// Work on long texts is shared out; on short ones that costs more than it gives.
-pub fn norm(mut values: [f32], row_length: u64, learnt_weights: [f32]) needs { std.tasks.Tasks } {
-    if values.len() < MIN_NUMBERS_TO_SHARE_OUT { norm_part(mut values, row_length, learnt_weights) } else { std.tasks.par_for_chunks_mut(mut values, MIN_NUMBERS_TO_SHARE_OUT / 4 / row_length * row_length) { _, mut chunk => norm_part(mut chunk, row_length, learnt_weights) } }
+pub fn rms_norm(mut values: [f32], row_length: u64, learnt_weights: [f32]) needs { std.tasks.Tasks } {
+    if values.len() < MIN_NUMBERS_TO_SHARE_OUT { rms_norm_rows(mut values, row_length, learnt_weights) } else { std.tasks.par_for_chunks_mut(mut values, MIN_NUMBERS_TO_SHARE_OUT / 4 / row_length * row_length) { _, mut chunk => rms_norm_rows(mut chunk, row_length, learnt_weights) } }
 }
 
-pub fn numbers(model_file: [u8], tensor: Tensor) -> Vec<f32> {
+pub fn read_f32_row(model_file: [u8], tensor: Tensor) -> Vec<f32> {
     let values: Vec<f32> = Vec.with_capacity(tensor.columns)
-    for i in 0..tensor.columns { values.push(real(model_file, tensor.offset + i * 4)) }
+    for i in 0..tensor.columns { values.push(read_f32(model_file, tensor.offset + i * 4)) }
     values
 }
 
 @inline(always) @overflow(wrap)
 pub fn approximate_exp(x: f32) -> f32 {
     let clamped = if x < -87.0f32 { -87.0f32 } else if x > 87.0f32 { 87.0f32 } else { x }
-    let rounded = clamped * 1.44269504f32 + 12582912.0f32
-    let whole = rounded - 12582912.0f32
+    let rounded = clamped * 1.44269504f32 + ROUND_TO_WHOLE
+    let whole = rounded - ROUND_TO_WHOLE
     let rest = clamped - whole * 0.693145752f32 - whole * 0.00000142860677f32
     let power_of_rest = 1.0f32 + rest * (1.0f32 + rest * (0.5f32 + rest * (0.166666667f32 + rest * (0.0416666667f32 + rest * (0.00833333333f32 + rest * 0.00138888889f32)))))
-    std.f32.from_bits(power_of_rest.to_bits() + ((rounded.to_bits() - 0x4b40_0000u32) << 23))
+    std.f32.from_bits(power_of_rest.to_bits() + ((rounded.to_bits() - ROUND_TO_WHOLE_BITS) << 23))
 }
 
-/// GELU (tanh form) of a, times c.
-pub fn gelu_times(mut values: [f32], factors: [f32]) requires values.len() == factors.len() {
+pub fn gelu_then_multiply(mut values: [f32], factors: [f32]) requires values.len() == factors.len() {
     for i in 0..values.len() {
         let x = values[i]
         let u = 0.7978845608f32 * (x + 0.044715f32 * x * x * x)
@@ -230,12 +220,11 @@ pub fn gelu_times(mut values: [f32], factors: [f32]) requires values.len() == fa
 }
 
 @inline(always)
-pub fn add(mut sum: [f32], addend: [f32]) requires sum.len() == addend.len() { for i in 0..sum.len() { sum[i] = sum[i] + addend[i] } }
+pub fn add_to(mut sum: [f32], addend: [f32]) requires sum.len() == addend.len() { for i in 0..sum.len() { sum[i] = sum[i] + addend[i] } }
 
-pub fn copy(mut to: [f32], from: [f32]) requires to.len() == from.len() { for i in 0..to.len() { to[i] = from[i] } }
+pub fn copy_to(mut to: [f32], from: [f32]) requires to.len() == from.len() { for i in 0..to.len() { to[i] = from[i] } }
 
-/// Four tokens' questions against two tokens' keys, all of d numbers: eight sums at once.
-pub fn dot_eight(queries: [f32], query_step: u64, keys: [f32], key_step: u64, head_size: u64) -> [f32; 8] {
+pub fn dot_four_by_two(queries: [f32], query_step: u64, keys: [f32], key_step: u64, head_size: u64) -> [f32; 8] {
     let (q0, q1, q2, q3) = (queries[0..head_size], queries[query_step..query_step + head_size], queries[2 * query_step..2 * query_step + head_size], queries[3 * query_step..3 * query_step + head_size])
     let (k0, k1) = (keys[0..head_size], keys[key_step..key_step + head_size])
     let z = std.simd.f32x8.splat(0.0f32)
@@ -255,8 +244,7 @@ pub fn dot_eight(queries: [f32], query_step: u64, keys: [f32], key_step: u64, he
     [std.simd.f32x8.reduce_add(a), std.simd.f32x8.reduce_add(b), std.simd.f32x8.reduce_add(c), std.simd.f32x8.reduce_add(e), std.simd.f32x8.reduce_add(f), std.simd.f32x8.reduce_add(g), std.simd.f32x8.reduce_add(h), std.simd.f32x8.reduce_add(i)]
 }
 
-/// Adds four tokens' values to o, each by its share.
-pub fn mix_four(mut output: [f32], shares: [f32], values: [f32], value_step: u64) requires shares.len() == 4 {
+pub fn add_four_weighted(mut output: [f32], shares: [f32], values: [f32], value_step: u64) requires shares.len() == 4 {
     let head_size = output.len()
     let (v0, v1, v2, v3) = (values[0..head_size], values[value_step..value_step + head_size], values[2 * value_step..2 * value_step + head_size], values[3 * value_step..3 * value_step + head_size])
     let (p0, p1, p2, p3) = (std.simd.f32x8.splat(shares[0]), std.simd.f32x8.splat(shares[1]), std.simd.f32x8.splat(shares[2]), std.simd.f32x8.splat(shares[3]))
@@ -269,14 +257,13 @@ pub fn mix_four(mut output: [f32], shares: [f32], values: [f32], value_step: u64
     }
 }
 
-/// The place of a token: turn each pair of numbers by an angle that grows with the place.
-pub fn turn(mut x: [f32], angles: [f32], heads: u64, head_size: u64) {
+pub fn rotate_heads(mut x: [f32], angles: [f32], heads: u64, head_size: u64) {
     for head in 0..x.len() / head_size {
-        turn_one(mut x[head * head_size..head * head_size + head_size], angles[head / heads * head_size..head / heads * head_size + head_size])
+        rotate(mut x[head * head_size..head * head_size + head_size], angles[head / heads * head_size..head / heads * head_size + head_size])
     }
 }
 
-pub fn turn_one(mut head: [f32], angles: [f32]) {
+pub fn rotate(mut head: [f32], angles: [f32]) {
     let half_size = head.len() / 2
     for i in 0..half_size {
         let (p, q, c, s) = (head[i], head[half_size + i], angles[i], angles[half_size + i])
@@ -285,7 +272,7 @@ pub fn turn_one(mut head: [f32], angles: [f32]) {
     }
 }
 
-pub fn angles(position_count: u64, head_size: u64, base: f64) -> Vec<f32> {
+pub fn rotation_angles(position_count: u64, head_size: u64, base: f64) -> Vec<f32> {
     let cosines_then_sines: Vec<f32> = Vec.filled(position_count * head_size, 0.0f32)
     for i in 0..head_size / 2 {
         let frequency = base.pow(-2.0 * i.to_f64() / head_size.to_f64())
@@ -300,11 +287,8 @@ pub fn angles(position_count: u64, head_size: u64, base: f64) -> Vec<f32> {
 
 priv const TOKENS_PER_CHUNK: u64 = 16
 
-/// Each token looks at the others within the window and takes in some of their values.
-/// Sixteen tokens at a time share each stretch of 16 keys, while it lies in the nearest memory.
-/// Tokens outside the window, and the empty places that fill up the last four, get no share.
 pub fn attend(queries: [f32], keys: [f32], values: [f32], token_count: u64, heads: u64, key_heads: u64, head_size: u64, window: u64, mut output: [f32], on_one_worker: bool = false) needs { std.tasks.Tasks } {
-    chunks(mut output[0..token_count * heads * head_size], TOKENS_PER_CHUNK * heads * head_size, on_one_worker) { chunk, mut chunk_output =>
+    for_each_chunk(mut output[0..token_count * heads * head_size], TOKENS_PER_CHUNK * heads * head_size, on_one_worker) { chunk, mut chunk_output =>
         let first_token = chunk * TOKENS_PER_CHUNK
         let chunk_tokens = chunk_output.len() / (heads * head_size)
         let first_key = if first_token > window { (first_token - window) / 4 * 4 } else { 0 }
@@ -321,7 +305,7 @@ pub fn attend(queries: [f32], keys: [f32], values: [f32], token_count: u64, head
                     let query_start = ((first_token + group * 4) * heads + head) * head_size
                     let key = key_block
                     while key + 2 <= key_block_end {
-                        let x = dot_eight(queries[query_start..], heads * head_size, keys[((first_key + key) * key_heads + key_head) * head_size..], key_heads * head_size, head_size)
+                        let x = dot_four_by_two(queries[query_start..], heads * head_size, keys[((first_key + key) * key_heads + key_head) * head_size..], key_heads * head_size, head_size)
                         for i in 0..4 {
                             scores[(group * 4 + i) * score_width + key] = x[i]
                             scores[(group * 4 + i) * score_width + key + 1] = x[i + 4]
@@ -340,7 +324,7 @@ pub fn attend(queries: [f32], keys: [f32], values: [f32], token_count: u64, head
                 let position = first_token + token
                 let window_start = if position > first_key + window { position - window - first_key } else { 0 }
                 let window_end = if position + window + 1 < end_key { position + window + 1 - first_key } else { end_key - first_key }
-                share(mut scores[token * score_width..token * score_width + score_width], window_start, window_end)
+                softmax_within(mut scores[token * score_width..token * score_width + score_width], window_start, window_end)
             }
             key_block = 0
             while key_block < score_width {
@@ -348,7 +332,7 @@ pub fn attend(queries: [f32], keys: [f32], values: [f32], token_count: u64, head
                     let output_start = (token * heads + head) * head_size
                     let key = key_block
                     while key < key_block + 16 && key + 4 <= score_width {
-                        if first_key + key + 4 <= token_count { mix_four(mut chunk_output[output_start..output_start + head_size], scores[token * score_width + key..token * score_width + key + 4], values[((first_key + key) * key_heads + key_head) * head_size..], key_heads * head_size) } else {
+                        if first_key + key + 4 <= token_count { add_four_weighted(mut chunk_output[output_start..output_start + head_size], scores[token * score_width + key..token * score_width + key + 4], values[((first_key + key) * key_heads + key_head) * head_size..], key_heads * head_size) } else {
                             for j in first_key + key..token_count { for i in 0..head_size { chunk_output[output_start + i] = chunk_output[output_start + i] + scores[token * score_width + j - first_key] * values[(j * key_heads + key_head) * head_size + i] } }
                         }
                         key = key + 4
@@ -360,8 +344,7 @@ pub fn attend(queries: [f32], keys: [f32], values: [f32], token_count: u64, head
     }
 }
 
-/// Scores to shares that add up to one, for the places from a to z; the others get none.
-priv fn share(mut scores: [f32], start: u64, end: u64) {
+priv fn softmax_within(mut scores: [f32], start: u64, end: u64) {
     let groups = (end - start) / 8
     let tail = start + groups * 8
     let highest = -1.0e30f32

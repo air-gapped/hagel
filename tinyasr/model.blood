@@ -100,7 +100,7 @@ fn Model.new_memory(model: Model, weights: [u8], language: u64) -> Memory {
 fn Model.token_vector(model: Model, weights: [u8], id: u32) -> Vec<f32> {
     let width = model.decoder_width
     let row_at = id.to_u64() * width
-    let scale = hagel.real(weights, model.embedding_scales_at + 4 * id.to_u64())
+    let scale = hagel.read_f32(weights, model.embedding_scales_at + 4 * id.to_u64())
     let vector = Vec.with_capacity<f32>(width)
     for i in 0..width { vector.push(weights[model.embedding_at + row_at + i].to_i8().to_f32() * scale) }
     vector
@@ -108,7 +108,7 @@ fn Model.token_vector(model: Model, weights: [u8], id: u32) -> Vec<f32> {
 
 fn Lstm.step(layer: Lstm, weights: [u8], input: [f32], mut hidden: Vec<f32>, mut cell: Vec<f32>) {
     let gates = layer.from_input.apply_here(weights, input, 1)
-    hagel.add(mut gates, layer.from_hidden.apply_here(weights, hidden, 1))
+    hagel.add_to(mut gates, layer.from_hidden.apply_here(weights, hidden, 1))
     lstm_step(mut gates, mut hidden, mut cell)
 }
 
@@ -124,8 +124,8 @@ fn Model.context_vector(model: Model, weights: [u8], context: [u32]) -> Vec<f32>
     for step in 0..second.kernel { first.append_copy(grouped_conv_relu(model.context_conv.bytes(weights), rows[step * width..(step + first_kernel) * width], width, first_kernel)) }
     let mixed = Vec.with_capacity<f32>(width)
     for channel in 0..width {
-        let sum = hagel.real(weights, second.depthwise_bias.at + 4 * channel)
-        for step in 0..second.kernel { sum += hagel.real(weights, second.depthwise_weights.at + 4 * (channel * second.kernel + step)) * first[step * width + channel] }
+        let sum = hagel.read_f32(weights, second.depthwise_bias.at + 4 * channel)
+        for step in 0..second.kernel { sum += hagel.read_f32(weights, second.depthwise_weights.at + 4 * (channel * second.kernel + step)) * first[step * width + channel] }
         mixed.push(sum)
     }
     let values_and_gates = second.input.apply_here(weights, mixed, 1)
@@ -165,7 +165,7 @@ fn grouped_conv_relu(weights: [u8], rows: [f32], channels: u64, taps: u64) -> Ve
 fn Model.decode(model: Model, weights: [u8], context: [u32], hidden: [f32], language: u64) -> Vec<f32> {
     let decoded = model.context_vector(weights, context)
     if model.lstm is .Some(layer) { tinyasr.num.add_scaled(mut decoded, layer.gate, layer.proj.apply_here(weights, hidden, 1)) }
-    if language < model.decoder_language.len() { hagel.add(mut decoded, model.decoder_language[language].to_floats(weights)) }
+    if language < model.decoder_language.len() { hagel.add_to(mut decoded, model.decoder_language[language].to_floats(weights)) }
     model.joiner_decoder.apply_here(weights, decoded, 1)
 }
 
@@ -206,7 +206,7 @@ fn Model.add_waiting_tokens(model: Model, weights: [u8], mut hypotheses: Vec<Hyp
         for i in waiting { hidden.append_copy(hypotheses[i].memory.hidden) }
         let gates = Vec.new<f32>()
         for i in waiting { tinyasr.num.append(mut gates, seen.product_of(weights, model, layer, hypotheses[i].tokens[hypotheses[i].tokens.len() - 1].id)) }
-        hagel.add(mut gates, layer.from_hidden.apply_here(weights, hidden, count))
+        hagel.add_to(mut gates, layer.from_hidden.apply_here(weights, hidden, count))
         hidden.clear()
         let gates_width = 4 * layer.hidden
         for row in 0..count {
@@ -219,7 +219,7 @@ fn Model.add_waiting_tokens(model: Model, weights: [u8], mut hypotheses: Vec<Hyp
     let width = model.decoder_width
     for row in 0..count {
         let language = hypotheses[waiting[row]].memory.language
-        if language < model.decoder_language.len() { hagel.add(mut decoded[row * width..(row + 1) * width], model.decoder_language[language].to_floats(weights)) }
+        if language < model.decoder_language.len() { hagel.add_to(mut decoded[row * width..(row + 1) * width], model.decoder_language[language].to_floats(weights)) }
     }
     let projected = model.joiner_decoder.apply_here(weights, decoded, count)
     let projected_width = projected.len() / count
@@ -255,7 +255,7 @@ fn joiner_inputs(encoded: [f32], hypotheses: [Hypothesis]) -> Vec<f32> {
     for hypothesis in hypotheses {
         let at = joined.len()
         tinyasr.num.append(mut joined, encoded)
-        hagel.add(mut joined[at..at + encoded.len()], hypothesis.memory.decoded)
+        hagel.add_to(mut joined[at..at + encoded.len()], hypothesis.memory.decoded)
     }
     tinyasr.num.tanh_each(mut joined)
     joined
@@ -280,7 +280,7 @@ fn Model.greedy_search(model: Model, weights: [u8], should_stop: || -> bool, enc
     while frame < frames {
         if frame % 16 == 0 && should_stop() { return Vec.new() }
         let joined = projected[frame * width..(frame + 1) * width].to_vec()
-        hagel.add(mut joined, memory.decoded)
+        hagel.add_to(mut joined, memory.decoded)
         tinyasr.num.tanh_each(mut joined)
         let logits = model.outputs[language].linear.apply_here(weights, joined, 1)
         let best = first_largest_from(logits, 0)
@@ -523,7 +523,7 @@ pub fn Model.encode(model: Model, weights: [u8], fbank: tinyasr.fbank.Fbank, sho
 
 pub fn add_to_each_row(mut rows: [f32], vector: [f32]) {
     let width = vector.len()
-    for i in 0..rows.len() / width { hagel.add(mut rows[i * width..(i + 1) * width], vector) }
+    for i in 0..rows.len() / width { hagel.add_to(mut rows[i * width..(i + 1) * width], vector) }
 }
 
 /// The same from the encoder's rows.

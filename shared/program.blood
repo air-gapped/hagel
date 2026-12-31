@@ -23,6 +23,6 @@ const TRAILING_LENGTH_BYTES: u64 = 8
 pub fn last_model_range(file: [u8]) -> (u64, u64) {
     if file.len() < TRAILING_LENGTH_BYTES { return (0, 0) }
     let end = file.len() - TRAILING_LENGTH_BYTES
-    let model_bytes = le(file, end, TRAILING_LENGTH_BYTES)
+    let model_bytes = read_le(file, end, TRAILING_LENGTH_BYTES)
     if model_bytes > end { (0, 0) } else { (end - model_bytes, end) }
 }

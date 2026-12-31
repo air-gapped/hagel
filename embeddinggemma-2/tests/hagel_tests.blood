@@ -166,7 +166,7 @@ test "token numbers must begin and end as the model's own do" {
 struct Shown { file: str, before: str, after: str, embedding: Vec<f32> }
 
 /// Both model files, one after the other, as they lie in a program built with media.
-fn both() -> (Vec<u8>, hagel.Model) needs { std.sys.Fs } fails { hagel.WrongTensor, std.sys.IoError } {
+fn both() -> (Vec<u8>, hagel.Model) needs { std.sys.Fs } fails { hagel.UnsupportedTensor, std.sys.IoError } {
     let b = std.sys.Fs.read(MODEL)?
     let text = b.len()
     b.append_move(std.sys.Fs.read("models/mmproj-embeddinggemma-2-Q8_0.gguf")?)
@@ -187,7 +187,7 @@ fn message(parts: Vec<str>) -> str { "{\"input\":[{\"role\":\"user\",\"content\"
 // embeddinggemma-2/tests/pictures.json holds the answers of Google's own code (2026-12-30): google/embeddinggemma-2 at f9972ac in float32,
 // transformers 5.27.1, torch 2.16.0, Pillow 13.0.0; AutoProcessor as it comes, AutoModel, mean over all tokens, length one.
 /// How near hagel's answer for one of them is to Google's: 1 is the same.
-fn nearness(which: u64, tokens: u64) -> f32 needs { hagel.Decoder, LocalHost, hagel.Media, std.sys.Fs, std.tasks.Tasks, std.test.Asserts } fails { hagel.WrongTensor, std.sys.IoError, std.Malformed, std.json.Bad } {
+fn nearness(which: u64, tokens: u64) -> f32 needs { hagel.Decoder, LocalHost, hagel.Media, std.sys.Fs, std.tasks.Tasks, std.test.Asserts } fails { hagel.UnsupportedTensor, std.sys.IoError, std.Malformed, std.json.Bad } {
     let (b, m) = both()?
     let t = open_tokens(b, m)
     let known = std.json.decode<Vec<Shown>>(std.sys.Fs.read_text("embeddinggemma-2/tests/pictures.json")?)?
@@ -447,7 +447,7 @@ test "the program finds the models at its end, and never takes a text-only file 
     assert find_models(media) == Place { from: 7, to: 24, media_at: 8 }
     let nothing = Place { from: 0, to: 0, media_at: 0 }
     // No file is so long that its length reads as the mark, and a length larger than the file is refused.
-    assert hagel.le(std.bytes.of_str(MEDIA_MARK), 0, 8) > 1 << 60
+    assert hagel.read_le(std.bytes.of_str(MEDIA_MARK), 0, 8) > 1 << 60
     for n in 0..24u64 { assert find_models(media[media.len() - n..]) == nothing || n == 0 }
     for (a, c) in [(0u64, 9u64), (8u64, 0u64), (9000u64, 9u64), (8u64, 9000u64), (std.u64.MAX, 9u64), (std.u64.MAX, std.u64.MAX)] {
         let bad: Vec<u8> = b"programGGUFtextGGUFmedia".to_vec()
@@ -537,5 +537,5 @@ test "opening a GGUF refuses an unsupported kind of number" {
     b.push_u32_le(2u32)
     b.push_u64_le(0u64)
     let opened = try hagel.open_model(b)
-    assert opened is .Err(hagel.WrongTensor { name, type_id }) && name == "weight" && type_id == 2
+    assert opened is .Err(hagel.UnsupportedTensor { name, type_id }) && name == "weight" && type_id == 2
 }

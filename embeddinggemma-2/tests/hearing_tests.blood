@@ -22,7 +22,7 @@ test "audio clipping changes the input to the product and then its output" {
         x[0] = 9.0f32
         x[32] = -9.0f32
         let y: Vec<f32> = Vec.filled(32, 0.0f32)
-        let room = hagel.Room.new(2, 32)
+        let room = hagel.MultiplyScratch.new(2, 32)
         audio_clamped_multiply(bytes, m, "test_audio", mut x, 2, mut room, mut y)
         assert x[0] == 3.0f32 && x[32] == -2.0f32
         assert y[0] == 5.0f32 && y[1] == -3.0f32

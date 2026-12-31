@@ -191,7 +191,7 @@ pub fn add_tap_sums(mut out: [f32], weights: [u8], rows: [f32], taps: u64) {
     }
     while channel < channels {
         let sum = out[channel]
-        for tap in 0..taps { sum += hagel.real(used_weights, 4 * (tap * channels + channel)) * used_rows[tap * channels + channel] }
+        for tap in 0..taps { sum += hagel.read_f32(used_weights, 4 * (tap * channels + channel)) * used_rows[tap * channels + channel] }
         out[channel] = sum
         channel += 1
     }
@@ -204,7 +204,7 @@ fn add_linear(weights: [u8], mut rows: [f32], frames: u64, input: [f32], linear:
     let block_frames = tinyasr.par.rows_per_block(frames, frames * inputs * channels)
     std.tasks.par_for_chunks_mut(mut rows, block_frames * channels, { block: u64, mut part: [f32] => {
         let part_frames = part.len() / channels
-        hagel.add(mut part, linear.apply_here(weights, input[block * block_frames * inputs..(block * block_frames + part_frames) * inputs], part_frames))
+        hagel.add_to(mut part, linear.apply_here(weights, input[block * block_frames * inputs..(block * block_frames + part_frames) * inputs], part_frames))
     } })
 }
 
@@ -215,7 +215,7 @@ fn FeedForward.add_to(feed_forward: FeedForward, weights: [u8], mut rows: [f32],
         let part_frames = part.len() / channels
         let hidden = feed_forward.input.apply_here(weights, part, part_frames)
         tinyasr.num.swoosh_l(mut hidden)
-        hagel.add(mut part, feed_forward.output.apply_here(weights, hidden, part_frames))
+        hagel.add_to(mut part, feed_forward.output.apply_here(weights, hidden, part_frames))
     } })
 }
 
@@ -306,7 +306,7 @@ fn Conv.add_to(conv: Conv, weights: [u8], mut rows: [f32], frames: u64) needs { 
     std.tasks.par_for_chunks_mut(mut padded[side * channels..(side + frames) * channels], block_frames * channels, { block: u64, mut part: [f32] => {
         for frame in 0..part.len() / channels {
             let gated = projected[(block * block_frames + frame) * 2 * channels..(block * block_frames + frame + 1) * 2 * channels]
-            hagel.copy(mut part[frame * channels..(frame + 1) * channels], gated[channels..2 * channels])
+            hagel.copy_to(mut part[frame * channels..(frame + 1) * channels], gated[channels..2 * channels])
             tinyasr.num.sigmoid_each(mut part[frame * channels..(frame + 1) * channels])
             tinyasr.num.multiply_each(mut part[frame * channels..(frame + 1) * channels], gated[0..channels])
         }
@@ -323,27 +323,27 @@ fn Conv.add_to(conv: Conv, weights: [u8], mut rows: [f32], frames: u64) needs { 
         let chunk_sums = Vec.filled<f32>(channels, 0.0)
         for row in 0..part_frames {
             let frame = block * block_frames + row
-            hagel.copy(mut sums[row * channels..(row + 1) * channels], causal_bias)
+            hagel.copy_to(mut sums[row * channels..(row + 1) * channels], causal_bias)
             add_tap_sums(mut sums[row * channels..(row + 1) * channels], conv.causal_weights.bytes(weights), padded[frame * channels..(frame + causal_taps) * channels], causal_taps)
             // a second kernel, centred, sees this chunk alone; the chunk's edges count more
             let first_tap = if frame < side { side - frame } else { 0 }
             let end_tap = if frames + side - frame < kernel { frames + side - frame } else { kernel }
-            hagel.copy(mut chunk_sums[0..channels], chunk_bias)
+            hagel.copy_to(mut chunk_sums[0..channels], chunk_bias)
             add_tap_sums(mut chunk_sums, conv.chunk_weights.bytes(weights)[4 * first_tap * channels..4 * end_tap * channels], inside[(frame + first_tap - side) * channels..(frame + end_tap - side) * channels], end_tap - first_tap)
             let left_scales = if frames < kernel || frame < kernel { edge_scales[frame * channels * 4..(frame + 1) * channels * 4] } else { edge_scales[0..0] }
             let right_scales = if frames < kernel { edge_scales[(kernel + kernel - frames + frame) * channels * 4..(kernel + kernel - frames + frame + 1) * channels * 4] } else if frame >= frames - kernel { edge_scales[(kernel + frame - (frames - kernel)) * channels * 4..(kernel + frame - (frames - kernel) + 1) * channels * 4] } else { edge_scales[0..0] }
             add_with_edge_scales(mut sums[row * channels..(row + 1) * channels], chunk_sums, left_scales, right_scales)
         }
         tinyasr.num.swoosh_r(mut sums)
-        hagel.add(mut part, conv.output.apply_here(weights, sums, part_frames))
+        hagel.add_to(mut part, conv.output.apply_here(weights, sums, part_frames))
     } })
 }
 
 /// a += b * (1 + left + right), either side being maybe empty.
 fn add_with_edge_scales(mut sums: [f32], chunk_sums: [f32], left_scales: [u8], right_scales: [u8]) {
     for channel in 0..sums.len() {
-        let left: f32 = if left_scales.len() > 0 { hagel.real(left_scales, channel * 4) } else { 0.0 }
-        let right: f32 = if right_scales.len() > 0 { hagel.real(right_scales, channel * 4) } else { 0.0 }
+        let left: f32 = if left_scales.len() > 0 { hagel.read_f32(left_scales, channel * 4) } else { 0.0 }
+        let right: f32 = if right_scales.len() > 0 { hagel.read_f32(right_scales, channel * 4) } else { 0.0 }
         sums[channel] += chunk_sums[channel] * (1.0 + left + right)
     }
 }
@@ -432,7 +432,7 @@ fn conv_3x3(weights: [u8], swash: bool, image: [f32], frames: u64, bands: u64, c
                     let band_at = band * band_stride
                     let first_tap = if band_at < band_padding { band_padding - band_at } else { 0 }
                     let end_tap = if band_at + 3 > bands + band_padding { bands + band_padding - band_at } else { 3 }
-                    hagel.copy(mut columns[column_at + (tap * 3 + first_tap) * channels_in..column_at + (tap * 3 + end_tap) * channels_in], line[(band_at + first_tap - band_padding) * channels_in..(band_at + end_tap - band_padding) * channels_in])
+                    hagel.copy_to(mut columns[column_at + (tap * 3 + first_tap) * channels_in..column_at + (tap * 3 + end_tap) * channels_in], line[(band_at + first_tap - band_padding) * channels_in..(band_at + end_tap - band_padding) * channels_in])
                 }
             }
         }
@@ -482,7 +482,7 @@ fn ConvFrontEnd.convnext(embed: ConvFrontEnd, weights: [u8], rows: [f32], padded
         let hidden = embed.pointwise1.apply_here(weights, sums, part_frames * BANDS_LEFT)
         if embed.swash { tinyasr.num.swash(mut hidden) } else { tinyasr.num.swoosh_l(mut hidden) }
         embed.pointwise2.apply_into(weights, hidden, part_frames * BANDS_LEFT, mut part)
-        hagel.add(mut part, rows[(3 + block * block_frames) * row_size..(3 + block * block_frames + part_frames) * row_size])
+        hagel.add_to(mut part, rows[(3 + block * block_frames) * row_size..(3 + block * block_frames + part_frames) * row_size])
     } })
     out
 }
@@ -533,7 +533,7 @@ pub fn Zipformer.encode(zip: Zipformer, weights: [u8], should_stop: || -> bool, 
             // cut, or filled with zeros, to this stack's width
             let shared_width = if width < current_width { width } else { current_width }
             let resized = Vec.filled<f32>(frames * width, 0.0)
-            for frame in 0..frames { hagel.copy(mut resized[frame * width..frame * width + shared_width], rows[frame * current_width..frame * current_width + shared_width]) }
+            for frame in 0..frames { hagel.copy_to(mut resized[frame * width..frame * width + shared_width], rows[frame * current_width..frame * current_width + shared_width]) }
             rows = resized
             current_width = width
         }
@@ -549,7 +549,7 @@ pub fn Zipformer.encode(zip: Zipformer, weights: [u8], should_stop: || -> bool, 
         index -= 1
         let width = zip.stacks[index].channels
         if width <= filled { continue }
-        for frame in 0..frames { hagel.copy(mut full[frame * output_width + filled..frame * output_width + width], stack_outputs[index][frame * width + filled..(frame + 1) * width]) }
+        for frame in 0..frames { hagel.copy_to(mut full[frame * output_width + filled..frame * output_width + width], stack_outputs[index][frame * width + filled..(frame + 1) * width]) }
         filled = width
     }
     downsample(full, frames, output_width, zip.output_shares)

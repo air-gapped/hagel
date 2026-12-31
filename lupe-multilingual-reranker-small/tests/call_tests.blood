@@ -1,6 +1,6 @@
 namespace lupe
 
-fn call(body: [u8]) -> hagel.CallResult needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, hagel.WrongTensor } {
+fn call(body: [u8]) -> hagel.CallResult needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, hagel.UnsupportedTensor } {
     let b = std.sys.Fs.read("models/lupe-multilingual-reranker-small-Q8_0.gguf")?
     let m = hagel.open_model(b)?
     answer(b, m, open_tokens(b, m), "/v2/rerank", body, 1, { _ => true }, { => false })

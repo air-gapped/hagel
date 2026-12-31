@@ -6,19 +6,19 @@ const FIRST_TOKEN: u32 = 2
 const LAST_TOKEN: u32 = 1
 
 fn open_tokens(model_file: [u8], model: hagel.Model) -> Tokens {
-    let (word_table, merge_table, byte_ids) = hagel.open_bpe(model_file, model)
+    let (word_table, merge_table, byte_ids) = hagel.build_bpe_tables(model_file, model)
     Tokens { word_table, merge_table, byte_ids }
 }
 
 @inline
-fn place(model_file: [u8], table: [u32], piece_positions: [u64], key: [u8]) -> u64 { hagel.place(model_file, table, piece_positions, key) }
+fn place(model_file: [u8], table: [u32], piece_positions: [u64], key: [u8]) -> u64 { hagel.find_slot(model_file, table, piece_positions, key) }
 @inline
-fn join_word(model_file: [u8], tokens: Tokens, model: hagel.Model, text: [u8], mut ids: Vec<u32>) { hagel.join_word(model_file, model, tokens.word_table, tokens.merge_table, tokens.byte_ids, text, mut ids) }
+fn join_word(model_file: [u8], tokens: Tokens, model: hagel.Model, text: [u8], mut ids: Vec<u32>) { hagel.append_word_tokens(model_file, model, tokens.word_table, tokens.merge_table, tokens.byte_ids, text, mut ids) }
 
 // No piece in Gemma's list goes on past a letter and a space, save "> </", so words can be read one by one.
 fn starts_word_no_piece_crosses(text: [u8], offset: u64) -> bool {
-    if offset < 3 || offset + 3 > text.len() || !hagel.is_space(text, offset) { return false }
-    let (after_space, after_greater_than) = (hagel.is_space(text, offset - 3), text[offset - 1] == '>')
+    if offset < 3 || offset + 3 > text.len() || !hagel.is_space_mark(text, offset) { return false }
+    let (after_space, after_greater_than) = (hagel.is_space_mark(text, offset - 3), text[offset - 1] == '>')
     !after_space && !after_greater_than
 }
 
@@ -30,7 +30,7 @@ fn tokenize(model_file: [u8], tokens: Tokens, model: hagel.Model, raw: [u8]) -> 
 }
 
 fn add_text(model_file: [u8], tokens: Tokens, model: hagel.Model, raw: [u8], mut ids: Vec<u32>) {
-    let text = hagel.space_marks(raw)
+    let text = hagel.mark_spaces(raw)
     let word_start = 0u64
     while word_start < text.len() {
         let is_newline_run = text[word_start] == '\n'

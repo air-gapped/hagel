@@ -113,7 +113,7 @@ test "the same film by address and in the call gives the same embedding" {
     }
 }
 
-fn compare_film(traffic_lock: std.sync.Mutex<hagel.Traffic>) needs { hagel.Decoder, LocalHost, hagel.LocalIO, hagel.Media, std.tasks.Tasks, std.sys.Host, std.test.Asserts } fails { std.sys.IoError, hagel.WrongTensor } {
+fn compare_film(traffic_lock: std.sync.Mutex<hagel.Traffic>) needs { hagel.Decoder, LocalHost, hagel.LocalIO, hagel.Media, std.tasks.Tasks, std.sys.Host, std.test.Asserts } fails { std.sys.IoError, hagel.UnsupportedTensor } {
     let path = test_ffmpeg()
     if path.len() == 0 { std.sys.Stdio.eprintln("SKIP film by address: no static ffmpeg"); return }
     let root = std.sys.Fs.resolve("embeddinggemma-2/tests/video")?
@@ -214,7 +214,7 @@ test "picture and sound by address keep the same slots as inline" {
     }
 }
 
-fn still_sound_case(traffic_lock: std.sync.Mutex<hagel.Traffic>) needs { LocalHost, hagel.LocalIO, hagel.Media, hagel.Decoder, std.sys.Host, std.tasks.Tasks, std.test.Asserts } fails { hagel.NoMedia, std.sys.IoError, hagel.Refusal, hagel.WrongTensor, std.json.Bad, hagel.NoRoom } {
+fn still_sound_case(traffic_lock: std.sync.Mutex<hagel.Traffic>) needs { LocalHost, hagel.LocalIO, hagel.Media, hagel.Decoder, std.sys.Host, std.tasks.Tasks, std.test.Asserts } fails { hagel.NoMedia, std.sys.IoError, hagel.Refusal, hagel.UnsupportedTensor, std.json.Bad, hagel.NoRoom } {
     let root = std.sys.Fs.resolve("embeddinggemma-2/tests")?
     let folder = LocalHost.folder(root)
     defer LocalHost.close(folder)

@@ -144,7 +144,7 @@ fn FeedForward.add_to(feed_forward: FeedForward, weights: [u8], mut rows: [f32],
         let part_frames = part.len() / width
         let hidden = feed_forward.input.apply_here(weights, part, part_frames)
         tinyasr.num.silu(mut hidden)
-        hagel.add(mut part, feed_forward.output.apply_here(weights, hidden, part_frames))
+        hagel.add_to(mut part, feed_forward.output.apply_here(weights, hidden, part_frames))
     } })
 }
 
@@ -153,7 +153,7 @@ fn add_running_mean(mut target: [f32], rows: [f32], mean_weights: [f32]) {
     let width = mean_weights.len()
     let running_sum = Vec.filled<f32>(width, 0.0)
     for row in 0..rows.len() / width {
-        hagel.add(mut running_sum, rows[row * width..(row + 1) * width])
+        hagel.add_to(mut running_sum, rows[row * width..(row + 1) * width])
         let per_frame: f32 = 1.0 / (row + 1).to_f32()
         for channel in 0..width { target[row * width + channel] += running_sum[channel] * per_frame * mean_weights[channel] }
     }
@@ -189,7 +189,7 @@ fn Conv.add_to(conv: Conv, weights: [u8], mut rows: [f32], frames: u64) needs { 
             tinyasr.num.multiply_each(mut gated[row * channels..(row + 1) * channels], gate)
         }
         tinyasr.num.silu(mut gated)
-        hagel.add(mut part, conv.output.apply_here(weights, gated, part_frames))
+        hagel.add_to(mut part, conv.output.apply_here(weights, gated, part_frames))
     } })
 }
 
@@ -224,7 +224,7 @@ fn Attention.add_to(attention: Attention, weights: [u8], before: [f32], mut rows
     for frame in 0..frames { for head in 0..heads { tinyasr.num.append(mut mixed, by_head[(head * frames + frame) * attention.value_width..(head * frames + frame + 1) * attention.value_width]) } }
     add_running_mean(mut mixed, values, attention.mean_weights.to_floats(weights))
     tinyasr.num.multiply_each(mut mixed, gates)
-    hagel.add(mut rows, attention.output.apply_parallel(weights, mixed, frames))
+    hagel.add_to(mut rows, attention.output.apply_parallel(weights, mixed, frames))
 }
 
 /// What head `hh` takes from the values: t x vd.
@@ -244,7 +244,7 @@ fn Attention.write_head(attention: Attention, head: u64, queries_keys_positions:
             let first_distance = channel * distances + frames - 1 - query
             tinyasr.num.add_scaled(mut position_scores, queries_keys_positions[query * projected_width + 2 * queries_width + head * position_width + channel], head_positions[first_distance..first_distance + frames])
         }
-        hagel.add(mut attention_scores[query * frames..(query + 1) * frames], position_scores)
+        hagel.add_to(mut attention_scores[query * frames..(query + 1) * frames], position_scores)
         tinyasr.num.softmax(mut attention_scores[query * frames..(query + 1) * frames])
     }
     tinyasr.linear.FloatMatrix.from_cols_at(values, attention.heads * attention.value_width, head * attention.value_width, frames, attention.value_width).apply_into(b"", attention_scores, frames, [], mut out)
@@ -275,7 +275,7 @@ fn Stack.forward(stack: Stack, weights: [u8], mut rows: [f32], frames: u64, shou
         stack.layers[index].forward(weights, mut inside, inner_frames, basis)
         tinyasr.num.add_scaled(mut sum, stack.residual[index + 1], inside)
     }
-    hagel.add(mut rows, stack.back.apply_parallel(weights, sum, inner_frames))
+    hagel.add_to(mut rows, stack.back.apply_parallel(weights, sum, inner_frames))
     true
 }
 

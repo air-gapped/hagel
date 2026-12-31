@@ -20,7 +20,7 @@ const HALF_STEP: f32 = 0.5
 
 fn audio_matrix(model_file: [u8], tensor: hagel.Tensor) -> Vec<f32> {
     let values: Vec<f32> = Vec.with_capacity(tensor.columns * tensor.rows)
-    for i in 0..tensor.columns * tensor.rows { values.push(hagel.real(model_file, tensor.offset + i * 4)) }
+    for i in 0..tensor.columns * tensor.rows { values.push(hagel.read_f32(model_file, tensor.offset + i * 4)) }
     values
 }
 
@@ -28,11 +28,11 @@ fn clamp_all(mut values: [f32], low: f32, high: f32) {
     for i in 0..values.len() { values[i] = std.num.clamp(values[i], low, high) }
 }
 
-fn audio_number(model_file: [u8], model: hagel.Model, name: str) -> f32 { hagel.real(model_file, model.tensors[model.find(name)].offset) }
+fn audio_number(model_file: [u8], model: hagel.Model, name: str) -> f32 { hagel.read_f32(model_file, model.tensors[model.tensor_index(name)].offset) }
 
-fn audio_clamped_multiply(model_file: [u8], model: hagel.Model, name: str, mut input: [f32], row_count: u64, mut multiply_scratch: hagel.Room, mut output: [f32]) needs { std.tasks.Tasks } {
+fn audio_clamped_multiply(model_file: [u8], model: hagel.Model, name: str, mut input: [f32], row_count: u64, mut multiply_scratch: hagel.MultiplyScratch, mut output: [f32]) needs { std.tasks.Tasks } {
     clamp_all(mut input, audio_number(model_file, model, "$name.input_min"), audio_number(model_file, model, "$name.input_max"))
-    hagel.times(model_file, model.tensors[model.find("$name.weight")], input, row_count, mut multiply_scratch, mut output)
+    hagel.multiply_matrix(model_file, model.tensors[model.tensor_index("$name.weight")], input, row_count, mut multiply_scratch, mut output)
     clamp_all(mut output, audio_number(model_file, model, "$name.output_min"), audio_number(model_file, model, "$name.output_max"))
 }
 
@@ -118,21 +118,21 @@ fn audio_halve_time_and_bands(input: [f32], bins: u64, channels: u64, weight: [f
     output
 }
 
-fn audio_embed_spectrum(model_file: [u8], model: hagel.Model, spectrum: [f32], mut multiply_scratch: hagel.Room) -> Vec<f32> needs { std.tasks.Tasks } {
+fn audio_embed_spectrum(model_file: [u8], model: hagel.Model, spectrum: [f32], mut multiply_scratch: hagel.MultiplyScratch) -> Vec<f32> needs { std.tasks.Tasks } {
     let first = audio_halve_time_and_bands(spectrum, SOUND_BAND_COUNT, 1,
-        audio_matrix(model_file, model.tensors[model.find("a.conv1d.0.weight")]),
-        hagel.numbers(model_file, model.tensors[model.find("a.conv1d.0.norm.weight")]))
+        audio_matrix(model_file, model.tensors[model.tensor_index("a.conv1d.0.weight")]),
+        hagel.read_f32_row(model_file, model.tensors[model.tensor_index("a.conv1d.0.norm.weight")]))
     let second = audio_halve_time_and_bands(first, SOUND_BAND_COUNT / 2, FIRST_SUBSAMPLE_CHANNELS,
-        audio_matrix(model_file, model.tensors[model.find("a.conv1d.1.weight")]),
-        hagel.numbers(model_file, model.tensors[model.find("a.conv1d.1.norm.weight")]))
+        audio_matrix(model_file, model.tensors[model.tensor_index("a.conv1d.1.weight")]),
+        hagel.read_f32_row(model_file, model.tensors[model.tensor_index("a.conv1d.1.norm.weight")]))
     let token_count = second.len() / AUDIO_WIDTH
     let hidden: Vec<f32> = Vec.filled(second.len(), 0.0f32)
-    hagel.times(model_file, model.tensors[model.find("a.input_projection.weight")], second, token_count, mut multiply_scratch, mut hidden)
+    hagel.multiply_matrix(model_file, model.tensors[model.tensor_index("a.input_projection.weight")], second, token_count, mut multiply_scratch, mut hidden)
     hidden
 }
 
 fn audio_norm(model_file: [u8], model: hagel.Model, name: str, mut values: [f32]) needs { std.tasks.Tasks } {
-    hagel.norm(mut values, AUDIO_WIDTH, hagel.numbers(model_file, model.tensors[model.find("$name.weight")]))
+    hagel.rms_norm(mut values, AUDIO_WIDTH, hagel.read_f32_row(model_file, model.tensors[model.tensor_index("$name.weight")]))
 }
 
 fn audio_clamped_norm(model_file: [u8], model: hagel.Model, name: str, mut values: [f32]) needs { std.tasks.Tasks } {
@@ -148,18 +148,18 @@ fn audio_silu(mut values: [f32]) needs { std.tasks.Tasks } {
     }
 }
 
-fn add_half_audio_feed_forward(model_file: [u8], model: hagel.Model, block: str, suffix: str, mut hidden: [f32], mut multiply_scratch: hagel.Room) needs { std.tasks.Tasks } {
+fn add_half_audio_feed_forward(model_file: [u8], model: hagel.Model, block: str, suffix: str, mut hidden: [f32], mut multiply_scratch: hagel.MultiplyScratch) needs { std.tasks.Tasks } {
     let token_count = hidden.len() / AUDIO_WIDTH
     let branch: Vec<f32> = Vec.filled(hidden.len(), 0.0f32)
     let expanded: Vec<f32> = Vec.filled(token_count * AUDIO_FEED_FORWARD_WIDTH, 0.0f32)
-    hagel.copy(mut branch, hidden)
+    hagel.copy_to(mut branch, hidden)
     audio_clamped_norm(model_file, model, "$block.ffn_norm$suffix", mut branch)
     audio_clamped_multiply(model_file, model, "$block.ffn_up$suffix", mut branch, token_count, mut multiply_scratch, mut expanded)
     audio_silu(mut expanded)
     audio_clamped_multiply(model_file, model, "$block.ffn_down$suffix", mut expanded, token_count, mut multiply_scratch, mut branch)
     audio_clamped_norm(model_file, model, "$block.ffn_post_norm$suffix", mut branch)
     for i in 0..branch.len() { branch[i] = branch[i] * HALF_STEP }
-    hagel.add(mut hidden, branch)
+    hagel.add_to(mut hidden, branch)
 }
 
 fn audio_attend(q: [f32], k: [f32], v: [f32], relative_keys: [f32], mut output: [f32]) needs { std.tasks.Tasks } {
@@ -198,21 +198,21 @@ fn audio_attend(q: [f32], k: [f32], v: [f32], relative_keys: [f32], mut output: 
     }
 }
 
-fn add_audio_attention(model_file: [u8], model: hagel.Model, block: str, positions: [f32], mut hidden: [f32], mut multiply_scratch: hagel.Room) needs { std.tasks.Tasks } {
+fn add_audio_attention(model_file: [u8], model: hagel.Model, block: str, positions: [f32], mut hidden: [f32], mut multiply_scratch: hagel.MultiplyScratch) needs { std.tasks.Tasks } {
     let token_count = hidden.len() / AUDIO_WIDTH
     let branch: Vec<f32> = Vec.filled(hidden.len(), 0.0f32)
     let clipped_input: Vec<f32> = Vec.filled(hidden.len(), 0.0f32)
     let q: Vec<f32> = Vec.filled(hidden.len(), 0.0f32)
     let k: Vec<f32> = Vec.filled(hidden.len(), 0.0f32)
     let v: Vec<f32> = Vec.filled(hidden.len(), 0.0f32)
-    hagel.copy(mut branch, hidden)
+    hagel.copy_to(mut branch, hidden)
     audio_clamped_norm(model_file, model, "$block.attn_pre_norm", mut branch)
-    hagel.copy(mut clipped_input, branch)
+    hagel.copy_to(mut clipped_input, branch)
     audio_clamped_multiply(model_file, model, "$block.attn_q", mut clipped_input, token_count, mut multiply_scratch, mut q)
-    hagel.copy(mut clipped_input, branch)
+    hagel.copy_to(mut clipped_input, branch)
     audio_clamped_multiply(model_file, model, "$block.attn_k", mut clipped_input, token_count, mut multiply_scratch, mut k)
     audio_clamped_multiply(model_file, model, "$block.attn_v", mut branch, token_count, mut multiply_scratch, mut v)
-    let softplus_of_learned_scales = hagel.numbers(model_file, model.tensors[model.find("$block.per_dim_scale.weight")])
+    let softplus_of_learned_scales = hagel.read_f32_row(model_file, model.tensors[model.tensor_index("$block.per_dim_scale.weight")])
     let q_scale = 1.0f32 / (AUDIO_HEAD_WIDTH.to_f32().sqrt() * 2.0f32.ln())
     let softplus_of_one = 1.0f32.exp().log1p()
     let k_scale = softplus_of_one / 2.0f32.ln()
@@ -222,19 +222,19 @@ fn add_audio_attention(model_file: [u8], model: hagel.Model, block: str, positio
         k[i] = k[i] * k_scale
     }
     let relative_keys: Vec<f32> = Vec.filled(positions.len(), 0.0f32)
-    hagel.times(model_file, model.tensors[model.find("$block.attn_k_rel.weight")], positions, AUDIO_LAG_COUNT, mut multiply_scratch, mut relative_keys)
+    hagel.multiply_matrix(model_file, model.tensors[model.tensor_index("$block.attn_k_rel.weight")], positions, AUDIO_LAG_COUNT, mut multiply_scratch, mut relative_keys)
     audio_attend(q, k, v, relative_keys, mut branch)
     audio_clamped_multiply(model_file, model, "$block.attn_out", mut branch, token_count, mut multiply_scratch, mut q)
     audio_clamped_norm(model_file, model, "$block.attn_post_norm", mut q)
-    hagel.add(mut hidden, q)
+    hagel.add_to(mut hidden, q)
 }
 
-fn add_audio_convolution(model_file: [u8], model: hagel.Model, block: str, mut hidden: [f32], mut multiply_scratch: hagel.Room) needs { std.tasks.Tasks } {
+fn add_audio_convolution(model_file: [u8], model: hagel.Model, block: str, mut hidden: [f32], mut multiply_scratch: hagel.MultiplyScratch) needs { std.tasks.Tasks } {
     let token_count = hidden.len() / AUDIO_WIDTH
     let branch: Vec<f32> = Vec.filled(hidden.len(), 0.0f32)
     let gated: Vec<f32> = Vec.filled(hidden.len(), 0.0f32)
     let value_and_gate: Vec<f32> = Vec.filled(2 * hidden.len(), 0.0f32)
-    hagel.copy(mut branch, hidden)
+    hagel.copy_to(mut branch, hidden)
     audio_norm(model_file, model, "$block.conv_norm", mut branch)
     audio_clamped_multiply(model_file, model, "$block.conv_pw1", mut branch, token_count, mut multiply_scratch, mut value_and_gate)
     std.tasks.par_for_chunks_mut(mut gated, AUDIO_CONVOLUTION_BLOCK_TOKENS * AUDIO_WIDTH) { block, mut block_out =>
@@ -243,15 +243,15 @@ fn add_audio_convolution(model_file: [u8], model: hagel.Model, block: str, mut h
             block_out[i] = value_and_gate[value_at] * audio_sigmoid(value_and_gate[value_at + AUDIO_WIDTH])
         }
     }
-    let weight = audio_matrix(model_file, model.tensors[model.find("$block.conv_dw.weight")])
+    let weight = audio_matrix(model_file, model.tensors[model.tensor_index("$block.conv_dw.weight")])
     audio_causal_depthwise(gated, weight, AUDIO_WIDTH, mut branch)
     audio_clamped_norm(model_file, model, "$block.norm_conv", mut branch)
     audio_silu(mut branch)
     audio_clamped_multiply(model_file, model, "$block.conv_pw2", mut branch, token_count, mut multiply_scratch, mut gated)
-    hagel.add(mut hidden, gated)
+    hagel.add_to(mut hidden, gated)
 }
 
-fn apply_audio_layer(model_file: [u8], model: hagel.Model, layer: u64, positions: [f32], mut hidden: [f32], mut multiply_scratch: hagel.Room) needs { std.tasks.Tasks } {
+fn apply_audio_layer(model_file: [u8], model: hagel.Model, layer: u64, positions: [f32], mut hidden: [f32], mut multiply_scratch: hagel.MultiplyScratch) needs { std.tasks.Tasks } {
     let block = "a.blk.$layer"
     add_half_audio_feed_forward(model_file, model, block, "", mut hidden, mut multiply_scratch)
     add_audio_attention(model_file, model, block, positions, mut hidden, mut multiply_scratch)
@@ -266,7 +266,7 @@ fn encode_spectrum(model_file: [u8], model: hagel.Model, spectrum: [f32], should
 
     let token_count = sound_rows(spectrum.len() / SOUND_BAND_COUNT)
     let most_rows_multiplied = std.num.max(token_count, AUDIO_LAG_COUNT)
-    let multiply_scratch = hagel.Room.for_matrix(most_rows_multiplied, model.tensors[model.find("a.blk.0.ffn_up.weight")])
+    let multiply_scratch = hagel.MultiplyScratch.for_matrix(most_rows_multiplied, model.tensors[model.tensor_index("a.blk.0.ffn_up.weight")])
     let hidden = audio_embed_spectrum(model_file, model, spectrum, mut multiply_scratch)
     let positions = audio_lag_sinusoids()
     for layer in 0..AUDIO_LAYER_COUNT {
@@ -278,20 +278,20 @@ fn encode_spectrum(model_file: [u8], model: hagel.Model, spectrum: [f32], should
 
 fn project_to_token_rows(model_file: [u8], model: hagel.Model, hidden: [f32]) -> Vec<f32> needs { std.tasks.Tasks } {
     let token_count = hidden.len() / AUDIO_WIDTH
-    let projection = model.find("a.pre_encode.out.weight")
-    let multiply_scratch = hagel.Room.for_matrix(token_count, model.tensors[projection])
+    let projection = model.tensor_index("a.pre_encode.out.weight")
+    let multiply_scratch = hagel.MultiplyScratch.for_matrix(token_count, model.tensors[projection])
     let projected: Vec<f32> = Vec.filled(token_count * AUDIO_PROJECTION_WIDTH, 0.0f32)
-    hagel.times(model_file, model.tensors[projection], hidden, token_count, mut multiply_scratch, mut projected)
-    let bias = hagel.numbers(model_file, model.tensors[model.find("a.pre_encode.out.bias")])
+    hagel.multiply_matrix(model_file, model.tensors[projection], hidden, token_count, mut multiply_scratch, mut projected)
+    let bias = hagel.read_f32_row(model_file, model.tensors[model.tensor_index("a.pre_encode.out.bias")])
     std.tasks.par_for_chunks_mut(mut projected, AUDIO_PROJECTION_WIDTH * AUDIO_CONVOLUTION_BLOCK_TOKENS) { _, mut chunk =>
         for token in 0..chunk.len() / AUDIO_PROJECTION_WIDTH {
             let token_start = token * AUDIO_PROJECTION_WIDTH
-            hagel.add(mut chunk[token_start..token_start + AUDIO_PROJECTION_WIDTH], bias)
+            hagel.add_to(mut chunk[token_start..token_start + AUDIO_PROJECTION_WIDTH], bias)
         }
     }
-    hagel.norm(mut projected, AUDIO_PROJECTION_WIDTH, [])
+    hagel.rms_norm(mut projected, AUDIO_PROJECTION_WIDTH, [])
     let token_rows: Vec<f32> = Vec.filled(token_count * AUDIO_TOKEN_WIDTH, 0.0f32)
-    hagel.times(model_file, model.tensors[model.find("mm.a.input_projection.weight")], projected, token_count, mut multiply_scratch, mut token_rows)
+    hagel.multiply_matrix(model_file, model.tensors[model.tensor_index("mm.a.input_projection.weight")], projected, token_count, mut multiply_scratch, mut token_rows)
     token_rows
 }
 

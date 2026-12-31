@@ -6,8 +6,8 @@ fn check_shares(scores: [f32], a: u64, z: u64) {
     let sum = 0.0f32
     for i in a..z { sum += approximate_exp(scores[i] - top) }
     let got = Vec.filled<f32>(scores.len(), 0.0f32)
-    copy(mut got, scores)
-    share(mut got, a, z)
+    copy_to(mut got, scores)
+    softmax_within(mut got, a, z)
     for i in 0..scores.len() {
         if i < a || i >= z { assert got[i] == 0.0f32 } else {
             let want = approximate_exp(scores[i] - top) / sum

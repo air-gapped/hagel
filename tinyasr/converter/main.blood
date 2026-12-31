@@ -56,7 +56,7 @@ fn pack_tensor(model: Tensors, mut banks: Banks, name: str) fails { tinyasr.tens
     if name == "decoder.lstm.bias_ih_l0" { return }
     if name == "decoder.lstm.bias_hh_l0" {
         let values = model.float_values(name)?
-        hagel.add(mut values, model.floats_of_length("decoder.lstm.bias_ih_l0", outputs * inputs)?)
+        hagel.add_to(mut values, model.floats_of_length("decoder.lstm.bias_ih_l0", outputs * inputs)?)
         banks.add_vector(name, values)
         return
     }

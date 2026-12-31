@@ -100,7 +100,7 @@ fn Finder.features(finder: Finder, samples: [f32], frames: u64) -> Vec<f32> {
         twiddles.push((angle.cos().to_f32(), angle.sin().to_f32()))
     }
     let audio = Vec.filled<f32>(frames * 160, 0.0)
-    hagel.copy(mut audio[..samples.len()], samples)
+    hagel.copy_to(mut audio[..samples.len()], samples)
     let power = Vec.filled<f32>(frames * 201, 0.0)
     for frame in 0..frames { power_spectrum_400(audio, frame * 160, twiddles, hann, mut power[frame * 201..(frame + 1) * 201]) }
     let mel = finder.mel.apply_here([], power, frames, [])

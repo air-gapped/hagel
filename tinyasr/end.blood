@@ -39,7 +39,7 @@ fn SentenceEndHead.chance(head: SentenceEndHead, weights: [u8], encoded: [f32], 
     let rows = head.encoder.apply_here(weights, encoded, frames)
     gelu(mut rows)
     let width = rows.len() / frames
-    hagel.add(mut rows, head.positions.to_floats(weights)[(HEAD_FRAMES - frames) * width..HEAD_FRAMES * width])
+    hagel.add_to(mut rows, head.positions.to_floats(weights)[(HEAD_FRAMES - frames) * width..HEAD_FRAMES * width])
     let attention = head.attention.apply_here(weights, rows, frames)
     let largest = tinyasr.num.largest(attention)
     tinyasr.num.exp_shifted_each(mut attention, largest)
