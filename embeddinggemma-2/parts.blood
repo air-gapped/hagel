@@ -56,7 +56,7 @@ pub fn read_parts(content: std.json.Cursor, films: bool = false, access: Access 
                     let allowed = if MAX_SOUNDS == 1 { "one sound" } else { "$MAX_SOUNDS sounds" }
                     fail hagel.wrong("a call may hold at most $allowed. Send the others in calls of their own.", at)
                 }
-                parts.push(Part.Sound(read_audio_part(part, "$at.input_audio")?))
+                parts.push(Part.Sound(read_audio_part(part, "$at.input_audio", films)?))
                 sounds += 1
             }
             "video_url" => parts.push(read_video_part(part, "$at.video_url", films)?)
@@ -106,13 +106,15 @@ pub fn picture_bytes(bytes: [u8], param: str) -> Vec<u8> fails { hagel.Wrong } {
     file_bytes(bytes[comma + 1..], param, "the picture's base64 is broken or cut short. Send a whole picture encoded as base64.")?
 }
 
-fn read_audio_part(part: std.json.Cursor, at: str) -> Vec<u8> fails { hagel.Wrong } {
+fn read_audio_part(part: std.json.Cursor, at: str, enabled: bool) -> Vec<u8> fails { hagel.Wrong } {
     let audio = part_object(part, "input_audio", at)?
-    let format = part_string(audio, "format", at) catch {
-        _ => fail hagel.wrong("this server does not take audio without a format string. Send input_audio.format as wav or flac.", "$at.format")
-    }
-    if format != "wav" && format != "flac" {
-        fail hagel.wrong("input_audio.format must be wav or flac. Convert the sound to WAV or FLAC and send it again.", "$at.format")
+    if !enabled {
+        let format = part_string(audio, "format", at) catch {
+            _ => fail hagel.wrong("this server does not take audio without a format string. Send input_audio.format as wav or flac.", "$at.format")
+        }
+        if format != "wav" && format != "flac" {
+            fail hagel.wrong("input_audio.format must be wav or flac. Set HAGEL_FFMPEG to a static ffmpeg with sound for other formats.", "$at.format")
+        }
     }
     let data = part_string(audio, "data", at)?
     file_bytes(data, "$at.data", "send a whole WAV or FLAC file encoded as base64")?

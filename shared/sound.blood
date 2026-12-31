@@ -199,9 +199,9 @@ pub fn read_sound_for(file: [u8], most_seconds: u64, reserve_seconds: u64, expan
         } else if sound_magic(file, [26u8, 69, 223, 163]) {
             "WebM/Matroska"
         } else {
-            fail WrongSound { say: "Unrecognized sound format. Send WAV or FLAC." }
+            fail WrongSound { say: "Unrecognized sound format. Send WAV or FLAC. Set HAGEL_FFMPEG to a static ffmpeg with sound for other formats." }
         }
-        fail WrongSound { say: "The file is $kind. Send WAV or FLAC." }
+        fail WrongSound { say: "The file is $kind. Send WAV or FLAC. Set HAGEL_FFMPEG to a static ffmpeg with sound for other formats." }
     }
     // Float WAV can hold numbers far below the step of any whole-number format. They cannot be heard,
     // and the processor takes up to a hundred times longer over them.
@@ -239,4 +239,75 @@ test "resampling stops when the caller leaves" {
     let checks = 0u64
     let out = resample_sound(samples, 8000, 160000, { => checks += 1; checks > 1 })
     assert out.len() == 0 && checks == 2
+}
+
+/// Only the bytes select the reader. A damaged native file never gets a second decoder.
+pub fn decode_sound(file: [u8], path: str, most: u64, expand: u64, gone: || -> bool, admitted: bool = false) -> Vec<f32> needs { Decoder, std.tasks.Tasks } fails { WrongSound, NoRoom } {
+    if path == "" || is_wav(file) || sound_magic(file, b"fLaC") {
+        return read_sound_for(file, most, most, expand, gone)?
+    }
+    let c = Child {}
+    if !admitted && !Decoder.enter(mut c, std.tasks.Tasks.width()) { fail NoRoom {} }
+    defer { if !admitted { Decoder.leave() } }
+    open_decoder(mut c, path, gone) catch {
+        Wrong { say, .. } => fail WrongSound { say: if say == HUNG_UP { HUNG_UP } else { "Cannot open ffmpeg for this sound." } }
+        _ => ?
+    }
+    defer Decoder.stop(mut c)
+    if Decoder.file(mut c, file) != 0 || Decoder.start(mut c, -3) != 0 {
+        fail WrongSound { say: "Cannot start ffmpeg for this sound." }
+    }
+    // Count actual mono f32le samples, including one split between pipe reads.
+    let limit = most * SOUND_RATE.to_u64()
+    let samples: Vec<f32> = Vec.with_capacity(limit)
+    let buf = Vec.filled(65536, 0u8)
+    let tail = 0u64
+    loop {
+        if gone() { fail WrongSound { say: HUNG_UP } }
+        let n = Decoder.read(mut c, mut buf[tail..])
+        if n == -1 { continue }
+        if n < 0 || (n == 0 && (tail != 0 || samples.is_empty())) {
+            fail WrongSound { say: "ffmpeg could not decode this sound." }
+        }
+        if n == 0 { return samples }
+        let bytes = tail + n.to_u64()
+        if bytes > (limit - samples.len()) * 4 { fail sound_too_long(most) }
+        for i in 0..bytes / 4 {
+            let x = std.f32.from_bits(std.bytes.load_u32_le(buf, i * 4))
+            if !x.is_finite() { fail WrongSound { say: "Invalid sound sample." } }
+            samples.push(if x.abs() < 1.0e-15f32 { 0.0f32 } else { std.num.clamp(x, -1.0f32, 1.0f32) })
+        }
+        tail = bytes % 4
+        for i in 0..tail { buf[i] = buf[bytes - tail + i] }
+    }
+}
+
+test "the sound pipe counts decoded samples and accepts a film soundtrack" {
+    provide { std.sys.Host, std.tasks.PoolTasks, DecoderHost, Ffmpeg } {
+        let path = std.sys.Env.var("HAGEL_FFMPEG") ?? return
+        let root = "known/kinds/sound"
+        if !std.sys.Fs.exists("$root/mp3.mp3")? { return }
+        for name in ["mp3.mp3", "m4a.m4a", "mp4.mp4", "opus.ogg", "vorbis.ogg", "webm.webm", "vwebm.webm"] {
+            let file = std.sys.Fs.read("$root/$name")?
+            let why = try { let _ = decode_sound(file, path, 2, std.u64.MAX, { => false })?; "" } catch {
+                WrongSound { say } => say
+                _ => ?
+            }
+            assert why.contains("longer than 2 seconds")
+            let samples = decode_sound(file, path, 3, std.u64.MAX, { => false })?
+            assert samples.len() == 48000
+        }
+        assert (decode_sound(b"ID3broken", path, 4, std.u64.MAX, { => false }) ?? []).is_empty()
+    }
+}
+
+test "native sound never opens the configured decoder" {
+    provide { std.sys.Host, std.tasks.PoolTasks, DecoderHost, Ffmpeg } {
+        for name in ["first.wav", "noise.flac"] {
+            let file = std.sys.Fs.read("embeddinggemma-2/tests/sound/$name")?
+            assert decode_sound(file, "/missing", 3, std.u64.MAX, { => false })? == read_sound(file, 3, 3)?
+        }
+        let .Err(w) = try read_sound(b"ID3", 4, 4) else { assert false; return }
+        assert w.say.contains("WAV or FLAC") && w.say.contains("HAGEL_FFMPEG")
+    }
 }

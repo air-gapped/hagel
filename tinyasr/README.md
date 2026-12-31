@@ -4,6 +4,11 @@
 It selects one of 38 recognisers, cuts at pauses and returns text, timed
 words or subtitles. Silence gives an empty transcript.
 
+For MP3, M4A (AAC), Ogg and WebM (Opus or Vorbis), start with
+`HAGEL_FFMPEG=/full/path/to/ffmpeg dist/tinyasr` using the [static sound build](../docs/ffmpeg.md).
+Upload the file as usual. The bytes decide the format. For MP4 or WebM films
+TinyASR hears the first audio track. The same 30-minute limit applies.
+
 ## Build and run
 
 [Convert the model](converter/README.md) to `models/tinyasr.gguf` and save

@@ -1,6 +1,6 @@
 Package {
     name: "hagel"
-    ffi: Ffi { linux: Link { c_sources: ["cpu.c"], c_flags: ["-std=c11", "-Wall", "-Wextra"] }, symbols: ["setsockopt"] }
+    ffi: Ffi { linux: Link { c_sources: ["cpu.c", "child.c"], c_flags: ["-std=c11", "-Wall", "-Wextra"] }, symbols: ["setsockopt", "hagel_video_*"] }
     deps: [
         Dep { name: "audio", source: .Blood }
         Dep { name: "metrics", source: .Blood }

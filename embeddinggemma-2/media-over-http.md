@@ -14,7 +14,7 @@ One input gives one vector. The message's `content` is a nonempty list of parts.
 
 - **Why this one:** by their code, both OpenAI clients, LiteLLM, vLLM and llama.cpp let it through unchanged. No other form does.
   vLLM needs `role`; LiteLLM refuses a call without `input`.
-- For sound, use `input_audio` with `format` set to `wav` or `flac`. Put the file's base64 directly in `data`.
+- For sound, use `input_audio` with `format` set to `wav` or `flac`. Put the file's base64 directly in `data`. With [FFmpeg sound](../docs/ffmpeg.md) enabled, the server ignores `format` and also accepts MP3, M4A, Ogg and WebM.
 - A video uses JPEG frames in playback order, with each frame independently base64-encoded and joined with commas after `data:video/jpeg;base64,`. Extract frames at the desired rate before sending. Hagel keeps up to 32 per video and samples longer lists uniformly.
 
 Send a local WAV file with curl.
@@ -50,7 +50,7 @@ Wrong parts get status 400 with `error.type` set to `invalid_request_error`. The
 
 OpenAI's [/v1/embeddings](https://developers.openai.com/api/reference/resources/embeddings/methods/create) has five fields:
 `input`, `model`, `dimensions`, `encoding_format`, `user`. `input` is text or token numbers. There is no place for media.
-The [OpenAI Chat Completions types](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) have the same text and image forms and the same `input_audio` object for WAV. OpenAI lists WAV and MP3. hagel accepts WAV and FLAC. The published OpenAI chat types have no `video_url` part.
+The [OpenAI Chat Completions types](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) have the same text and image forms and the same `input_audio` object for WAV. OpenAI lists WAV and MP3. hagel accepts WAV and FLAC by default. The published OpenAI chat types have no `video_url` part.
 
 vLLM publishes an embeddings request type with chat messages in `input`. Its multimodal examples show both WAV in `input_audio` and comma-separated base64 JPEG frames in `video_url`. [vLLM embeddings protocol](https://docs.vllm.ai/en/latest/api/vllm/entrypoints/pooling/embed/protocol/#vllm.entrypoints.pooling.embed.protocol.EmbeddingChatInputRequest), [vLLM multimodal inputs](https://docs.vllm.ai/en/latest/features/multimodal_inputs/).
 
@@ -92,7 +92,7 @@ The body cap is 20,000,000 bytes. A file of `n` bytes contributes `4 × ceil(n /
 |---|---|---|---:|
 | Picture | 8 per call | 200,000 → 266,668 each | 2,240 |
 | Video | Up to 32 retained JPEG frames per video | 250,000 → 333,336 each | 4,480 per video |
-| Sound | One WAV or FLAC, up to 30 seconds | 960,044 → 1,280,060 for 30 s of 16 kHz mono 16-bit PCM WAV with a 44-byte header | 750 |
+| Sound | One sound, up to 30 seconds | 960,044 → 1,280,060 for 30 s of 16 kHz mono 16-bit PCM WAV with a 44-byte header | 750 |
 
 Two videos of 32 frames each can share a call within the body and token limits.
 

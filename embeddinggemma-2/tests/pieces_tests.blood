@@ -50,7 +50,7 @@ fn local_cases(held: std.sync.Mutex<hagel.Held>) needs { std.sys.Host, LocalHost
 
 @timeout(ms: 180000)
 test "sparse films give exactly the same frames, also with the index last" {
-    provide { std.sys.Host, DecoderHost, Ffmpeg, LocalHost, LocalIO, hagel.Offline } {
+    provide { std.sys.Host, hagel.DecoderHost, hagel.Ffmpeg, LocalHost, LocalIO, hagel.Offline } {
         let held = std.sync.Mutex.new(hagel.Held { limits: limits_for(true) })
         defer { let _ = std.sync.Mutex.into_inner(move held) }
         sparse_cases(held)?
@@ -58,7 +58,7 @@ test "sparse films give exactly the same frames, also with the index last" {
     }
 }
 
-fn sparse_cases(held: std.sync.Mutex<hagel.Held>) needs { std.sys.Host, Decoder, LocalHost, hagel.LocalIO, hagel.Media, std.test.Asserts } fails { hagel.NoMedia, std.sys.IoError, hagel.Wrong } {
+fn sparse_cases(held: std.sync.Mutex<hagel.Held>) needs { std.sys.Host, hagel.Decoder, LocalHost, hagel.LocalIO, hagel.Media, std.test.Asserts } fails { hagel.NoMedia, std.sys.IoError, hagel.Wrong } {
     let path = test_ffmpeg()
     if path.len() == 0 { std.sys.Stdio.eprintln("SKIP sparse films: no static ffmpeg"); return }
     let root = std.sys.Fs.resolve(".")?
@@ -74,9 +74,9 @@ fn sparse_cases(held: std.sync.Mutex<hagel.Held>) needs { std.sys.Host, Decoder,
         provide { hagel.Local(root, folder, held) } {
             let one = hagel.Media.open("file://$root/$name", "url", { => false })?
             defer hagel.Media.close(one)
-            let c = Child {}
+            let c = hagel.Child {}
             assert open_when_free(mut c, path) == 0
-            defer Decoder.stop(mut c)
+            defer hagel.Decoder.stop(mut c)
             // Read ranges from the fixture with no local descriptor, as over HTTP.
             let remote = hagel.Opened { id: one.id, size: one.size }
             let v = sparse_index(mut c, remote, "url", { => false })?
@@ -87,7 +87,7 @@ fn sparse_cases(held: std.sync.Mutex<hagel.Held>) needs { std.sys.Host, Decoder,
             let (_, got) = collect_frames(mut c, v, "url", { => false }, mut work, { move rgb, _, _ => std.bytes.of_str(std.enc.hex_32(std.crypto.sha256(rgb))) })?
             // Each extra fetch charges the movie's work again.
             assert work == v.check_work("url")?
-            assert Decoder.file(mut c, file) == 0
+            assert hagel.Decoder.file(mut c, file) == 0
             let (_, want) = collect_frames(mut c, whole, "url", { => false }, mut work, { move rgb, _, _ => std.bytes.of_str(std.enc.hex_32(std.crypto.sha256(rgb))) })?
             assert got == want
             std.sys.Stdio.eprintln("$name ${v.picks.len()} frames")
@@ -105,7 +105,7 @@ test "media addresses are opt in for each kind" {
 
 @timeout(ms: 180000)
 test "the same film by address and in the call gives the same embedding" {
-    provide { DecoderHost, Ffmpeg, LocalHost, LocalIO, hagel.Offline, std.tasks.PoolTasks, std.sys.Host } {
+    provide { hagel.DecoderHost, hagel.Ffmpeg, LocalHost, LocalIO, hagel.Offline, std.tasks.PoolTasks, std.sys.Host } {
         let held = std.sync.Mutex.new(hagel.Held { limits: limits_for(true) })
         defer { let _ = std.sync.Mutex.into_inner(move held) }
         compare_film(held)?
@@ -113,7 +113,7 @@ test "the same film by address and in the call gives the same embedding" {
     }
 }
 
-fn compare_film(held: std.sync.Mutex<hagel.Held>) needs { Decoder, LocalHost, hagel.LocalIO, hagel.Media, std.tasks.Tasks, std.sys.Host, std.test.Asserts } fails { std.sys.IoError, hagel.WrongTensor } {
+fn compare_film(held: std.sync.Mutex<hagel.Held>) needs { hagel.Decoder, LocalHost, hagel.LocalIO, hagel.Media, std.tasks.Tasks, std.sys.Host, std.test.Asserts } fails { std.sys.IoError, hagel.WrongTensor } {
     let path = test_ffmpeg()
     if path.len() == 0 { std.sys.Stdio.eprintln("SKIP film by address: no static ffmpeg"); return }
     let root = std.sys.Fs.resolve("embeddinggemma-2/tests/video")?
@@ -135,7 +135,7 @@ fn compare_film(held: std.sync.Mutex<hagel.Held>) needs { Decoder, LocalHost, ha
 }
 
 test "sparse film fetches more once when ffmpeg complains" {
-    provide { DecoderHost, Ffmpeg, LocalHost, LocalIO, hagel.Offline, std.sys.Host } {
+    provide { hagel.DecoderHost, hagel.Ffmpeg, LocalHost, LocalIO, hagel.Offline, std.sys.Host } {
         let held = std.sync.Mutex.new(hagel.Held { limits: limits_for(true) })
         defer { let _ = std.sync.Mutex.into_inner(move held) }
         retry_case(held)?
@@ -143,7 +143,7 @@ test "sparse film fetches more once when ffmpeg complains" {
     }
 }
 
-fn retry_case(held: std.sync.Mutex<hagel.Held>) needs { Decoder, LocalHost, hagel.LocalIO, hagel.Media, std.sys.Host, std.test.Asserts } fails { hagel.NoMedia, std.sys.IoError, hagel.Wrong } {
+fn retry_case(held: std.sync.Mutex<hagel.Held>) needs { hagel.Decoder, LocalHost, hagel.LocalIO, hagel.Media, std.sys.Host, std.test.Asserts } fails { hagel.NoMedia, std.sys.IoError, hagel.Wrong } {
     let path = test_ffmpeg()
     if path.len() == 0 { std.sys.Stdio.eprintln("SKIP sparse retry: no static ffmpeg"); return }
     let root = std.sys.Fs.resolve("embeddinggemma-2/tests/video")?
@@ -152,9 +152,9 @@ fn retry_case(held: std.sync.Mutex<hagel.Held>) needs { Decoder, LocalHost, hage
     provide { hagel.Local(root, folder, held) } {
         let one = hagel.Media.open("file://$root/short.mp4", "url", { => false })?
         defer hagel.Media.close(one)
-        let c = Child {}
+        let c = hagel.Child {}
         assert open_when_free(mut c, path) == 0
-        defer Decoder.stop(mut c)
+        defer hagel.Decoder.stop(mut c)
         let v = sparse_index(mut c, hagel.Opened { id: one.id, size: one.size }, "url", { => false })?
         let work = v.check_work("url")?
         let zeros = Vec.filled(one.size, 0u8)
@@ -177,7 +177,7 @@ test "sparse movie sample offsets must lie in media data" {
     }
 }
 
-fn offset_cases(held: std.sync.Mutex<hagel.Held>) needs { Decoder, LocalHost, hagel.LocalIO, hagel.Media, std.sys.Host, std.test.Asserts } fails { hagel.NoMedia, std.sys.IoError } {
+fn offset_cases(held: std.sync.Mutex<hagel.Held>) needs { hagel.Decoder, LocalHost, hagel.LocalIO, hagel.Media, std.sys.Host, std.test.Asserts } fails { hagel.NoMedia, std.sys.IoError } {
     let temp = std.r#test.TempDir.with_prefix("hagel-index")?
     defer std.r#test.TempDir.close_quiet(move temp)
     let root = temp.join("clips")?
@@ -192,7 +192,7 @@ fn offset_cases(held: std.sync.Mutex<hagel.Held>) needs { Decoder, LocalHost, ha
         provide { hagel.Local(root, folder, held) } {
             let one = hagel.Media.open("file://$root/bad", "url", { => false })?
             defer hagel.Media.close(one)
-            let c = Child {}
+            let c = hagel.Child {}
             // Give the sparse reader a range source without a local decoder handle.
             let remote = hagel.Opened { id: one.id, size: one.size }
             let why = try { let _ = sparse_index(mut c, remote, "url", { => false })?; "" } catch {
@@ -206,7 +206,7 @@ fn offset_cases(held: std.sync.Mutex<hagel.Held>) needs { Decoder, LocalHost, ha
 }
 
 test "picture and sound by address keep the same slots as inline" {
-    provide { LocalHost, LocalIO, hagel.Offline, DecoderHost, Ffmpeg, std.sys.Host, std.tasks.PoolTasks } {
+    provide { LocalHost, LocalIO, hagel.Offline, hagel.DecoderHost, hagel.Ffmpeg, std.sys.Host, std.tasks.PoolTasks } {
         let held = std.sync.Mutex.new(hagel.Held { limits: limits_for(true) })
         defer { let _ = std.sync.Mutex.into_inner(move held) }
         still_sound_case(held)?
@@ -214,7 +214,7 @@ test "picture and sound by address keep the same slots as inline" {
     }
 }
 
-fn still_sound_case(held: std.sync.Mutex<hagel.Held>) needs { LocalHost, hagel.LocalIO, hagel.Media, Decoder, std.sys.Host, std.tasks.Tasks, std.test.Asserts } fails { hagel.NoMedia, std.sys.IoError, hagel.Wrong, hagel.WrongTensor, std.json.Bad, NoRoom } {
+fn still_sound_case(held: std.sync.Mutex<hagel.Held>) needs { LocalHost, hagel.LocalIO, hagel.Media, hagel.Decoder, std.sys.Host, std.tasks.Tasks, std.test.Asserts } fails { hagel.NoMedia, std.sys.IoError, hagel.Wrong, hagel.WrongTensor, std.json.Bad, hagel.NoRoom } {
     let root = std.sys.Fs.resolve("embeddinggemma-2/tests")?
     let folder = LocalHost.folder(root)
     defer LocalHost.close(folder)
@@ -277,7 +277,7 @@ test "folder films give the inline frames and refuse changes after listing" {
     }
 }
 
-fn folder_films(path: str, held: std.sync.Mutex<hagel.Held>) needs { Decoder, LocalHost, hagel.LocalIO, hagel.Media, std.sys.Host, std.test.Asserts } fails { hagel.NoMedia, std.sys.IoError, hagel.Wrong } {
+fn folder_films(path: str, held: std.sync.Mutex<hagel.Held>) needs { hagel.Decoder, LocalHost, hagel.LocalIO, hagel.Media, std.sys.Host, std.test.Asserts } fails { hagel.NoMedia, std.sys.IoError, hagel.Wrong } {
     let dir = std.r#test.TempDir.with_prefix("films")?
     defer std.r#test.TempDir.close_quiet(move dir)
     let name = dir.join("movie")?
@@ -301,9 +301,9 @@ fn folder_films(path: str, held: std.sync.Mutex<hagel.Held>) needs { Decoder, Lo
         provide { hagel.Local(root, folder, held) } {
             let one = hagel.Media.open("file://$file", "url", { => false })?
             defer hagel.Media.close(one)
-            let c = Child {}
+            let c = hagel.Child {}
             assert open_when_free(mut c, path) == 0
-            defer Decoder.stop(mut c)
+            defer hagel.Decoder.stop(mut c)
             if change == "damaged" {
                 assert (try sparse_index(mut c, one, "url", { => false })).ok() is .None
                 continue
@@ -316,7 +316,7 @@ fn folder_films(path: str, held: std.sync.Mutex<hagel.Held>) needs { Decoder, Lo
             let result: Option<((u32, u32), Vec<Vec<u8>>)> = try collect_frames(mut c, v, "url", { => false }, mut work, { move rgb, _, _ => move rgb })
             if change == "grow" || change == "replace" { assert result is .None; continue }
             let .Some(got) = result else { assert false; return }
-            assert Decoder.file(mut c, bytes) == 0
+            assert hagel.Decoder.file(mut c, bytes) == 0
             let inline = film_index(mut c, bytes, "url", { => false })?
             let want = collect_frames(mut c, inline, "url", { => false }, mut work, { move rgb, _, _ => move rgb })?
             assert got == want

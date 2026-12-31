@@ -137,7 +137,7 @@ test "parts read 100,000 parts iteratively" {
 }
 
 /// Starts the same router and worker as a media build on an unused loopback port.
-fn media_test_host(started: std.sync.Channel<http.ServerHandle>, origin: str, ffmpeg: str) needs { Decoder, LocalHost, hagel.LocalIO, hagel.Media, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.Tasks } fails { hagel.WrongTensor, std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded, metrics.Error } {
+fn media_test_host(started: std.sync.Channel<http.ServerHandle>, origin: str, ffmpeg: str) needs { hagel.Decoder, LocalHost, hagel.LocalIO, hagel.Media, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.Tasks } fails { hagel.WrongTensor, std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded, metrics.Error } {
     defer started.close()
     let temp = std.r#test.TempDir.with_prefix("hagel-media-http")?
     defer std.r#test.TempDir.close_quiet(move temp)
@@ -174,7 +174,7 @@ fn media_test_host(started: std.sync.Channel<http.ServerHandle>, origin: str, ff
     provide { http.SseHub.None, http.PipeLane.None, Embeddings(m, t, ffmpeg, "", -1, hagel.FetchSettings { hosts: origin.clone(), places: fetch_places(workers) }), EmbeddingKinds(true) } { hagel.answer_calls(move server, signals, pool, free, 0, size, info, meters, held, workers)? }
 }
 
-fn media_call(call: |u16| -> str, origin: str = "", ffmpeg: str = "") -> str needs { Decoder, LocalHost, hagel.LocalIO, hagel.Media, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.Tasks, std.test.Asserts } {
+fn media_call(call: |u16| -> str, origin: str = "", ffmpeg: str = "") -> str needs { hagel.Decoder, LocalHost, hagel.LocalIO, hagel.Media, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.Tasks, std.test.Asserts } {
     let started = std.sync.Channel.new<http.ServerHandle>(1)
     defer started.close_drain({ move handle => handle.release() })
     let response = ""
@@ -195,12 +195,12 @@ fn media_call(call: |u16| -> str, origin: str = "", ffmpeg: str = "") -> str nee
     response
 }
 
-fn media_reply(body: str) -> str needs { Decoder, LocalHost, hagel.LocalIO, hagel.Media, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.Tasks, std.test.Asserts } {
+fn media_reply(body: str) -> str needs { hagel.Decoder, LocalHost, hagel.LocalIO, hagel.Media, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.Tasks, std.test.Asserts } {
     let request = "${head_of(body.len())}$body"
     media_call({ port => ask(port, request) ?? "the server cannot be reached" })
 }
 
-fn post_media(parts: Vec<str>) -> Reply needs { Decoder, LocalHost, hagel.LocalIO, hagel.Media, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.Tasks, std.test.Asserts } fails { std.NotFound, std.json.Bad } {
+fn post_media(parts: Vec<str>) -> Reply needs { hagel.Decoder, LocalHost, hagel.LocalIO, hagel.Media, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.Tasks, std.test.Asserts } fails { std.NotFound, std.json.Bad } {
     let response = media_reply(message(parts))
     assert response.starts_with("HTTP/1.1 200 ")
     let at = response.find("\r\n\r\n")? + 4
@@ -377,7 +377,7 @@ test "sound slots match Google's row before the model runs" {
         assert order.texts() == 0 && order.tokens == want.len()
         let label = std.bytes.of_str(message([text_part("boat ".repeat(8192)), part]))
         let refusal = try { let _ = read_order(b, m, t, label, { => false }, "", { _ => true })?; "" } catch {
-            NoRoom {} => "no room"
+            hagel.NoRoom {} => "no room"
             hagel.NoMedia { say, .. } => say
             hagel.Wrong { say, .. } => say
             std.json.Bad { .. } => "bad JSON"
@@ -425,7 +425,7 @@ test "waiting films leave workers for pictures and give back both places" {
     provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
         let path = test_ffmpeg()
         if path == "" { std.sys.Stdio.eprintln("SKIP waiting films: no static ffmpeg"); return }
-        assert film_places(1) == 1 && film_places(2) == 1 && film_places(3) == 2 && film_places(64) == 2
+        assert hagel.film_places(1) == 1 && hagel.film_places(2) == 1 && hagel.film_places(3) == 2 && hagel.film_places(64) == 2
         let silent = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
         defer std.sys.Net.close_quiet(move silent)
         let origin = "http://127.0.0.1:${std.sys.Net.local_port(silent)?}"
@@ -437,7 +437,7 @@ test "waiting films leave workers for pictures and give back both places" {
     }
 }
 
-fn film_queue(port: u16, path: str, origin: str, silent: std.os.Fd, picture: str, movie: str) -> str needs { Decoder, std.sys.Net, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+fn film_queue(port: u16, path: str, origin: str, silent: std.os.Fd, picture: str, movie: str) -> str needs { hagel.Decoder, std.sys.Net, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
     let image = "${head_of(picture.len())}$picture"
     let film = "${head_of(movie.len())}$movie"
     let before = std.sys.Clock.now()
@@ -449,9 +449,9 @@ fn film_queue(port: u16, path: str, origin: str, silent: std.os.Fd, picture: str
     let left = dial(port)?
     say(left, "${head_of(slow.len())}$slow")
     pause(150)
-    let probe = Child {}
-    let free = Decoder.open(mut probe, path, 4) == 0
-    if free { Decoder.stop(mut probe) }
+    let probe = hagel.Child {}
+    let free = hagel.Decoder.open(mut probe, path, 4) == 0
+    if free { hagel.Decoder.stop(mut probe) }
     std.sys.Net.close_quiet(move left)
     let pending = std.sys.Net.accept_nonblocking(silent)?
     std.sys.Net.close_quiet(move pending)
@@ -474,10 +474,10 @@ fn film_queue(port: u16, path: str, origin: str, silent: std.os.Fd, picture: str
 }
 
 // Keep both film calls waiting until the picture has its answer.
-fn while_waiting(port: u16, path: str, first: std.os.Fd, second: std.os.Fd, film: str, image: str) -> u64 needs { Decoder, std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
-    let c = Child {}
+fn while_waiting(port: u16, path: str, first: std.os.Fd, second: std.os.Fd, film: str, image: str) -> u64 needs { hagel.Decoder, std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let c = hagel.Child {}
     if open_when_free(mut c, path) != 0 { return 0 }
-    defer Decoder.stop(mut c)
+    defer hagel.Decoder.stop(mut c)
     let drop = dial(port)?
     say(drop, film)
     pause(100)
@@ -499,4 +499,9 @@ fn while_waiting(port: u16, path: str, first: std.os.Fd, second: std.os.Fd, film
     let start = std.sys.Clock.now()
     if !is_fine(ask(port, image)?) { return 0 }
     std.sys.Clock.now() - start
+}
+
+test "enabled sound uses bytes even with the wrong label" {
+    let parts = embeddinggemma_2.parts.read_parts(std.json.Cursor.new("[${test_audio("mp3", "UklGRg==")}]"), true)?
+    assert parts[0] is .Sound(bytes) && bytes[..] == b"RIFF"
 }

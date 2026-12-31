@@ -22,11 +22,11 @@ test "camera films match the frame numbers and displayed RGB from sequential dec
             // On three films sparse TorchCodec returned different pictures from those requested.
             let dir = if std.sys.Fs.exists("known/kinds/linear/$stem.rgb")? { "known/kinds/linear" } else { "known/kinds" }
             let want = std.json.decode<VideoIndex>(std.sys.Fs.read_text("$dir/${entry.name}")?)?
-            let c = Child {}
+            let c = hagel.Child {}
             assert open_when_free(mut c, path) == 0
-            defer Decoder.stop(mut c)
+            defer hagel.Decoder.stop(mut c)
             let file = std.sys.Fs.read("known/kinds/${want.file}")?
-            assert Decoder.file(mut c, file) == 0
+            assert hagel.Decoder.file(mut c, file) == 0
             std.sys.Stdio.eprintln("$stem")
             let v = film_index(mut c, file, "url", { => false })?
             assert v.frames == want.num_frames && v.picks == want.indices
@@ -70,20 +70,20 @@ test "the small ffmpeg refuses AVI and names the unsupported MP4 codec" {
     provide { VideoDecoder, std.sys.Host } {
         let path = installed("known/ffmpeg")
         if path.len() == 0 { std.sys.Stdio.eprintln("SKIP small ffmpeg refusals: missing known/ffmpeg"); return }
-        let c = Child {}
+        let c = hagel.Child {}
         assert open_when_free(mut c, path) == 0
-        defer Decoder.stop(mut c)
+        defer hagel.Decoder.stop(mut c)
         for (name, word) in [("embeddinggemma-2/tests/video/tiny.avi", "JPEG"), ("known/kinds/26-mpeg4.mp4", "mp4v")] {
             if !std.sys.Fs.exists(name)? { std.sys.Stdio.eprintln("SKIP small ffmpeg refusal: missing $name"); continue }
             let file = std.sys.Fs.read(name)?
-            assert Decoder.file(mut c, file) == 0
+            assert hagel.Decoder.file(mut c, file) == 0
             let r = try test_film_index(mut c, file)
             assert Result.err(move r) is .Some(err) && err.say.contains(word)
         }
     }
 }
 
-fn test_film_index(mut c: Child, file: [u8]) -> Movie needs { Decoder } fails { hagel.Wrong } {
+fn test_film_index(mut c: hagel.Child, file: [u8]) -> Movie needs { hagel.Decoder } fails { hagel.Wrong } {
     film_index(mut c, file, "url", { => false }) catch {
         hagel.NoMedia { say, param, .. } => fail hagel.wrong(say, param)
         _ => ?
@@ -110,15 +110,15 @@ fn tiny_samples(seed: [u8], n: u64, hz: u64) -> Vec<u8> {
     move file
 }
 
-fn film_bounds(path: str) needs { std.sys.Fs, Decoder, std.test.Asserts } fails { std.sys.IoError, hagel.Wrong } {
+fn film_bounds(path: str) needs { std.sys.Fs, hagel.Decoder, std.test.Asserts } fails { std.sys.IoError } {
     let seed = std.sys.Fs.read("embeddinggemma-2/tests/video/seed.mp4")?
-    let c = Child {}
+    let c = hagel.Child {}
     if path != "" { assert open_when_free(mut c, path) == 0 }
-    defer { if path != "" { Decoder.stop(mut c) } }
+    defer { if path != "" { hagel.Decoder.stop(mut c) } }
     // Cross each boundary while staying below the other one.
     for (n, hz, error) in [(7200u64, 1u64, ""), (7201, 1, "seconds"), (432_000, 60, ""), (432_001, 61, "frames")] {
         let file = tiny_samples(seed, n, hz)
-        if path != "" { assert Decoder.file(mut c, file) == 0 }
+        if path != "" { assert hagel.Decoder.file(mut c, file) == 0 }
         // Hide the index from the native reader only. ffmpeg has the whole file.
         let r = if path == "" { try mp4(file, "url") } else { try test_film_index(mut c, []) }
         if error != "" {
@@ -154,9 +154,9 @@ test "marked covers before the movie leave the same pictures in WMV and MP4" {
     provide { VideoDecoder, std.sys.Host } {
         let path = full_ffmpeg()
         if path == "" { std.sys.Stdio.eprintln("SKIP marked covers: no full ffmpeg"); return }
-        let c = Child {}
+        let c = hagel.Child {}
         assert open_when_free(mut c, path) == 0
-        defer Decoder.stop(mut c)
+        defer hagel.Decoder.stop(mut c)
         // WM/Picture before the ASF stream properties, MP4 udta/covr before trak.
         for ext in ["wmv", "mp4"] {
             let file = std.sys.Fs.read("embeddinggemma-2/tests/video/cover-first.$ext")?
@@ -169,7 +169,7 @@ test "marked covers before the movie leave the same pictures in WMV and MP4" {
             }
             let want: Vec<Vec<u8>> = []
             for bytes in [plain, file] {
-                assert Decoder.file(mut c, bytes) == 0
+                assert hagel.Decoder.file(mut c, bytes) == 0
                 let v = film_index(mut c, bytes, "url", { => false })?
                 let work = v.check_work("url")?
                 let (_, got) = collect_frames(mut c, v, "url", { => false }, mut work, { move rgb, _, _ => move rgb })?
@@ -184,12 +184,12 @@ test "a marked cover alone is not a video track" {
     provide { VideoDecoder, std.sys.Host } {
         let path = full_ffmpeg()
         if path == "" { std.sys.Stdio.eprintln("SKIP cover alone: no full ffmpeg"); return }
-        let c = Child {}
+        let c = hagel.Child {}
         assert open_when_free(mut c, path) == 0
-        defer Decoder.stop(mut c)
+        defer hagel.Decoder.stop(mut c)
         let file = std.sys.Fs.read("embeddinggemma-2/tests/video/cover-first.mp4")?
         file[box_at(file, "trak") + 4] = 'X'
-        assert Decoder.file(mut c, file) == 0
+        assert hagel.Decoder.file(mut c, file) == 0
         let r = try test_film_index(mut c, file)
         assert Result.err(move r) is .Some(w) && w.say.contains("video track") && w.say.contains("cover")
     }

@@ -1,7 +1,7 @@
 namespace tinyasr
 
 pub fn main() fails { std.sys.IoError } {
-    provide { std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks, http.SseHub.None, http.PipeLane.None } {
+    provide { hagel.DecoderHost, hagel.Ffmpeg, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks, http.SseHub.None, http.PipeLane.None } {
         let fd = std.sys.Fs.open("/proc/self/exe", std.sys.OpenHow.Read)?
         defer std.sys.close_quiet(move fd)
         let threads = std.tasks.Tasks.width()
@@ -44,9 +44,20 @@ pub fn main() fails { std.sys.IoError } {
                 return std.sys.Process.exit(2)
             }
         }
+        let program = std.sys.Env.var("HAGEL_FFMPEG")
+        let info = about(sum, width, codes, threads)
+        if program is .Some(path) {
+            let fields = hagel.probe_ffmpeg(path) catch { w => {
+                hagel.log_error("cannot use HAGEL_FFMPEG=$path: ${w.say}.")
+                hagel.close_maps(move maps)
+                return std.sys.Process.exit(2)
+            } }
+            info.start_fields.push(fields)
+            info.takes = "WAV, FLAC or sound through ffmpeg"
+        }
         let free = std.sync.Mutex.new(move maps)
         let code = try {
-            provide { Transcriptions(engine, vad, codes, width, guess), SoundKinds } { hagel.serve(free, from, to, about(sum, width, codes, threads))? }
+            provide { Transcriptions(engine, vad, codes, width, guess, program ?? ""), SoundKinds } { hagel.serve(free, from, to, info)? }
         } catch {
             std.sys.IoError { kind, path } => {
                 hagel.log_error("cannot serve. ${std.sys.IoError { kind, path: path.clone() }}")

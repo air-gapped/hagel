@@ -64,7 +64,7 @@ fn fill_pieces(one: hagel.Opened, fd: i32, move parts: Vec<Span>, param: str, go
     }
 }
 
-fn sparse_index(mut c: Child, one: hagel.Opened, param: str, gone: || -> bool, prior: u64 = 0) -> Movie needs { Decoder, LocalHost, hagel.Media } fails { hagel.NoMedia, hagel.Wrong } {
+fn sparse_index(mut c: hagel.Child, one: hagel.Opened, param: str, gone: || -> bool, prior: u64 = 0) -> Movie needs { hagel.Decoder, LocalHost, hagel.Media } fails { hagel.NoMedia, hagel.Wrong } {
     if one.disk.fd >= 0 {
         c.input = LocalHost.pin(one.disk.fd, c.landlock)
         if c.input < 0 { fail hagel.wrong("cannot open this film. Use a non-executable file", param) }
@@ -83,7 +83,7 @@ fn sparse_index(mut c: Child, one: hagel.Opened, param: str, gone: || -> bool, p
     v
 }
 
-fn indexed_pieces(mut c: Child, one: hagel.Opened, param: str, gone: || -> bool, prior: u64) -> Movie needs { LocalHost, hagel.Media } fails { hagel.NoMedia, hagel.Wrong, NeedList } {
+fn indexed_pieces(mut c: hagel.Child, one: hagel.Opened, param: str, gone: || -> bool, prior: u64) -> Movie needs { LocalHost, hagel.Media } fails { hagel.NoMedia, hagel.Wrong, NeedList } {
     let bad = "send a complete indexed MP4 or MOV with H.264 or H.265"
     if one.size < 8 { fail unsupported(bad) }
     if one.size > std.i64.MAX.to_u64() { fail hagel.wrong(bad, param) }

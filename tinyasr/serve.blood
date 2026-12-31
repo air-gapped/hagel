@@ -103,18 +103,19 @@ fn stopped(call: hagel.Call) -> hagel.Done {
     hagel.Done { reply: http.Response.status(499), error: hagel.HUNG_UP }
 }
 
-pub layer Transcriptions(e: Engine, vad: tinyasr.vad.Vad, codes: Vec<str>, width: u64, guess: Guess): hagel.Work needs { std.tasks.Tasks } {
+pub layer Transcriptions(e: Engine, vad: tinyasr.vad.Vad, codes: Vec<str>, width: u64, guess: Guess, ffmpeg: str): hagel.Work needs { std.tasks.Tasks, hagel.Decoder } {
     fn answer(b: [u8], _path: str, req: http.Request, call: hagel.Call) -> hagel.Done {
-        tinyasr.answer(e, b, vad, codes, width, call, req.header("content-type") ?? "", req.body_bytes(), guess)
+        tinyasr.answer(e, b, vad, codes, width, call, req.header("content-type") ?? "", req.body_bytes(), guess, ffmpeg)
     }
 }
 
-fn answer(e: Engine, b: [u8], vad: tinyasr.vad.Vad, codes: Vec<str>, width: u64, call: hagel.Call, kind: str, body: [u8], guess: Guess) -> hagel.Done needs { std.tasks.Tasks } {
+fn answer(e: Engine, b: [u8], vad: tinyasr.vad.Vad, codes: Vec<str>, width: u64, call: hagel.Call, kind: str, body: [u8], guess: Guess, ffmpeg: str = "") -> hagel.Done needs { std.tasks.Tasks, hagel.Decoder } {
     let f = hagel.read_form(kind, body) catch { w => return rejected(w) }
     let o = options(f.fields, codes) catch { w => return rejected(w) }
     if !call.reserve(ANSWER) { return hagel.Done { reply: hagel.overloaded("file") } }
     if call.gone() { return stopped(call) }
-    let x = hagel.read_sound_for(body[f.start..f.end], MAX_SECONDS, MAX_SECONDS, EXPAND, { => call.gone() }) catch {
+    let x = hagel.decode_sound(body[f.start..f.end], ffmpeg, MAX_SECONDS, EXPAND, { => call.gone() }) catch {
+        hagel.NoRoom {} => return hagel.Done { reply: hagel.overloaded("file") }
         hagel.WrongSound { say } => return rejected(hagel.wrong(say, "file"))
     }
     let ps = probabilities(vad, x, call)

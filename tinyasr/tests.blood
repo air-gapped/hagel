@@ -33,12 +33,12 @@ test "long gaps are split on the second pass as well" {
 }
 
 test "silence gives empty text" {
-    provide { std.sys.Host, std.tasks.PoolTasks } { recordings([("en","","")])? }
+    provide { hagel.DecoderHost, hagel.Ffmpeg, std.sys.Host, std.tasks.PoolTasks } { recordings([("en","","")])? }
 }
 
 @tag("slow")
 test "FLEURS first words, times and subtitles across languages" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { hagel.DecoderHost, hagel.Ffmpeg, std.sys.Host, std.tasks.PoolTasks } {
         recordings([("sv","10038003841559301831","De andra nomineringarna"), ("en","10052240106321793346","All nouns"), ("zh","10026684690566417990","这")])?
     }
 }
@@ -75,7 +75,7 @@ fn missing_recording(path: str) -> bool needs { std.sys.Fs, std.sys.Stdio } fail
     true
 }
 
-fn recordings(files: [(str,str,str)]) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, std.test.Asserts } fails { std.sys.IoError, tinyasr.onnx.Wrong, tinyasr.tensors.Wrong, hagel.Wrong, std.json.Bad } {
+fn recordings(files: [(str,str,str)]) needs { hagel.Decoder, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, std.test.Asserts } fails { std.sys.IoError, tinyasr.onnx.Wrong, tinyasr.tensors.Wrong, hagel.Wrong, std.json.Bad } {
     let fd = std.sys.Fs.open("models/$MODEL_FILE", std.sys.OpenHow.Read)?
     defer std.sys.close_quiet(move fd)
     let map = std.sys.Fs.mmap_ro_fd(fd)?

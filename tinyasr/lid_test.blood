@@ -71,7 +71,7 @@ fn upload(path: str, language: str = "") -> Vec<u8> needs { std.sys.Fs } fails {
 }
 
 test "two callers get their own language and silence has a default" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { hagel.DecoderHost, hagel.Ffmpeg, std.sys.Host, std.tasks.PoolTasks } {
         let fd = std.sys.Fs.open("models/$MODEL_FILE", std.sys.OpenHow.Read)?
         defer std.sys.close_quiet(move fd)
         let map = std.sys.Fs.mmap_ro_fd(fd)?

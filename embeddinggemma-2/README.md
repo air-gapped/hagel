@@ -63,7 +63,8 @@ Anything mounted inside it can be read too.
     {"type":"audio_url","audio_url":{"url":"file:///media/bird.flac"}}
     {"type":"video_url","video_url":{"url":"file:///media/holiday.mov"}}
 
-Pictures and WAV or FLAC files can be up to 15 MB each. Films need `HAGEL_FFMPEG`
+The limit is 15 MB per picture or sound. With `HAGEL_FFMPEG`, an `audio_url` can
+use up to the 64 MiB total media budget. Films need `HAGEL_FFMPEG`
 and can use any format supported by that decoder in the folder. HTTP and HTTPS films
 need an indexed H.264 or H.265 MP4 or MOV. See [reading pieces](video.md#reading-pieces).
 
@@ -96,7 +97,8 @@ Set `sound` to a local WAV file. The supplied reference clip works from the chec
     ]}]}
     END
 
-- One WAV or FLAC up to 30 seconds per message. For FLAC, set `format` to `flac`. Sample rates from 8 to 192 kHz are converted to 16 kHz mono.
+- One sound up to 30 seconds per message. WAV and FLAC (8 to 192 kHz) work directly. Set `format` to `wav` or `flac`.
+- For MP3, M4A (AAC), Ogg and WebM (Opus or Vorbis), set `HAGEL_FFMPEG` to the absolute path of a [static build with sound](../docs/ffmpeg.md). The bytes decide the format. All sound becomes 16 kHz mono.
 - The sample rate converter closely matches Google's reader.
 - Sound, words and pictures can share one message in caller order. Sound costs up to 750 tokens and two boundary marks, all counted in `usage` and the 8,192-token limit.
 - A call with sound counts as long.

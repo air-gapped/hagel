@@ -98,7 +98,7 @@ Before committing, run `sh scripts/hooks.sh install LIST`. LIST is your own file
 | `workspace.blood` | workspace members, Blood version and grants |
 | `shared/gguf.blood` | finding the tensors in a GGUF file |
 | `shared/maths.blood` | the sums |
-| `shared/sound.blood` | reading WAV and FLAC into mono samples at 16 kHz |
+| `shared/sound.blood` | reading WAV, FLAC and [optional FFmpeg sound](docs/ffmpeg.md) into mono samples at 16 kHz |
 | `shared/form.blood` | reading multipart fields and locating the file in the request |
 | `shared/log.blood` | JSON log lines |
 | `shared/program.blood`, `shared/server.blood` | model mappings, HTTP and the JSON form of refusals |
