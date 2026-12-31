@@ -14,21 +14,25 @@ const STRETCH: u64 = 625
 const WARM: u64 = 62
 const TOGETHER: u64 = 16
 
-fn voiced(vad: tinyasr.vad.Vad, high: f32, low: f32, x: [f32], call: hagel.Call) -> Vec<bool> needs { std.tasks.Tasks } {
+fn probabilities(vad: tinyasr.vad.Vad, x: [f32], call: hagel.Call) -> Vec<f32> needs { std.tasks.Tasks } {
     let n = x.len() / tinyasr.vad.CHUNK
     let starts: Vec<u64> = []
     while starts.len() * STRETCH < n { starts.push(starts.len() * STRETCH) }
     let chances = std.tasks.par_map_dynamic(starts, 1) { a => chances_of(vad, x, a, std.num.min(a + STRETCH, n), call) }
+    let out = Vec.with_capacity<f32>(n)
+    for ps in chances { for p in ps { out.push(p) } }
+    out
+}
+
+fn voiced(ps: [f32], high: f32, low: f32, samples: u64) -> Vec<bool> {
     let steps: Vec<bool> = []
     let on = false
-    for ps in chances {
-        for p in ps {
-            on = p > high || on && p > low
-            steps.push(on)
-        }
+    for p in ps {
+        on = p > high || on && p > low
+        steps.push(on)
     }
     let speech: Vec<bool> = []
-    for i in 0..(x.len() + FRAME - 1) / FRAME {
+    for i in 0..(samples + FRAME - 1) / FRAME {
         let k = i * FRAME / tinyasr.vad.CHUNK
         speech.push(k < steps.len() && steps[k])
     }
@@ -201,7 +205,8 @@ fn finished(e: Engine, b: [u8], vad: tinyasr.vad.Vad, x: [f32], speech: [bool], 
         let fresh: Vec<bool> = []
         if pass == 0 && !enough(speech[left..right]) {
             let (high, low) = voice_limits(e, lang)
-            let marks = voiced(vad, high, low, x[left * FRAME..std.num.min(right * FRAME, x.len())], call)
+            let gap = x[left * FRAME..std.num.min(right * FRAME, x.len())]
+            let marks = voiced(probabilities(vad, gap, call), high, low, gap.len())
             if !enough(marks) { continue }
             fresh = speech.to_vec()
             for k in 0..marks.len() { fresh[left + k] = marks[k] }
@@ -216,9 +221,9 @@ fn finished(e: Engine, b: [u8], vad: tinyasr.vad.Vad, x: [f32], speech: [bool], 
 }
 
 // Deliver finished pieces in recording order, including their retries.
-fn transcribe(e: Engine, b: [u8], vad: tinyasr.vad.Vad, x: [f32], lang: str, width: u64, call: hagel.Call, give: |u64, u64, [Word]| -> ()) needs { std.tasks.Tasks } {
+fn transcribe(e: Engine, b: [u8], vad: tinyasr.vad.Vad, x: [f32], ps: [f32], lang: str, width: u64, call: hagel.Call, give: |u64, u64, [Word]| -> ()) needs { std.tasks.Tasks } {
     let (high, low) = voice_limits(e, lang)
-    let speech = voiced(vad, high, low, x, call)
+    let speech = voiced(ps, high, low, x.len())
     let cuts = pieces(speech, 0, speech.len())
     let at = 0u64
     while at < cuts.len() {
@@ -246,11 +251,44 @@ test "a quiet gap after a change of speaker still gets its words" {
         defer { let _ = std.sync.Mutex.into_inner(move held) }
         let call = hagel.Call.new(held, http.ConnId { slot: 1, gen: 1 }, 1)
         for (lang, start, end, phrase) in [("da", 4100u64, 4578u64, "yderliggende øer"), ("ru", 8200u64, 8300u64, "главное направление"), ("ru", 8164u64, 8480u64, "Она")] {
-            let x = hagel.read_sound(std.sys.Fs.read("known/gone/$lang-1.wav")?, 400, 400)?
+            let path = "known/gone/$lang-1.wav"
+            if missing_recording(path)? { return }
+            let x = hagel.read_sound(std.sys.Fs.read(path)?, 400, 400)?
             let words: Vec<Word> = []
-            transcribe(e, b, vad, x[start * FRAME..end * FRAME], lang, 1, call) { _a, _b, ws => for w in ws { words.push(w.clone()) } }
+            let part = x[start * FRAME..end * FRAME]
+            transcribe(e, b, vad, part, probabilities(vad, part, call), lang, 1, call) { _a, _b, ws => for w in ws { words.push(w.clone()) } }
             let text = write_out(words, rules(e, lang)).0
             assert std.text.split(text, phrase).len() == 2
         }
     }
+}
+
+// TinyLID's Silero ranges. Join 200 ms edges before concatenating them.
+// Keep even a very short utterance if there are no longer stretches.
+fn voice_clip(x: [f32], ps: [f32], limit: u64) -> Vec<f32> {
+    let clip: Vec<f32> = []
+    let used = 0u64
+    let short: Option<(u64, u64)> = .None
+    let i = 0u64
+    while i < ps.len() {
+        if ps[i] <= 0.5 { i += 1; continue }
+        let start = i
+        let end = i + 1
+        i += 1
+        while i < ps.len() && i < end + 4 {
+            if ps[i] > 0.35 { end = i + 1 }
+            i += 1
+        }
+        let a = std.num.max(used, std.u64.saturating_sub(start * tinyasr.vad.CHUNK, 3200))
+        let b = std.num.min(x.len(), end * tinyasr.vad.CHUNK + 3200)
+        if end - start < 8 {
+            if short is .None { short = .Some((a, b)) }
+            continue
+        }
+        used = b
+        for j in a..std.num.min(used, a + limit - clip.len()) { clip.push(x[j]) }
+        if clip.len() == limit { break }
+    }
+    if clip.len() == 0 && short is .Some(range) { return x[range.0..std.num.min(range.1, range.0 + limit)].to_vec() }
+    clip
 }

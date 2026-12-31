@@ -1,6 +1,6 @@
 # TinyASR
 
-`POST /v1/audio/transcriptions` takes WAV or FLAC and a language.
+`POST /v1/audio/transcriptions` takes WAV or FLAC. The language is optional.
 It selects one of 38 recognisers, cuts at pauses and returns text, timed
 words or subtitles. Silence gives an empty transcript.
 
@@ -8,7 +8,9 @@ words or subtitles. Silence gives an empty transcript.
 
 [Convert the model](converter/README.md) to `models/tinyasr.gguf` and save
 [Silero VAD](https://raw.githubusercontent.com/snakers4/silero-vad/63d4a2a7bfce8cd9bb39ed8fa0afcb5236d73e01/src/silero_vad/data/silero_vad.onnx)
-as `models/silero_vad.onnx`. The build checks both against [MODEL](MODEL).
+as `models/silero_vad.onnx`. Put the uncompressed `tinylid.bin` from the
+same TinyASR revision in `models/`. The build checks all three files
+against [MODEL](MODEL) and embeds them. No download is needed at runtime.
 With [Blood and musl](../README.md#build), run
 
     ./build.sh tinyasr
@@ -39,16 +41,27 @@ console.log(result.text, result.words)
 ```
 
 `response_format` accepts `json`, `text`, `srt`, `vtt` and `verbose_json`.
-The last returns `language` as a code. Each segment has only `id`, `start`,
+All five return the code in the `Content-Language` header. The last also
+returns it as `language`. Each segment has only `id`, `start`,
 `end` and `text`. For word times add `-F 'timestamp_granularities[]=word'`.
 Times are seconds from the start. Only empty prompts, zero temperature
 and non-streaming calls are supported.
 
 ## Languages
 
-Send one code per recording. Case is ignored. Dialects and scripts such as
+Omit `language` to let TinyLID choose the likeliest recogniser from up to
+30 seconds of speech, starting at the first voice. It guesses even with
+less than a second or low confidence. Silence gives empty text and `en`.
+
+Set `HAGEL_LANGUAGES=sv,en,no` to limit guesses to those codes. The first
+code then applies to silence. One code skips loading and running TinyLID.
+An unknown code stops startup and lists the choices. The request log
+records `language` and `language_source` (`named`, `configured` or `guessed`).
+
+A caller may name any supported language, including one outside the list.
+Case is ignored. Dialects and scripts such as
 `zh-Hant` and `no-Nynorsk` (`nn`) take priority. Otherwise the first part
-wins, so `sv-SE` gives `sv`. Missing or unknown codes give HTTP 400 with
+wins, so `sv-SE` gives `sv`. Unknown codes give HTTP 400 with
 the startup list. English uses `en-ru-uk`, Bengali `gu-bn-pa-si-or-as`.
 
 The model has 75 base codes.
@@ -111,7 +124,11 @@ leaving over 180 MiB for the detector, runtime and other allocations.
 
 ## Speech test
 
+The weights in `models/` are required, but tests print `SKIP` with the missing
+path if they need an absent FLEURS clip from `known/recordings/` or a speaker
+change recording from `known/gone/` (`da-1.wav` or `ru-1.wav`).
+
 From [FLEURS](https://huggingface.co/datasets/google/fleurs/tree/70bb2e84b976b7e960aa89f1c648e09c59f894dd/data)
-extract the WAVs named in [tests.blood](tests.blood) from
+extract the WAVs named in [tests.blood](tests.blood) and [lid_test.blood](lid_test.blood) from
 `{sv_se,en_us,cmn_hans_cn}/audio/test.tar.gz` into
 `known/recordings/{sv,en,zh}/` respectively. Run `blood test --release -k FLEURS`.

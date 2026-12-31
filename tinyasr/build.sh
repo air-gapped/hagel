@@ -4,6 +4,7 @@ binary=tinyasr
 . ./shared/build-model.sh
 test_model=models/$(blood_string MODEL_FILE serve.blood)
 voice=models/silero_vad.onnx
+finder=models/tinylid.bin
 
 model_sum() {
     awk -v file="${1##*/}" -v RS='' '$1 == file && $(NF-1) == "SHA-256" { print $NF }' "$program/MODEL"
@@ -16,6 +17,7 @@ build_program() {
         exit 1
     fi
     printf '%s  %s\n' "$(model_sum "$voice")" "$voice" | sha256sum -c --quiet
+    printf '%s  %s\n' "$(model_sum "$finder")" "$finder" | sha256sum -c --quiet
     sum=$(model_sum "$test_model")
     printf '%s  %s\n' "$sum" "$test_model" | sha256sum -c --quiet
     bare=dist/$binary-bare
@@ -24,6 +26,8 @@ build_program() {
     {
         cat "$bare"
         printf '%s' "$sum"
+        cat "$finder"
+        length "$finder"
         cat "$voice"
         length "$voice"
         cat "$test_model"

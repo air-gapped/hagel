@@ -9,8 +9,7 @@ fn requested_language(asked: str, codes: Vec<str>) -> str fails { hagel.Wrong } 
     let parts = std.text.split(asked, "-")
     let code = std.text.ascii_lower_str(parts[0])
     if codes.any({ c => c == code }) { return code }
-    let why = if asked == "" { "language is required" } else { "unknown language" }
-    fail hagel.wrong("$why. Choose one of ${std.text.join(codes, ", ")}", "language")
+    fail hagel.wrong("unknown language. Choose one of ${std.text.join(codes, ", ")}", "language")
 }
 
 fn options(fields: [(str, str)], codes: Vec<str>) -> Options fails { hagel.Wrong } {
@@ -39,7 +38,7 @@ fn options(fields: [(str, str)], codes: Vec<str>) -> Options fails { hagel.Wrong
         }
     }
     if times && o.format != "verbose_json" { fail hagel.wrong("timestamp_granularities[] requires verbose_json", "timestamp_granularities[]") }
-    o.lang = requested_language(o.lang, codes)?
+    if o.lang != "" { o.lang = requested_language(o.lang, codes)? }
     o
 }
 
@@ -104,13 +103,13 @@ fn stopped(call: hagel.Call) -> hagel.Done {
     hagel.Done { reply: http.Response.status(499), error: hagel.HUNG_UP }
 }
 
-pub layer Transcriptions(e: Engine, vad: tinyasr.vad.Vad, codes: Vec<str>, width: u64): hagel.Work needs { std.tasks.Tasks } {
+pub layer Transcriptions(e: Engine, vad: tinyasr.vad.Vad, codes: Vec<str>, width: u64, guess: Guess): hagel.Work needs { std.tasks.Tasks } {
     fn answer(b: [u8], _path: str, req: http.Request, call: hagel.Call) -> hagel.Done {
-        tinyasr.answer(e, b, vad, codes, width, call, req.header("content-type") ?? "", req.body_bytes())
+        tinyasr.answer(e, b, vad, codes, width, call, req.header("content-type") ?? "", req.body_bytes(), guess)
     }
 }
 
-fn answer(e: Engine, b: [u8], vad: tinyasr.vad.Vad, codes: Vec<str>, width: u64, call: hagel.Call, kind: str, body: [u8]) -> hagel.Done needs { std.tasks.Tasks } {
+fn answer(e: Engine, b: [u8], vad: tinyasr.vad.Vad, codes: Vec<str>, width: u64, call: hagel.Call, kind: str, body: [u8], guess: Guess) -> hagel.Done needs { std.tasks.Tasks } {
     let f = hagel.read_form(kind, body) catch { w => return rejected(w) }
     let o = options(f.fields, codes) catch { w => return rejected(w) }
     if !call.reserve(ANSWER) { return hagel.Done { reply: hagel.overloaded("file") } }
@@ -118,9 +117,13 @@ fn answer(e: Engine, b: [u8], vad: tinyasr.vad.Vad, codes: Vec<str>, width: u64,
     let x = hagel.read_sound_for(body[f.start..f.end], MAX_SECONDS, MAX_SECONDS, EXPAND, { => call.gone() }) catch {
         hagel.WrongSound { say } => return rejected(hagel.wrong(say, "file"))
     }
+    let ps = probabilities(vad, x, call)
+    if call.gone() { return stopped(call) }
+    let source = if o.lang != "" { "named" } else if guess.choices.len() == 1 { "configured" } else { "guessed" }
+    if o.lang == "" { o.lang = guess.choose(x, ps) }
     let words: Vec<Word> = []
     let l = rules(e, o.lang)
-    transcribe(e, b, vad, x, o.lang, width, call) { _a, _end, ws =>
+    transcribe(e, b, vad, x, ps, o.lang, width, call) { _a, _end, ws =>
         let n = words.len()
         for w in ws { words.push(w.clone()) }
         if ws.len() > 0 && (n == 0 || tinyasr.text.is_end(words[n - 1].text, l)) { words[n].text = tinyasr.text.cap(words[n].text) }
@@ -131,7 +134,39 @@ fn answer(e: Engine, b: [u8], vad: tinyasr.vad.Vad, codes: Vec<str>, width: u64,
     if hagel.answer_length(reply) > ANSWER {
         return hagel.Done { reply: hagel.refuse(413, hagel.wrong("the answer exceeds $ANSWER bytes. Split the recording.", "file")) }
     }
-    let fields = ",\"seconds\":$seconds"
+    let fields = ",\"seconds\":$seconds,\"language\":\"${o.lang}\",\"language_source\":\"$source\""
     if o.unknown.len() > 0 { fields.push(",\"unknown_fields\":${std.json.encode(o.unknown.clone())}") }
     hagel.Done { reply: move reply, counts: [1, (x.len() + 15999) / 16000], fields }
+}
+
+fn candidates(setting: str, codes: Vec<str>) -> Vec<str> fails { hagel.Wrong } {
+    let list: Vec<str> = []
+    if setting == "" { return list }
+    for part in std.text.split(setting, ",") {
+        let code = requested_language(part.trim(), codes) catch { w => fail hagel.wrong(w.say, "HAGEL_LANGUAGES") }
+        if !list.any({ c => c == code }) { list.push(code) }
+    }
+    list
+}
+
+pub struct Guess { choices: Vec<str>, fallback: str, finder: Option<Finder> }
+
+pub fn Guess.new(e: Engine, setting: str, b: [u8]) -> Guess fails { hagel.Wrong } {
+    let choices = candidates(setting, languages(e, true))?
+    let fallback = if choices.len() == 0 { "en" } else { choices[0].clone() }
+    if choices.len() == 0 { choices = languages(e) }
+    let finder: Option<Finder> = .None
+    if choices.len() > 1 {
+        let lid = Finder.load(b) catch { err => fail hagel.wrong(err.why, "tinylid.bin") }
+        finder = .Some(move lid)
+    }
+    Guess { choices, fallback, finder }
+}
+
+fn Guess.choose(g: Guess, x: [f32], ps: [f32]) -> str needs { std.tasks.Tasks } {
+    if g.finder is .Some(lid) {
+        let clip = voice_clip(x, ps, 30 * 16000)
+        if clip.len() > 0 { return lid.best(lid.predict(clip), g.choices).0 }
+    }
+    g.fallback.clone()
 }

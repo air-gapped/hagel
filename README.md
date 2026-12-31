@@ -8,7 +8,7 @@ One model, one file, one job. A hagel is a small program for Linux x86-64, writt
 |---|---|
 | [EmbeddingGemma 2](embeddinggemma-2/README.md) | Makes embeddings |
 | [Lupe Multilingual Reranker Small](lupe-multilingual-reranker-small/README.md) | Reranks passages for a question |
-| [TinyASR](tinyasr/README.md) | Transcribes speech in a named language |
+| [TinyASR](tinyasr/README.md) | Transcribes speech in a named or detected language |
 
 ## Use
 

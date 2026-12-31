@@ -12,6 +12,10 @@ fn json_reply(move text: str) -> http.Response {
 }
 
 fn render(words: [Word], o: Options, duration: f64, l: tinyasr.langs.Lang) -> http.Response {
+    formatted(words, o, duration, l).with_header("Content-Language", o.lang)
+}
+
+fn formatted(words: [Word], o: Options, duration: f64, l: tinyasr.langs.Lang) -> http.Response {
     let (text, offsets) = write_out(words, l)
     if o.format == "text" { return http.Response.text(200, text) }
     if o.format == "json" { return json_reply("{\"text\":${std.json.encode(text)}}") }

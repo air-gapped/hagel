@@ -1,6 +1,7 @@
 namespace tinyasr
 
-test "a language must be named and in the model" {
+test "a named language must be in the model" {
+    assert options([], ["sv","en"])?.lang == ""
     for s in ["SV", "sv-SE", "sv"] { assert requested_language(s, ["sv", "en"])? == "sv" }
     for s in ["", "xx"] {
         let .Err(w) = try requested_language(s, ["sv", "en"]) else { assert false; return }
@@ -42,7 +43,13 @@ test "FLEURS first words, times and subtitles across languages" {
     }
 }
 
-fn recordings(files: [(str,str,str)]) needs { std.sys.Fs, std.tasks.Tasks, std.test.Asserts } fails { std.sys.IoError, tinyasr.onnx.Wrong, tinyasr.tensors.Wrong, hagel.Wrong, std.json.Bad } {
+fn missing_recording(path: str) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if std.sys.Fs.exists(path)? { return false }
+    std.sys.Stdio.eprintln("SKIP missing $path")
+    true
+}
+
+fn recordings(files: [(str,str,str)]) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, std.test.Asserts } fails { std.sys.IoError, tinyasr.onnx.Wrong, tinyasr.tensors.Wrong, hagel.Wrong, std.json.Bad } {
     let fd = std.sys.Fs.open("models/$MODEL_FILE", std.sys.OpenHow.Read)?
     defer std.sys.close_quiet(move fd)
     let map = std.sys.Fs.mmap_ro_fd(fd)?
@@ -50,6 +57,7 @@ fn recordings(files: [(str,str,str)]) needs { std.sys.Fs, std.tasks.Tasks, std.t
     let b = map.view_of()
     let engine = open_engine(b)?
     let codes = languages(engine, true)
+    let guess = Guess.new(engine, "sv", [])?
     for (name, code) in [("ZH-hAnT","zh-Hant"), ("NO-nynorsk","nn"), ("ku-SORANI","ckb"), ("ar-eg","ar-EG"), ("zh-TW","zh")] {
         assert requested_language(name, codes)? == code
     }
@@ -62,6 +70,7 @@ fn recordings(files: [(str,str,str)]) needs { std.sys.Fs, std.tasks.Tasks, std.t
     let call = hagel.Call.new(held, conn, 1)
     for (lang, id, first) in files {
         let path = if id != "" { "known/recordings/$lang/$id.wav" } else { "embeddinggemma-2/tests/sound/silence.flac" }
+        if id != "" && missing_recording(path)? { return }
         let body: Vec<u8> = []
         body.push_bytes(b"--a\r\nContent-Disposition: form-data; name=file\r\n\r\n")
         body.push_bytes(std.sys.Fs.read(path)?)
@@ -75,18 +84,18 @@ fn recordings(files: [(str,str,str)]) needs { std.sys.Fs, std.tasks.Tasks, std.t
             form.push_bytes(b"\r\n--a--")
             if lang == "sv" && format == "json" {
                 held.with({ mut h => h.callers.push(hagel.Caller { fd: 1, conn }); h.hang_up(1) })
-                assert answer(engine, b, vad, codes, width, call, "multipart/form-data; boundary=a", form).reply.status == 499
+                assert answer(engine, b, vad, codes, width, call, "multipart/form-data; boundary=a", form, guess).reply.status == 499
                 held.with({ mut h => h.callers.clear() })
             }
             if id == "" {
                 held.with({ mut h => h.callers.push(hagel.Caller { fd: 1, conn, late: true }) })
-                let late = answer(engine, b, vad, codes, width, call, "multipart/form-data; boundary=a", form)
+                let late = answer(engine, b, vad, codes, width, call, "multipart/form-data; boundary=a", form, guess)
                 let .Text(why) = late.reply.body else { assert false; return }
                 assert late.reply.status == 400 && late.error != hagel.HUNG_UP
                 for part in ["more than 300 seconds", "Split it", "language"] { assert why.contains(part) && late.error.contains(part) }
                 held.with({ mut h => { h.callers.clear(); h.answers.clear() } })
             }
-            let done = answer(engine, b, vad, codes, width, call, "multipart/form-data; boundary=a", form)
+            let done = answer(engine, b, vad, codes, width, call, "multipart/form-data; boundary=a", form, guess)
             held.with({ mut h => h.answers.clear() })
             assert done.reply.status == 200 && done.counts[0] == 1
             let .Text(s) = done.reply.body else { assert false; return }

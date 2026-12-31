@@ -76,11 +76,11 @@ fn Head.load(w: tinyasr.tensors.Tensors, enc_dim: u64, dec_dim: u64) -> Option<H
 pub fn Model.has_head(m: Model) -> bool { m.head is .Some(_) }
 
 /// Gaussian error linear unit using the Abramowitz and Stegun 7.1.26 approximation.
-fn gelu(mut values: [f32]) {
+pub fn gelu(mut values: [f32], coefficient: f32 = 1.4531521) {
     for i in 0..values.len() {
         let x = values[i] * 0.70710678
         let t = 1.0 / (1.0 + 0.3275911 * x.abs())
-        let y = 1.0 - (((((1.0614054 * t - 1.4531521) * t) + 1.4214137) * t - 0.28449674) * t + 0.2548296) * t * tinyasr.num.exp(-x * x)
+        let y = 1.0 - (((((1.0614054 * t - coefficient) * t) + 1.4214137) * t - 0.28449674) * t + 0.2548296) * t * tinyasr.num.exp(-x * x)
         values[i] = 0.5 * values[i] * (if x < 0.0 { 1.0 - y } else { 1.0 + y })
     }
 }

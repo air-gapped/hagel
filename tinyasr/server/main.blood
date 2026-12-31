@@ -9,12 +9,13 @@ pub fn main() fails { std.sys.IoError } {
         let whole = maps[0].view_of()
         let (from, to) = hagel.model_range(whole)
         let (start, end) = hagel.model_range(whole[..from])
-        if start < 64 || start == end || from == to {
-            hagel.log_error("missing voice detector or model. Build with ./build.sh tinyasr")
+        let (first, last) = hagel.model_range(whole[..start])
+        if first < 64 || first == last || start == end || from == to {
+            hagel.log_error("missing language finder, voice detector or model. Build with ./build.sh tinyasr")
             hagel.close_maps(move maps)
             return std.sys.Process.exit(2)
         }
-        let sum = std.text.from_utf8_slice(whole[start - 64..start]) ?? ""
+        let sum = std.text.from_utf8_slice(whole[first - 64..first]) ?? ""
         let vad = tinyasr.vad.Vad.from_onnx(whole[start..end]) catch {
             err => {
                 hagel.log_error(err.why)
@@ -36,9 +37,16 @@ pub fn main() fails { std.sys.IoError } {
             return std.sys.Process.exit(2)
         }
         let codes = languages(engine, true)
+        let guess = Guess.new(engine, std.sys.Env.var("HAGEL_LANGUAGES") ?? "", whole[first..last]) catch {
+            w => {
+                hagel.log_error("${w.param}: ${w.say}")
+                hagel.close_maps(move maps)
+                return std.sys.Process.exit(2)
+            }
+        }
         let free = std.sync.Mutex.new(move maps)
         let code = try {
-            provide { Transcriptions(engine, vad, codes, width), SoundKinds } { hagel.serve(free, from, to, about(sum, width, codes, threads))? }
+            provide { Transcriptions(engine, vad, codes, width, guess), SoundKinds } { hagel.serve(free, from, to, about(sum, width, codes, threads))? }
         } catch {
             std.sys.IoError { kind, path } => {
                 hagel.log_error("cannot serve. ${std.sys.IoError { kind, path: path.clone() }}")
