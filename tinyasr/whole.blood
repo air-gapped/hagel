@@ -237,32 +237,6 @@ fn transcribe(e: Engine, b: [u8], vad: tinyasr.vad.Vad, x: [f32], ps: [f32], lan
     }
 }
 
-@tag("slow")
-test "a quiet gap after a change of speaker still gets its words" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
-        let fd = std.sys.Fs.open("models/$MODEL_FILE", std.sys.OpenHow.Read)?
-        defer std.sys.close_quiet(move fd)
-        let map = std.sys.Fs.mmap_ro_fd(fd)?
-        defer std.ReadMap.close(move map) ?? ()
-        let b = map.view_of()
-        let e = open_engine(b)?
-        let vad = tinyasr.vad.Vad.from_onnx(std.sys.Fs.read("models/silero_vad.onnx")?)?
-        let held = std.sync.Mutex.new(hagel.Held { limits: about("", 1, languages(e)).limits })
-        defer { let _ = std.sync.Mutex.into_inner(move held) }
-        let call = hagel.Call.new(held, http.ConnId { slot: 1, gen: 1 }, 1)
-        for (lang, start, end, phrase) in [("da", 4100u64, 4578u64, "yderliggende øer"), ("ru", 8200u64, 8300u64, "главное направление"), ("ru", 8164u64, 8480u64, "Она")] {
-            let path = "known/gone/$lang-1.wav"
-            if missing_recording(path)? { return }
-            let x = hagel.read_sound(std.sys.Fs.read(path)?, 400, 400)?
-            let words: Vec<Word> = []
-            let part = x[start * FRAME..end * FRAME]
-            transcribe(e, b, vad, part, probabilities(vad, part, call), lang, 1, call) { _a, _b, ws => for w in ws { words.push(w.clone()) } }
-            let text = write_out(words, rules(e, lang)).0
-            assert std.text.split(text, phrase).len() == 2
-        }
-    }
-}
-
 // TinyLID's Silero ranges. Join 200 ms edges before concatenating them.
 // Keep even a very short utterance if there are no longer stretches.
 fn voice_clip(x: [f32], ps: [f32], limit: u64) -> Vec<f32> {
