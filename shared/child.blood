@@ -1,7 +1,7 @@
 namespace hagel
 
 @repr(C) @derive(Copy)
-pub struct Child { pub pid: i32 = 0, pub pipe: i32 = -1, pub input_file: i32 = -1, pub program_file: i32 = -1, pub has_landlock: i32 = 0, pub max_wait_ms: i32 = 0, pub absolute_seek: i32 = 0, pub child_deadline_ms: i64 = 0, pub call_deadline_ms: i64 = 0, pub pts: i64 = std.i64.MIN, pub cgroup_limit_bytes: u64 = std.u64.MAX }
+pub struct FfmpegChild { pub pid: i32 = 0, pub pipe: i32 = -1, pub input_file: i32 = -1, pub program_file: i32 = -1, pub has_landlock: i32 = 0, pub max_wait_ms: i32 = 0, pub absolute_seek: i32 = 0, pub child_deadline_ms: i64 = 0, pub call_deadline_ms: i64 = 0, pub pts: i64 = std.i64.MIN, pub cgroup_limit_bytes: u64 = std.u64.MAX }
 
 pub const START_VERSION_CHECK: i64 = -1
 pub const START_FRAME_LIST: i64 = -2
@@ -18,52 +18,52 @@ const OPEN_TIMED_OUT: i32 = -3
 pub const CHILD_MEMORY_BYTES: u64 = 400_000_000
 
 pub shareable extern service DecoderHost {
-    fn begin(mut child: Child) = "hagel_video_begin"
+    fn start_clock(mut child: FfmpegChild) = "hagel_video_begin"
     fn close(fd: i32) = "hagel_video_close"
-    fn open(mut child: Child, path: [u8], probe: bool) -> i32 = "hagel_video_open"
-    fn file(mut child: Child, bytes: [u8]) -> i32 = "hagel_video_file"
-    fn left(limit: u64, used: u64, file: u64, shmem: u64) -> u64 = "hagel_video_left"
-    fn start(mut child: Child, timestamp: i64) -> i32 = "hagel_video_start"
-    fn read(mut child: Child, mut bytes: [u8]) -> i64 = "hagel_video_read"
-    fn stop(mut child: Child) = "hagel_video_stop"
+    fn open(mut child: FfmpegChild, path: [u8], probe: bool) -> i32 = "hagel_video_open"
+    fn set_input(mut child: FfmpegChild, bytes: [u8]) -> i32 = "hagel_video_file"
+    fn free_memory(limit: u64, used: u64, file: u64, shmem: u64) -> u64 = "hagel_video_left"
+    fn start(mut child: FfmpegChild, timestamp: i64) -> i32 = "hagel_video_start"
+    fn read(mut child: FfmpegChild, mut bytes: [u8]) -> i64 = "hagel_video_read"
+    fn stop(mut child: FfmpegChild) = "hagel_video_stop"
 }
 
 pub shareable service Decoder {
-    fn enter(mut child: Child, workers: u64) -> bool;
-    fn leave();
+    fn try_begin_film(mut child: FfmpegChild, workers: u64) -> bool;
+    fn end_film();
     fn close(fd: i32);
-    fn open(mut child: Child, path: [u8], probe: bool) -> i32;
-    fn file(mut child: Child, bytes: [u8]) -> i32;
-    fn start(mut child: Child, timestamp: i64) -> i32;
-    fn read(mut child: Child, mut bytes: [u8]) -> i64;
-    fn stop(mut child: Child);
+    fn open(mut child: FfmpegChild, path: [u8], probe: bool) -> i32;
+    fn set_input(mut child: FfmpegChild, bytes: [u8]) -> i32;
+    fn start(mut child: FfmpegChild, timestamp: i64) -> i32;
+    fn read(mut child: FfmpegChild, mut bytes: [u8]) -> i64;
+    fn stop(mut child: FfmpegChild);
 }
 
-pub fn film_places(workers: u64) -> u64 { std.num.min(2u64, std.num.max(2u64, workers) - 1) }
+pub fn max_films_at_once(workers: u64) -> u64 { std.num.min(2u64, std.num.max(2u64, workers) - 1) }
 
 pub layer Ffmpeg: Decoder needs { DecoderHost } {
     let films_open: std.sync.Mutex<u64> = std.sync.Mutex.new(0u64)
-    defer close_slots(move films_open)
-    fn enter(mut child: Child, workers: u64) -> bool {
+    defer drop_counter(move films_open)
+    fn try_begin_film(mut child: FfmpegChild, workers: u64) -> bool {
         if !films_open.with({ mut films =>
-            if films >= film_places(workers) { return false }
+            if films >= max_films_at_once(workers) { return false }
             films += 1
             true
         }) { return false }
-        DecoderHost.begin(mut child)
+        DecoderHost.start_clock(mut child)
         true
     }
-    fn leave() { films_open.with({ mut films => films -= 1 }) }
+    fn end_film() { films_open.with({ mut films => films -= 1 }) }
     fn close(fd: i32) { DecoderHost.close(fd) }
-    fn open(mut child: Child, path: [u8], probe: bool) -> i32 { DecoderHost.open(mut child, path, probe) }
-    fn file(mut child: Child, bytes: [u8]) -> i32 { DecoderHost.file(mut child, bytes) }
-    fn start(mut child: Child, timestamp: i64) -> i32 { DecoderHost.start(mut child, timestamp) }
-    fn read(mut child: Child, mut bytes: [u8]) -> i64 { DecoderHost.read(mut child, mut bytes) }
-    fn stop(mut child: Child) { DecoderHost.stop(mut child) }
+    fn open(mut child: FfmpegChild, path: [u8], probe: bool) -> i32 { DecoderHost.open(mut child, path, probe) }
+    fn set_input(mut child: FfmpegChild, bytes: [u8]) -> i32 { DecoderHost.set_input(mut child, bytes) }
+    fn start(mut child: FfmpegChild, timestamp: i64) -> i32 { DecoderHost.start(mut child, timestamp) }
+    fn read(mut child: FfmpegChild, mut bytes: [u8]) -> i64 { DecoderHost.read(mut child, mut bytes) }
+    fn stop(mut child: FfmpegChild) { DecoderHost.stop(mut child) }
 }
 
-/// What stood in the way at startup, from the codes in child.c.
-fn decoder_fault(code: i64) -> str {
+// The codes are the exit_code and open_result of child.c.
+fn startup_fault(code: i64) -> str {
     match code {
         -1 => "cannot open the file. Give the full path of the program"
         -2 => "the memory limit leaves less than 400 MB for it"
@@ -79,44 +79,42 @@ fn decoder_fault(code: i64) -> str {
     }
 }
 
-/// How the child is shut in, for the start line.
-pub fn decoder_fields(child: Child) -> str {
+pub fn sandbox_log_fields(child: FfmpegChild) -> str {
     let memory = if child.cgroup_limit_bytes != std.u64.MAX { "400 MB within the cgroup v2 limit" } else { "fixed 400 MB, no cgroup v2 limit found" }
     ",\"ffmpeg_landlock\":${child.has_landlock != 0},\"ffmpeg_memory\":\"$memory\""
 }
 
-/// Use the same sandbox for the startup check as for a request. Returns fields for the start line.
-pub fn probe_ffmpeg(path: str, server_bytes: u64 = 0) -> str needs { Decoder } fails { Refusal } {
-    let child = Child {}
+pub fn check_ffmpeg(path: str, server_bytes: u64 = 0) -> str needs { Decoder } fails { Refusal } {
+    let child = FfmpegChild {}
     let code = Decoder.open(mut child, path, true)
     defer { if code == 0 { Decoder.stop(mut child) } }
     let needed_bytes = server_bytes + CHILD_MEMORY_BYTES
     if child.cgroup_limit_bytes < round_down_to_page(needed_bytes) { fail Refusal.new("cgroup memory limit is ${child.cgroup_limit_bytes} bytes. This server with ffmpeg needs at least $needed_bytes bytes", "") }
-    if code != 0 { fail Refusal.new(decoder_fault(code.to_i64()), "") }
-    if Decoder.file(mut child, []) != 0 { fail Refusal.new("cannot make a memory file for the video", "") }
+    if code != 0 { fail Refusal.new(startup_fault(code.to_i64()), "") }
+    if Decoder.set_input(mut child, []) != 0 { fail Refusal.new("cannot make a memory file for the video", "") }
     if Decoder.start(mut child, START_VERSION_CHECK) != 0 { fail Refusal.new("cannot start a child process", "") }
     let output = Vec.filled(65536, 0u8)
     let output_bytes = 0u64
     while output_bytes < output.len() {
         let read_bytes = Decoder.read(mut child, mut output[output_bytes..])
-        if read_bytes < READ_AGAIN { fail Refusal.new(decoder_fault(if read_bytes > LARGEST_SANDBOX_FAULT { 0 } else { read_bytes }), "") }
+        if read_bytes < READ_AGAIN { fail Refusal.new(startup_fault(if read_bytes > LARGEST_SANDBOX_FAULT { 0 } else { read_bytes }), "") }
         if read_bytes == 0 { break }
         if read_bytes > 0 { output_bytes += read_bytes.to_u64() }
     }
-    if !output[..].starts_with(b"ffmpeg version") { fail Refusal.new(decoder_fault(0), "") }
-    decoder_fields(child)
+    if !output[..].starts_with(b"ffmpeg version") { fail Refusal.new(startup_fault(0), "") }
+    sandbox_log_fields(child)
 }
 
-@derive(Copy) pub struct NoRoom {}
+@derive(Copy) pub struct NoRoomForFfmpeg {}
 
-pub fn open_decoder(mut child: Child, path: str, should_stop: || -> bool) needs { Decoder } fails { Refusal, NoRoom } {
+pub fn open_decoder(mut child: FfmpegChild, path: str, should_stop: || -> bool) needs { Decoder } fails { Refusal, NoRoomForFfmpeg } {
     loop {
         if should_stop() { fail Refusal.new(CALLER_HUNG_UP, "") }
         let code = Decoder.open(mut child, path, false)
         if code == 0 { return }
-        if code == OPEN_NO_MEMORY || code == OPEN_TIMED_OUT { fail NoRoom {} }
+        if code == OPEN_NO_MEMORY || code == OPEN_TIMED_OUT { fail NoRoomForFfmpeg {} }
         if code < 0 { fail Refusal.new("cannot open ffmpeg for this video", "input") }
     }
 }
 
-fn close_slots(move films_open: std.sync.Mutex<u64>) { let _ = std.sync.Mutex.into_inner(move films_open) }
+fn drop_counter(move films_open: std.sync.Mutex<u64>) { let _ = std.sync.Mutex.into_inner(move films_open) }

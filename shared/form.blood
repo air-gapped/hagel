@@ -1,10 +1,13 @@
 namespace hagel
 
-/// The file stays in the request. Only small text fields are copied.
+const MAX_BOUNDARY_BYTES: u64 = 70
+const MAX_FIELDS: u64 = 64
+const MAX_FIELD_BYTES: u64 = 8192
+const MAX_PART_HEAD_BYTES: u64 = 8192
+
 pub struct Form { pub file_start: u64 = 0, pub file_end: u64 = 0, pub fields: Vec<(str, str)> = [] }
 
-// Split at semicolons outside quotes. The filename need never be interpreted.
-fn parameter(header: str, expected_kind: str, name: str) -> str {
+fn header_parameter(header: str, expected_kind: str, name: str) -> str {
     let bytes: [u8] = header
     let at = std.bytes.find(bytes, 0, bytes.len(), b";")
     if !header[0..at].trim().eq_ignore_ascii_case(expected_kind) { return "" }
@@ -30,8 +33,8 @@ fn parameter(header: str, expected_kind: str, name: str) -> str {
 }
 
 pub fn read_form(content_type: str, body: [u8]) -> Form fails { Refusal } {
-    let boundary = parameter(content_type, "multipart/form-data", "boundary")
-    if boundary.len() == 0 || boundary.len() > 70 || !std.bytes.starts_with(body, "--$boundary\r\n") {
+    let boundary = header_parameter(content_type, "multipart/form-data", "boundary")
+    if boundary.len() == 0 || boundary.len() > MAX_BOUNDARY_BYTES || !std.bytes.starts_with(body, "--$boundary\r\n") {
         fail Refusal.new("send multipart/form-data with a boundary and the recording in the field \"file\"", "file")
     }
     let marker = "\r\n--$boundary"
@@ -40,14 +43,14 @@ pub fn read_form(content_type: str, body: [u8]) -> Form fails { Refusal } {
     // Told only when there is a file. Without one, the wrong field is most likely the recording.
     let field_problem = ""
     loop {
-        let max_head_end = std.num.min(part_start + 8192, body.len())
+        let max_head_end = std.num.min(part_start + MAX_PART_HEAD_BYTES, body.len())
         let head_end = std.bytes.find(body, part_start, max_head_end, b"\r\n\r\n")
         if head_end == max_head_end { fail Refusal.new("missing or oversized multipart headers (8192 bytes at most)", "file") }
         let lines = std.bytes.Span { off: part_start.to_u32(), len: (head_end + 2 - part_start).to_u32() }
         let disposition = http.header_in(body, lines, "content-disposition") ?? fail Refusal.new("missing Content-Disposition", "file")
         let disposition_start = disposition.off.to_u64()
         let value = std.text.from_utf8_slice(body[disposition_start..disposition_start + disposition.len.to_u64()]) ?? ""
-        let name = parameter(value, "form-data", "name")
+        let name = header_parameter(value, "form-data", "name")
         if name == "" { fail Refusal.new("missing multipart field name", "file") }
         let start = head_end + 4
         let end = start
@@ -64,8 +67,8 @@ pub fn read_form(content_type: str, body: [u8]) -> Form fails { Refusal } {
             form.file_start = start
             form.file_end = end
         } else {
-            if form.fields.len() >= 64 { fail Refusal.new("send at most 64 fields of at most 8192 bytes each", "body") }
-            if end - start > 8192 { field_problem = "send at most 64 fields of at most 8192 bytes each" }
+            if form.fields.len() >= MAX_FIELDS { fail Refusal.new("send at most 64 fields of at most 8192 bytes each", "body") }
+            if end - start > MAX_FIELD_BYTES { field_problem = "send at most 64 fields of at most 8192 bytes each" }
             else if (try std.text.from_utf8_slice(body[start..end])) is .Ok(text) { form.fields.push((name, text)) }
             else if field_problem == "" { field_problem = "send text fields as UTF-8" }
         }

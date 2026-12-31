@@ -83,7 +83,7 @@ fn sound_wav(rate: u32, channels: u16, bits: u16, kind: u16, pcm: [u8]) -> Vec<u
 }
 
 fn sound_refusal(file: [u8], most: u64) -> str {
-    try { let _ = hagel.read_sound(file, most, embeddinggemma_2.parts.MAX_SOUND_SECONDS)?; "" } catch { hagel.WrongSound { message } => message }
+    try { let _ = hagel.read_sound(file, most, embeddinggemma_2.parts.MAX_SOUND_SECONDS)?; "" } catch { hagel.SoundError { message } => message }
 }
 
 test "sound WAV reads all widths and averages three channels" {
@@ -110,7 +110,7 @@ test "sound WAV accepts a missing pad after an odd data chunk" {
         let riff = (file.len() - 8).to_u32()
         std.bytes.store_u32_le_slice(mut file, 4, riff)
         assert sound_refusal(file, 2) == ""
-        assert hagel.sound_length(file, 2)? == .Some(16001u64)
+        assert hagel.mono_samples_in(file, 2)? == .Some(16001u64)
         assert hagel.read_sound(file, 2, embeddinggemma_2.parts.MAX_SOUND_SECONDS)?.len() == 16001
         assert sound_refusal(file[0..file.len() - 1], 2) == "The WAV file is cut off."
     }
@@ -200,7 +200,7 @@ test "sound resamples noise like Google's reader" {
             }
             let reference = std.sys.Fs.read("$path/noise-$rate.f32")?
             let samples = hagel.read_sound(wav, 1, 1)?
-            assert hagel.sound_length(wav, 1)? == .Some(samples.len())
+            assert hagel.mono_samples_in(wav, 1)? == .Some(samples.len())
             assert reference.len() == samples.len() * 4
             let (error, power) = (0.0f64, 0.0f64)
             for i in 200..samples.len() - 200 {

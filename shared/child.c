@@ -42,6 +42,7 @@ enum { CALL_TIMEOUT_MS = 90000, CHILD_TIMEOUT_MS = 30000, VERSION_CHECK_TIMEOUT_
 #endif
 static atomic_flag decoder_in_use = ATOMIC_FLAG_INIT;
 #define LANDLOCK_VERSION 1
+enum { MAY_EXECUTE = 1, MAY_READ_FILE = 4, PROGRAM_FD = 3 };
 #define CHILD_MEMORY_BYTES 400000000UL
 
 static int64_t now_ms(void) {
@@ -62,18 +63,18 @@ static uint64_t read_amount(const char *path, const char *key) {
     return at ? strtoull(at + strlen(key), NULL, 10) : UINT64_MAX;
 }
 
-// Reclaimable file pages include the mapped model. shmem includes memfds.
 uint64_t hagel_video_left(uint64_t max, uint64_t used, uint64_t file, uint64_t shmem) {
+    // The kernel can take file pages back, such as the model, but not memfds, which count as shmem.
     if (file <= used && file > shmem) used -= file - shmem;
     return used < max ? max - used : 0;
 }
 
-// What is free under the tightest cgroup v2 limit, others in the group counted. UINT64_MAX says that
-// no limit can be read. The child's own ceiling is then all there is. Nothing is set aside here for
-// hagel's own work: it starts only with room for the child, and memory.blood keeps that room.
+#define NO_LIMIT UINT64_MAX
+
+// hagel's own work is not set aside here: memory.blood keeps that room.
 static uint64_t free_cgroup_memory(uint64_t *limit) {
-    *limit = UINT64_MAX;
-    uint64_t room = UINT64_MAX;
+    *limit = NO_LIMIT;
+    uint64_t room = NO_LIMIT;
     char group[4096] = {0}, path[8192];
     int fd = open("/proc/self/cgroup", O_RDONLY | O_CLOEXEC);
     if (fd >= 0) {
@@ -87,7 +88,7 @@ static uint64_t free_cgroup_memory(uint64_t *limit) {
     for (;;) {
         snprintf(path, sizeof path, "/sys/fs/cgroup%s/memory.max", dir);
         uint64_t max = read_amount(path, NULL);
-        if (max != UINT64_MAX) {
+        if (max != NO_LIMIT) {
             if (max < *limit) *limit = max;
             snprintf(path, sizeof path, "/sys/fs/cgroup%s/memory.current", dir);
             uint64_t used = read_amount(path, NULL);
@@ -107,7 +108,7 @@ static void set_limit(int resource, uint64_t n) {
     if (setrlimit(resource, &limit)) _exit(CANNOT_SET_LIMITS);
 }
 
-// A static program needs no other file, so the child may open none.
+// The child may open no other file, so a program that needs libraries cannot run.
 static int is_static(int fd) {
     Elf64_Ehdr e;
     if (pread(fd, &e, sizeof e, 0) != sizeof e || memcmp(e.e_ident, ELFMAG, SELFMAG)) return 0;
@@ -118,11 +119,10 @@ static int is_static(int fd) {
     return 1;
 }
 
-// Landlock ABI 1. No paths but the executable itself.
 static void allow_only_the_program_file(void) {
     uint64_t handled = (1 << 13) - 1;
     int rules = syscall(SYS_landlock_create_ruleset, &handled, sizeof handled, 0);
-    struct { uint64_t access; int fd; } path = { 5, 3 }; // EXECUTE | READ_FILE
+    struct { uint64_t access; int fd; } path = { MAY_EXECUTE | MAY_READ_FILE, PROGRAM_FD };
     if (rules < 0 || syscall(SYS_landlock_add_rule, rules, 1, &path, 0) || syscall(SYS_landlock_restrict_self, rules, 0)) _exit(CANNOT_USE_LANDLOCK);
     close(rules);
 }
@@ -151,7 +151,7 @@ static void allow_only_decoder_calls(void) {
         OK(getrlimit), OK(exit), OK(exit_group),
         OK(write), OK(writev), OK(readv),
         EQ(SYS_prlimit64, 0, 3), LOAD(16), EQ(0, 0, 1), ALLOW,
-        LOAD(0), EQ(SYS_execveat, 0, 3), LOAD(16), EQ(3, 0, 1), ALLOW,
+        LOAD(0), EQ(SYS_execveat, 0, 3), LOAD(16), EQ(PROGRAM_FD, 0, 1), ALLOW,
         LOAD(0), EQ(SYS_clone3, 0, 1), RET(0x50000 | ENOSYS),
         EQ(SYS_clone, 0, 4), LOAD(16), MASK(CLONE_THREAD | CLONE_VM),
         EQ(CLONE_THREAD | CLONE_VM, 0, 1), ALLOW, DENY
@@ -168,9 +168,9 @@ static void run_sandboxed(int input, int output, int program_file, int has_landl
     int oom = open("/proc/self/oom_score_adj", O_WRONLY | O_CLOEXEC);
     if (oom < 0 || write(oom, "1000", 4) != 4) _exit(CANNOT_SET_OOM_SCORE);
     close(oom);
-    if (program_file < 3) program_file = fcntl(program_file, F_DUPFD_CLOEXEC, 4);
+    if (program_file < PROGRAM_FD) program_file = fcntl(program_file, F_DUPFD_CLOEXEC, 4);
     if (program_file < 0 || dup2(input, 0) < 0 || dup2(output, 1) < 0 ||
-        (program_file != 3 && dup3(program_file, 3, O_CLOEXEC) < 0)) _exit(CANNOT_CLOSE_FILES);
+        (program_file != PROGRAM_FD && dup3(program_file, PROGRAM_FD, O_CLOEXEC) < 0)) _exit(CANNOT_CLOSE_FILES);
     close(2);
     if (syscall(SYS_close_range, 4, ~0u, 0)) _exit(CANNOT_CLOSE_FILES);
     set_limit(RLIMIT_CORE, 0);
@@ -183,15 +183,13 @@ static void run_sandboxed(int input, int output, int program_file, int has_landl
     if (has_landlock) allow_only_the_program_file();
     allow_only_decoder_calls();
     char *env[] = { NULL };
-    syscall(SYS_execveat, 3, "", args, env, AT_EMPTY_PATH);
+    syscall(SYS_execveat, PROGRAM_FD, "", args, env, AT_EMPTY_PATH);
     _exit(CANNOT_EXEC);
 }
 
-// Fetching the pieces counts against the same deadline as waiting and decoding.
 void hagel_video_begin(struct child *c) { c->call_deadline_ms = now_ms() + CALL_TIMEOUT_MS; }
 
-// Hold one place for the whole call. Return to Blood while waiting so it
-// can notice a hangup. The same sealed file serves all seeks.
+// Returns BUSY to Blood while it waits, so that Blood can notice a hangup.
 int hagel_video_open(struct child *c, const char *path, size_t len, _Bool probe) {
     char program[4096];
     if (!len || *path != '/' || len >= sizeof program) return CANNOT_OPEN;

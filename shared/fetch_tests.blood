@@ -1,52 +1,52 @@
 namespace hagel
 
-layer TestNames(lookups: std.sync.Mutex<u64>, second: str): std.sys.Dns {
+layer CountingDns(lookups: std.sync.Mutex<u64>, second_address: str): std.sys.Dns {
     fn resolve(host: str) -> Vec<str> {
-        lookups.with({ mut n => n += 1 })
-        ["10.1.2.3", second.clone()]
+        lookups.with({ mut count => count += 1 })
+        ["10.1.2.3", second_address.clone()]
     }
 }
 
 test "fetch checks the scheme, exact name and port, then every answer once" {
-    let n = std.sync.Mutex.new(0u64)
-    defer { let _ = std.sync.Mutex.into_inner(move n) }
-    check_names(n)?
+    let lookups = std.sync.Mutex.new(0u64)
+    defer { let _ = std.sync.Mutex.into_inner(move lookups) }
+    check_names(lookups)?
 }
 
-fn check_names(n: std.sync.Mutex<u64>) needs { std.test.Asserts } fails { NoMedia } {
+fn check_names(lookups: std.sync.Mutex<u64>) needs { std.test.Asserts } fails { MediaError } {
     let hosts = "store,other:8443,http://plain:90,http://127.0.0.1:8000"
-    provide { TestNames(n, "192.168.9.9") } {
+    provide { CountingDns(lookups, "192.168.9.9") } {
         for bad in ["ftp://store", "https://user@store", "https://@store", "https://store\\@other",
                     "https://store:444", "http://store", "https://plain:90", "https://x.store",
                     "http://127.0.0.1:8001", "http://127.1:8000", "http://plain:90/\r\n"] {
-            assert (try destination(bad, hosts, "input")) is .Err(_)
+            assert (try allowed_destination(bad, hosts, "input")) is .Err(_)
         }
-        assert n.with({ mut count => count }) == 0
-        let first = destination("https://STORE/a?secret", hosts, "input")?
+        assert lookups.with({ mut count => count }) == 0
+        let first = allowed_destination("https://STORE/a?secret", hosts, "input")?
         assert first.addr.text() == "10.1.2.3:443"
         assert first.url.host == "store"
         assert first.url.target == "/a?secret"
-        assert n.with({ mut count => count }) == 1
-        let number = destination("http://127.0.0.1:8000", hosts, "input")?
-        assert number.addr.text() == "127.0.0.1:8000"
-        let explicit = destination("http://127.0.0.1:80", "http://127.0.0.1:80", "input")?
+        assert lookups.with({ mut count => count }) == 1
+        let by_ip = allowed_destination("http://127.0.0.1:8000", hosts, "input")?
+        assert by_ip.addr.text() == "127.0.0.1:8000"
+        let explicit = allowed_destination("http://127.0.0.1:80", "http://127.0.0.1:80", "input")?
         assert explicit.addr.text() == "127.0.0.1:80"
-        let _ = destination("https://[fd00:ec2::254]/", "[fd00:ec2::254]", "input")?
-        let _ = destination("https://100.100.100.200/", "100.100.100.200", "input")?
-        let v6 = destination("https://[::1]/", "[::1]", "input")?
+        let _ = allowed_destination("https://[fd00:ec2::254]/", "[fd00:ec2::254]", "input")?
+        let _ = allowed_destination("https://100.100.100.200/", "100.100.100.200", "input")?
+        let v6 = allowed_destination("https://[::1]/", "[::1]", "input")?
         assert v6.addr.text() == "[::1]:443"
-        assert n.with({ mut count => count }) == 1
+        assert lookups.with({ mut count => count }) == 1
     }
     for bad in ["fd00:ec2::254", "100.100.100.200", "127.2.3.4", "169.254.1.1", "0.0.0.0", "::", "::1", "fe80::1",
                 "::ffff:127.0.0.1", "::ffff:a9fe:0101", "::ffff:0:0", "::127.0.0.2",
                 "64:ff9b::127.0.0.1", "2002:7f00:1::"] {
-        provide { TestNames(n, bad) } {
-            assert (try destination("https://store", hosts, "input")) is .Err(_)
+        provide { CountingDns(lookups, bad) } {
+            assert (try allowed_destination("https://store", hosts, "input")) is .Err(_)
         }
     }
 }
 
-fn fetch_held() -> std.sync.Mutex<Traffic> {
+fn test_traffic() -> std.sync.Mutex<Traffic> {
     std.sync.Mutex.new(Traffic { limits: Limits {
         max_body_bytes: 1, max_all_calls_bytes: 100_000_000, small_call_extra_bytes: 0, max_all_answers_bytes: 1, body_stall_timeout_ms: 1, body_arrival_timeout_ms: 1,
         answer_read_timeout_ns: 1, answer_stall_timeout_ns: 1, max_short_call_wait_ns: 1, max_long_call_wait_ns: 1, max_media_call_wait_ns: 1,
@@ -54,128 +54,128 @@ fn fetch_held() -> std.sync.Mutex<Traffic> {
     } })
 }
 
-fn rejected(address: str, status: u16) needs { Media, std.test.Asserts } {
-    let .Err(e) = try Media.open(address, "film", { => false }) else { assert false; return }
-    assert e.status == status
-    assert e.param == "film"
-    assert !e.message.contains("secret")
-    if address.starts_with("https://") && address.ends_with("/whole") { assert e.message.contains("certificate") }
-    if address.ends_with("/redirect") { assert e.message.contains("127.0.0.1/redirect") }
-    if address.ends_with("/error?secret") { assert e.message.contains("127.0.0.1/error") }
+fn assert_refused(address: str, status: u16) needs { MediaSource, std.test.Asserts } {
+    let .Err(refusal) = try MediaSource.open(address, "film", { => false }) else { assert false; return }
+    assert refusal.status == status
+    assert refusal.param == "film"
+    assert !refusal.message.contains("secret")
+    if address.starts_with("https://") && address.ends_with("/whole") { assert refusal.message.contains("certificate") }
+    if address.ends_with("/redirect") { assert refusal.message.contains("127.0.0.1/redirect") }
+    if address.ends_with("/error?secret") { assert refusal.message.contains("127.0.0.1/error") }
 }
 
 test "fetch HTTP and TLS, redirects, framing, validators, limits and signatures" {
-    provide { std.sys.Host, std.tasks.PoolTasks, tls.awslc.Sys, tls.awslc.Live } { with_origins(.Cases)? }
+    provide { std.sys.Host, std.tasks.PoolTasks, tls.awslc.Sys, tls.awslc.Live } { with_origins(.EveryReply)? }
 }
 
 test "fetch refuses a trusted certificate made out to another address" {
     provide { std.sys.Host, std.tasks.PoolTasks, tls.awslc.Sys, tls.awslc.Live } { with_origins(.WrongName)? }
 }
 
-fn cases(plain: str, secure: str, settings0: FetchSettings, other: FetchSettings, traffic_lock: std.sync.Mutex<Traffic>, slots: std.sync.Mutex<u64>) needs { std.sys.Host, tls.Tls, std.test.Asserts } fails { NoMedia } {
-    let settings = settings0.clone()
-    provide { Fetch(FetchSettings {}, traffic_lock, slots) } {
-        let .Err(e) = try Media.open("$plain/whole", "film", { => false }) else { assert false; return }
-        assert e.status == 400 && e.message.contains("HAGEL_MEDIA_HOSTS")
+fn check_every_reply(plain: str, secure: str, standard_settings: FetchSettings, settings_with_other_root: FetchSettings, traffic_lock: std.sync.Mutex<Traffic>, calls_fetching: std.sync.Mutex<u64>) needs { std.sys.Host, tls.Tls, std.test.Asserts } fails { MediaError } {
+    let settings = standard_settings.clone()
+    provide { FetchMedia(FetchSettings {}, traffic_lock, calls_fetching) } {
+        let .Err(refusal) = try MediaSource.open("$plain/whole", "film", { => false }) else { assert false; return }
+        assert refusal.status == 400 && refusal.message.contains("HAGEL_MEDIA_HOSTS")
     }
-    provide { Fetch(other, traffic_lock, slots) } { rejected("$secure/whole", 502) }
-    provide { Fetch(settings, traffic_lock, slots) } {
+    provide { FetchMedia(settings_with_other_root, traffic_lock, calls_fetching) } { assert_refused("$secure/whole", 502) }
+    provide { FetchMedia(settings, traffic_lock, calls_fetching) } {
         for origin in [plain.clone(), secure.clone()] {
-            let one = Media.open("$origin/signed?key=a%2Fb&x=1+x", "film", { => false })?
-            assert one.size == 2_147_483_648
-            let buf: [u8; 3] = [0; 3]
-            Media.read(one, one.size - 3, mut buf, { => false })?
-            assert buf[2] == ((one.size - 3) % 251).to_u8()
-            assert (try Media.read(one, std.u64.MAX, mut buf, { => false })) is .Err(_)
-            assert (try Media.read(one, 0, mut buf, { => true })) is .Err(_)
-            Media.close(one)
+            let media = MediaSource.open("$origin/signed?key=a%2Fb&x=1+x", "film", { => false })?
+            assert media.size == 2_147_483_648
+            let buffer: [u8; 3] = [0; 3]
+            MediaSource.read(media, media.size - 3, mut buffer, { => false })?
+            assert buffer[2] == ((media.size - 3) % 251).to_u8()
+            assert (try MediaSource.read(media, std.u64.MAX, mut buffer, { => false })) is .Err(_)
+            assert (try MediaSource.read(media, 0, mut buffer, { => true })) is .Err(_)
+            MediaSource.close(media)
             for path in ["whole", "chunks", "hop3"] {
-                let all = Media.open("$origin/$path", "film", { => false })?
-                assert all.size == 4
+                let media = MediaSource.open("$origin/$path", "film", { => false })?
+                assert media.size == 4
                 assert traffic_lock.with({ mut traffic => traffic.total_bytes }) < 100
-                Media.read(all, 1, mut buf, { => false })?
-                assert buf == b"bcd"
-                Media.close(all)
+                MediaSource.read(media, 1, mut buffer, { => false })?
+                assert buffer == b"bcd"
+                MediaSource.close(media)
             }
         }
         // The copies made by read are still charged. The whole-file caches are gone.
         assert traffic_lock.with({ mut traffic => traffic.total_bytes }) == 24
-        rejected("$plain/away?secret", 400)
-        rejected("$secure/down", 400)
-        for path in ["redirect", "hop4", "lie", "cut", "offset", "weak", "duplicate", "encoded", "error?secret", "longer", "huge"] { rejected("$plain/$path", 502) }
-        for path in ["large", "overflow"] { rejected("$plain/$path", 400) }
-        let open = Media.open("$plain/object", "film", { => false })?
-        let one: [u8; 1] = [0]
-        assert slots.with({ mut n => n }) == 1
-        let next = Media.open("$plain/whole", "film", { => false })?
-        assert slots.with({ mut n => n }) == 1
-        Media.close(next)
-        slots.with({ mut n => n = 4 })
-        Media.read(open, 9, mut one, { => false })?
-        Media.close(open)
-        assert slots.with({ mut n => std.mem.replace(mut n, 0) }) == 3
+        assert_refused("$plain/away?secret", 400)
+        assert_refused("$secure/down", 400)
+        for path in ["redirect", "hop4", "lie", "cut", "offset", "weak", "duplicate", "encoded", "error?secret", "longer", "huge"] { assert_refused("$plain/$path", 502) }
+        for path in ["large", "overflow"] { assert_refused("$plain/$path", 400) }
+        let open = MediaSource.open("$plain/object", "film", { => false })?
+        let media: [u8; 1] = [0]
+        assert calls_fetching.with({ mut calls => calls }) == 1
+        let next = MediaSource.open("$plain/whole", "film", { => false })?
+        assert calls_fetching.with({ mut calls => calls }) == 1
+        MediaSource.close(next)
+        calls_fetching.with({ mut calls => calls = 4 })
+        MediaSource.read(open, 9, mut media, { => false })?
+        MediaSource.close(open)
+        assert calls_fetching.with({ mut calls => std.mem.replace(mut calls, 0) }) == 3
         for path in ["change", "size", "lost", "tag"] {
-            let one = Media.open("$plain/$path", "film", { => false })?
-            let buf: [u8; 4] = [0; 4]
-            let .Err(e) = try Media.read(one, 7, mut buf, { => false }) else { assert false; return }
-            assert e.status == 502 && e.message.contains("changed")
-            Media.close(one)
+            let media = MediaSource.open("$plain/$path", "film", { => false })?
+            let buffer: [u8; 4] = [0; 4]
+            let .Err(refusal) = try MediaSource.read(media, 7, mut buffer, { => false }) else { assert false; return }
+            assert refusal.status == 502 && refusal.message.contains("changed")
+            MediaSource.close(media)
         }
     }
     assert traffic_lock.with({ mut traffic => traffic.total_bytes }) == 0
     traffic_lock.with({ mut traffic => traffic.total_bytes = traffic.limits.max_all_calls_bytes })
-    provide { Fetch(settings, traffic_lock, slots) } { rejected("$plain/whole", 503) }
+    provide { FetchMedia(settings, traffic_lock, calls_fetching) } { assert_refused("$plain/whole", 503) }
     traffic_lock.with({ mut traffic => traffic.total_bytes = 0 })
     settings.total_timeout_ms = 500
-    provide { Fetch(settings, traffic_lock, slots) } { rejected("$plain/wait3", 504) }
+    provide { FetchMedia(settings, traffic_lock, calls_fetching) } { assert_refused("$plain/wait3", 504) }
     settings.total_timeout_ms = 1600
     settings.idle_timeout_ms = 1200
-    provide { Fetch(settings, traffic_lock, slots) } { rejected("$plain/idle", 504) }
-    provide { Fetch(settings, traffic_lock, slots) } { rejected("$plain/drip", 504) }
+    provide { FetchMedia(settings, traffic_lock, calls_fetching) } { assert_refused("$plain/idle", 504) }
+    provide { FetchMedia(settings, traffic_lock, calls_fetching) } { assert_refused("$plain/drip", 504) }
 }
 
-fn wrong_name(address: str, settings: FetchSettings, traffic_lock: std.sync.Mutex<Traffic>, slots: std.sync.Mutex<u64>) needs { std.sys.Host, tls.Tls, std.test.Asserts } {
-    provide { Fetch(settings, traffic_lock, slots) } { rejected(address, 502) }
+fn check_wrong_name(address: str, settings: FetchSettings, traffic_lock: std.sync.Mutex<Traffic>, calls_fetching: std.sync.Mutex<u64>) needs { std.sys.Host, tls.Tls, std.test.Asserts } {
+    provide { FetchMedia(settings, traffic_lock, calls_fetching) } { assert_refused(address, 502) }
 }
 
-test "fetch admits a few of forty concurrent calls and returns the slots" {
+test "fetch admits a few of forty concurrent calls and returns the calls_fetching" {
     provide { std.sys.Host, std.tasks.PoolTasks, tls.awslc.Sys, tls.awslc.Live } { with_origins(.Forty)? }
 }
 
-fn forty(plain: str, settings: FetchSettings, traffic_lock: std.sync.Mutex<Traffic>, slots: std.sync.Mutex<u64>) needs { std.sys.Host, tls.Tls, std.test.Asserts, std.tasks.Tasks } {
+fn check_forty_calls(plain: str, settings: FetchSettings, traffic_lock: std.sync.Mutex<Traffic>, calls_fetching: std.sync.Mutex<u64>) needs { std.sys.Host, tls.Tls, std.test.Asserts, std.tasks.Tasks } {
     let statuses = std.tasks.for_n_bounded(40, 40, { _ =>
-        busy_call(plain, settings, traffic_lock, slots)
+        status_of_busy_call(plain, settings, traffic_lock, calls_fetching)
     })
     assert statuses.count({ code => code == 200 }) == 4
     assert statuses.count({ code => code == 503 }) == 36
     assert traffic_lock.with({ mut traffic => traffic.total_bytes }) == 0
-    assert slots.with({ mut n => n }) == 0
+    assert calls_fetching.with({ mut n => n }) == 0
 }
 
-fn busy_call(plain: str, settings: FetchSettings, traffic_lock: std.sync.Mutex<Traffic>, slots: std.sync.Mutex<u64>) -> u16 needs { std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
-    provide { Fetch(settings, traffic_lock, slots) } {
-        match try Media.open("$plain/busy", "film", { => false }) {
-            .Ok(one) => { Media.close(one); 200u16 }
-            .Err(e) => e.status
+fn status_of_busy_call(plain: str, settings: FetchSettings, traffic_lock: std.sync.Mutex<Traffic>, calls_fetching: std.sync.Mutex<u64>) -> u16 needs { std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
+    provide { FetchMedia(settings, traffic_lock, calls_fetching) } {
+        match try MediaSource.open("$plain/busy", "film", { => false }) {
+            .Ok(media) => { MediaSource.close(media); 200u16 }
+            .Err(refusal) => refusal.status
         }
     }
 }
 
 test "fetch requires roots at startup only for HTTPS, even in a scratch image" {
     provide { std.sys.Env.Test, std.sys.TlsRoots.Empty, std.sys.Process.Test, std.sys.MemFs(), std.sys.Stdio.Capture } {
-        assert FetchSettings.env().allowed_hosts == ""
+        assert FetchSettings.from_env().allowed_hosts == ""
         std.sys.Env.Test.set("HAGEL_MEDIA_HOSTS", "http://store")
-        assert FetchSettings.env().allowed_hosts == "http://store"
+        assert FetchSettings.from_env().allowed_hosts == "http://store"
         assert std.sys.Stdio.Capture.stderr_text()? == ""
         std.sys.Env.Test.set("HAGEL_MEDIA_HOSTS", "http://store,bucket")
-        assert FetchSettings.env().allowed_hosts == ""
+        assert FetchSettings.from_env().allowed_hosts == ""
         assert std.sys.Stdio.Capture.stderr_text()?.contains("HAGEL_MEDIA_CA")
         std.sys.Fs.write("/empty", b"")?
         std.sys.Fs.write("/broken", b"not a PEM")?
         for key in ["SSL_CERT_FILE", "HAGEL_MEDIA_CA"] {
             for empty in ["/empty", "/broken", "/no-such-ca.pem"] {
                 std.sys.Env.Test.set(key, empty)
-                assert FetchSettings.env().allowed_hosts == ""
+                assert FetchSettings.from_env().allowed_hosts == ""
                 assert std.sys.Stdio.Capture.stderr_text()?.contains(key)
             }
         }
@@ -187,27 +187,27 @@ test "fetch walks a 2 GiB object with one reusable MiB" {
     provide { std.sys.Host, std.tasks.PoolTasks, tls.awslc.Sys, tls.awslc.Live } { with_origins(.Walk)? }
 }
 
-fn walk_object(plain: str, settings: FetchSettings, traffic_lock: std.sync.Mutex<Traffic>, slots: std.sync.Mutex<u64>)
-    needs { std.sys.Host, tls.Tls, std.test.Asserts } fails { NoMedia, std.sys.IoError, std.Malformed } {
-    let len = 1_048_576u64
-    let part = std.bytes.Bytes.zeroed(len)
+fn walk_object(plain: str, settings: FetchSettings, traffic_lock: std.sync.Mutex<Traffic>, calls_fetching: std.sync.Mutex<u64>)
+    needs { std.sys.Host, tls.Tls, std.test.Asserts } fails { MediaError, std.sys.IoError, std.Malformed } {
+    let mebibyte = 1_048_576u64
+    let piece = std.bytes.Bytes.zeroed(mebibyte)
     // Each call can fetch at most 64 MiB. Walk all bytes across 32 calls.
     for window in 0..32 {
-        provide { Fetch(settings, traffic_lock, slots) } {
-            let one = Media.open("$plain/object", "film", { => false })?
-            assert one.size == 2048 * len
+        provide { FetchMedia(settings, traffic_lock, calls_fetching) } {
+            let media = MediaSource.open("$plain/object", "film", { => false })?
+            assert media.size == 2048 * mebibyte
             for i in 0..64 {
-                let start = (window * 64 + i) * len
-                Media.read(one, start, mut part.slice_mut(0, len), { => false })?
+                let start = (window * 64 + i) * mebibyte
+                MediaSource.read(media, start, mut piece.slice_mut(0, mebibyte), { => false })?
                 for block in 0..16 {
                     let end = (block + 1) * 65536 - 1
-                    assert part.byte(end) == ((start + block * 65536) % 251).to_u8()
+                    assert piece.byte(end) == ((start + block * 65536) % 251).to_u8()
                 }
             }
-            assert traffic_lock.with({ mut traffic => traffic.total_bytes }) == 64 * len
-            let .Err(e) = try Media.read(one, 0, mut part.slice_mut(0, 1), { => false }) else { assert false; return }
-            assert e.status == 400
-            Media.close(one)
+            assert traffic_lock.with({ mut traffic => traffic.total_bytes }) == 64 * mebibyte
+            let .Err(refusal) = try MediaSource.read(media, 0, mut piece.slice_mut(0, 1), { => false }) else { assert false; return }
+            assert refusal.status == 400
+            MediaSource.close(media)
         }
         assert traffic_lock.with({ mut traffic => traffic.total_bytes }) == 0
         if window == 0 || window % 8 == 7 {

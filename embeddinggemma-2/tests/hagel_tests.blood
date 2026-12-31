@@ -187,7 +187,7 @@ fn message(parts: Vec<str>) -> str { "{\"input\":[{\"role\":\"user\",\"content\"
 // embeddinggemma-2/tests/pictures.json holds the answers of Google's own code (2026-12-30): google/embeddinggemma-2 at f9972ac in float32,
 // transformers 5.27.1, torch 2.16.0, Pillow 13.0.0; AutoProcessor as it comes, AutoModel, mean over all tokens, length one.
 /// How near hagel's answer for one of them is to Google's: 1 is the same.
-fn nearness(which: u64, tokens: u64) -> f32 needs { hagel.Decoder, LocalHost, hagel.Media, std.sys.Fs, std.tasks.Tasks, std.test.Asserts } fails { hagel.UnsupportedTensor, std.sys.IoError, std.Malformed, std.json.Bad } {
+fn nearness(which: u64, tokens: u64) -> f32 needs { hagel.Decoder, LocalHost, hagel.MediaSource, std.sys.Fs, std.tasks.Tasks, std.test.Asserts } fails { hagel.UnsupportedTensor, std.sys.IoError, std.Malformed, std.json.Bad } {
     let (b, m) = both()?
     let t = open_tokens(b, m)
     let known = std.json.decode<Vec<Shown>>(std.sys.Fs.read_text("embeddinggemma-2/tests/pictures.json")?)?

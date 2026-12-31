@@ -1,10 +1,10 @@
 namespace hagel
 
 @derive(Copy)
-enum Trial { Cases, WrongName, Forty, Walk }
+enum Trial { EveryReply, WrongName, Forty, Walk }
 
 fn with_origins(trial: Trial) needs { std.sys.Host, std.tasks.Tasks, tls.Tls, std.test.Asserts }
-    fails { NoMedia, std.sys.IoError, std.Malformed, tls.CertWriteError } {
+    fails { MediaError, std.sys.IoError, std.Malformed, tls.CertWriteError } {
     // These keys belong only to the loopback fixture.
     let validity = tls.CertValidity {
         not_before: std.time.Timestamp { ns: 1_600_000_000_000_000_000 }
@@ -15,9 +15,9 @@ fn with_origins(trial: Trial) needs { std.sys.Host, std.tasks.Tasks, tls.Tls, st
     let leaf = tls.cert_leaf_p256(name, validity, root, [1; 32], [2; 32], [2; 16])?
     let ports = std.sync.Channel.new<(u16, u16)>(1)
     defer ports.release()
-    let traffic_lock = fetch_held()
-    let slots = std.sync.Mutex.new(0u64)
-    defer { let _ = std.sync.Mutex.into_inner(move traffic_lock); let _ = std.sync.Mutex.into_inner(move slots) }
+    let traffic_lock = test_traffic()
+    let calls_fetching = std.sync.Mutex.new(0u64)
+    defer { let _ = std.sync.Mutex.into_inner(move traffic_lock); let _ = std.sync.Mutex.into_inner(move calls_fetching) }
     scope {
         // The server speaks Blood's own TLS, so the client is held against another implementation.
         let task = fork { provide { tls.Unaudited } { serve_origins(ports, leaf) ?? () } }
@@ -28,52 +28,52 @@ fn with_origins(trial: Trial) needs { std.sys.Host, std.tasks.Tasks, tls.Tls, st
         let (settings, other) = provide { std.sys.Env.Test, std.sys.TlsRoots.Test, std.sys.MemFs() } {
             std.sys.Env.Test.set("HAGEL_MEDIA_HOSTS", "$plain,$secure")
             std.sys.TlsRoots.Test.set_pem(tls.cert_pem(root))
-            assert FetchSettings.env().trusted_roots.len() == 1
+            assert FetchSettings.from_env().trusted_roots.len() == 1
             std.sys.Fs.write("/root.pem", tls.cert_pem(root))?
             let wrong = tls.cert_ca_p256(tls.CertAuthority { common_name: "other", key: [4; 32], serial: [4; 16], validity })?
             std.sys.Fs.write("/wrong.pem", tls.cert_pem(wrong))?
             std.sys.Env.Test.set("SSL_CERT_FILE", "/wrong.pem")
-            let other = FetchSettings.env()
+            let other = FetchSettings.from_env()
             assert other.trusted_roots.len() == 1
             std.sys.TlsRoots.Test.set_pem(b"")
             std.sys.Env.Test.set("SSL_CERT_FILE", "/root.pem")
-            assert FetchSettings.env().trusted_roots.len() == 1
+            assert FetchSettings.from_env().trusted_roots.len() == 1
             std.sys.Env.Test.set("SSL_CERT_FILE", "/missing.pem")
             std.sys.Env.Test.set("HAGEL_MEDIA_CA", "/root.pem")
-            (FetchSettings.env(), move other)
+            (FetchSettings.from_env(), move other)
         }
         match trial {
-            .Cases => cases(plain, "https://$secure", settings, other, traffic_lock, slots)?
-            .WrongName => wrong_name("https://$secure/whole", settings, traffic_lock, slots)
-            .Forty => forty(plain, settings, traffic_lock, slots)
-            .Walk => walk_object(plain, settings, traffic_lock, slots)?
+            .EveryReply => check_every_reply(plain, "https://$secure", settings, other, traffic_lock, calls_fetching)?
+            .WrongName => check_wrong_name("https://$secure/whole", settings, traffic_lock, calls_fetching)
+            .Forty => check_forty_calls(plain, settings, traffic_lock, calls_fetching)
+            .Walk => walk_object(plain, settings, traffic_lock, calls_fetching)?
         }
     }
 }
 
 fn serve_origins(ports: std.sync.Channel<(u16, u16)>, leaf: Vec<u8>)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { std.sys.IoError, tls.ServerConfigError, tls.Error } {
-    let a = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
-    defer std.sys.Net.close_quiet(move a)
-    let b = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
-    defer std.sys.Net.close_quiet(move b)
-    let id = tls.ServerIdentity { chain: [leaf.clone()], key: tls.ServerKey.p256([2; 32])? }
-    let server = tls.Tls.open_server(tls.ServerConfig { identities: [id], fallback: .Some(0), alpn: ["http/1.1"] })?
+    let plain_listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move plain_listener)
+    let secure_listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move secure_listener)
+    let identity = tls.ServerIdentity { chain: [leaf.clone()], key: tls.ServerKey.p256([2; 32])? }
+    let server = tls.Tls.open_server(tls.ServerConfig { identities: [identity], fallback: .Some(0), alpn: ["http/1.1"] })?
     defer tls.Tls.close_server(move server)
     let poll = std.sys.Poll.open()?
     defer std.sys.Poll.close(mut poll) ?? ()
     let events: Vec<std.sys.PollEvent> = []
-    let read = std.sys.Interest.of(.Readable)
-    std.sys.Poll.register_fd(mut poll, a.borrow(), std.sys.Token { raw: 1 }, read)?
-    std.sys.Poll.register_fd(mut poll, b.borrow(), std.sys.Token { raw: 2 }, read)?
-    let port = std.sys.Net.local_port(a)?
-    let _ = ports.send((port, std.sys.Net.local_port(b)?))
+    let readable = std.sys.Interest.of(.Readable)
+    std.sys.Poll.register_fd(mut poll, plain_listener.borrow(), std.sys.Token { raw: 1 }, readable)?
+    std.sys.Poll.register_fd(mut poll, secure_listener.borrow(), std.sys.Token { raw: 2 }, readable)?
+    let plain_port = std.sys.Net.local_port(plain_listener)?
+    let _ = ports.send((plain_port, std.sys.Net.local_port(secure_listener)?))
     while !std.tasks.scope_cancelled() {
         let _ = std.sys.Poll.wait(mut poll, mut events, .Some(20_000_000))?
         // Some trials deliberately hang up during handshake, headers or body.
-        for e in events {
-            if e.token.raw == 1 { serve_piece(a, server, port, false) ?? () }
-            else { serve_piece(b, server, port, true) ?? () }
+        for event in events {
+            if event.token.raw == 1 { serve_piece(plain_listener, server, plain_port, false) ?? () }
+            else { serve_piece(secure_listener, server, plain_port, true) ?? () }
         }
     }
 }
@@ -81,19 +81,19 @@ fn serve_origins(ports: std.sync.Channel<(u16, u16)>, leaf: Vec<u8>)
 fn serve_piece(listener: std.os.Fd, server: tls.Server, port: u16, secure: bool)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls }
     fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed } {
-    let end = std.sys.Clock.now() + 4_000_000_000
+    let deadline_ns = std.sys.Clock.now() + 4_000_000_000
     let host = "127.0.0.1:${std.sys.Net.local_port(listener)?}"
     let fd = std.sys.Net.accept_nonblocking(listener)?
-    let sock = if secure {
-        http.Socket.handshake(tls.io.Handshake.server_manual(server, move fd, [3; 32])?, end)?
+    let socket = if secure {
+        http.Socket.handshake(tls.io.Handshake.server_manual(server, move fd, [3; 32])?, deadline_ns)?
     } else { http.Socket.from_fd(move fd)? }
-    defer sock.close_before(end)
-    let line = sock.read_line_str(4096, end)? ?? return
+    defer socket.close_before(deadline_ns)
+    let line = socket.read_line_str(4096, deadline_ns)? ?? return
     let words = line.split(" ")
     if words.len() != 3 || words[0] != "GET" { return }
     let headers = http.ClientHeaders.new()
     loop {
-        let field = sock.read_line_str(4096, end)? ?? return
+        let field = socket.read_line_str(4096, deadline_ns)? ?? return
         if field == "" { break }
         let pair = field.split_once(":") ?? return
         headers.append(pair.before, pair.after.trim()) ?? return
@@ -105,32 +105,32 @@ fn serve_piece(listener: std.os.Fd, server: tls.Server, port: u16, secure: bool)
     let ends = range[6..].split_once("-") ?? return
     let first = std.num.parse_u64(ends.before) ?? return
     let last = std.num.parse_u64(ends.after) ?? return
-    let tag = headers.get("If-Match") ?? ""
-    if (first != 0 || tag != "") && tag != "\"v1\"" { return }
-    send_piece(mut sock, end, port, words[1], first, last, tag != "")?
+    let if_match = headers.get("If-Match") ?? ""
+    if (first != 0 || if_match != "") && if_match != "\"v1\"" { return }
+    send_piece(mut socket, deadline_ns, port, words[1], first, last, if_match != "")?
 }
 
-fn send_piece(mut sock: http.Socket, end: u64, port: u16, path: str, first: u64, last: u64, later: bool)
+fn send_piece(mut socket: http.Socket, deadline_ns: u64, port: u16, path: str, first: u64, last: u64, is_later_piece: bool)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { std.sys.IoError, tls.Error } {
     let head = "HTTP/1.1 "
     if path.starts_with("/hop") || path.starts_with("/wait") {
         if path.starts_with("/wait") { std.sys.Clock.sleep(std.time.Duration { ns: 250_000_000 }) }
-        let n = std.num.parse_u64(path[path.len() - 1..]) ?? return
-        let to = if n > 1 { "${path[..path.len() - 1]}${n - 1}" } else { "/whole" }
-        sock.write_all("${head}302 Hop\r\nSet-Cookie: private=yes\r\nLocation: $to\r\n\r\n", end)?
+        let hops_left = std.num.parse_u64(path[path.len() - 1..]) ?? return
+        let location = if hops_left > 1 { "${path[..path.len() - 1]}${hops_left - 1}" } else { "/whole" }
+        socket.write_all("${head}302 Hop\r\nSet-Cookie: private=yes\r\nLocation: $location\r\n\r\n", deadline_ns)?
         return
     }
     if path == "/overflow" {
-        sock.write_all("${head}200 OK\r\n\r\n", end)?
+        socket.write_all("${head}200 OK\r\n\r\n", deadline_ns)?
         let block = std.bytes.Bytes.zeroed(65536)
-        for _ in 0..321 { sock.write_all(block, end)? }
+        for _ in 0..321 { socket.write_all(block, deadline_ns)? }
         return
     }
     if path == "/idle" || path == "/drip" {
-        sock.write_all("${head}200 OK\r\nContent-Length: 5\r\n\r\n", end)?
+        socket.write_all("${head}200 OK\r\nContent-Length: 5\r\n\r\n", deadline_ns)?
         if path == "/idle" { std.sys.Clock.sleep(std.time.Duration { ns: 1_350_000_000 }); return }
         for _ in 0..5 {
-            sock.write_all("a", end)?
+            socket.write_all("a", deadline_ns)?
             std.sys.Clock.sleep(std.time.Duration { ns: 1_000_000_000 })
         }
         return
@@ -148,25 +148,25 @@ fn send_piece(mut sock: http.Socket, end: u64, port: u16, path: str, first: u64,
         "/down" => "301 Down\r\nLocation: http://127.0.0.1:$port/whole\r\n\r\n"
         "/error?secret" => "403 No\r\n\r\nsecret"
         "/encoded" => "200 OK\r\nContent-Encoding: gzip\r\n\r\n"
-        "/change" if later => "412 Changed\r\n\r\n"
-        "/lost" if later => "200 OK\r\n\r\n"
+        "/change" if is_later_piece => "412 Changed\r\n\r\n"
+        "/lost" if is_later_piece => "200 OK\r\n\r\n"
         _ => ""
     }
-    if answer != "" { sock.write_all("$head$answer", end)?; return }
+    if answer != "" { socket.write_all("$head$answer", deadline_ns)?; return }
     if path.starts_with("/signed") && path != "/signed?key=a%2Fb&x=1+x" { return }
     if last < first || last >= 2_147_483_648 { return }
-    let size = if path == "/huge" { std.u64.MAX } else if later && path == "/size" { 2_147_483_649u64 } else { 2_147_483_648u64 }
-    let tag = if later && path == "/tag" { "\"v2\"" } else if path == "/weak" { "W/\"v1\"" } else { "\"v1\"" }
+    let size = if path == "/huge" { std.u64.MAX } else if is_later_piece && path == "/size" { 2_147_483_649u64 } else { 2_147_483_648u64 }
+    let etag = if is_later_piece && path == "/tag" { "\"v2\"" } else if path == "/weak" { "W/\"v1\"" } else { "\"v1\"" }
     let extra = if path == "/duplicate" { "Etag: \"v2\"\r\n" } else { "" }
-    let len = last - first + if path == "/lie" { 2 } else { 1 }
+    let claimed_length = last - first + if path == "/lie" { 2 } else { 1 }
     let start = if path == "/offset" { first + 1 } else { first }
-    sock.write_all("${head}206 Part\r\nETag: $tag\r\n${extra}Content-Range: bytes $start-$last/$size\r\nContent-Length: $len\r\n\r\n", end)?
-    let at = first
+    socket.write_all("${head}206 Part\r\nETag: $etag\r\n${extra}Content-Range: bytes $start-$last/$size\r\nContent-Length: $claimed_length\r\n\r\n", deadline_ns)?
+    let sent_to = first
     let block = std.bytes.Bytes.with_capacity(65536)
-    while at <= last {
+    while sent_to <= last {
         block.clear()
-        block.resize(std.num.min<u64>(65536, last - at + 1), (at % 251).to_u8())
-        sock.write_all(block, end)?
-        at += block.len()
+        block.resize(std.num.min<u64>(65536, last - sent_to + 1), (sent_to % 251).to_u8())
+        socket.write_all(block, deadline_ns)?
+        sent_to += block.len()
     }
 }

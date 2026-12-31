@@ -5,7 +5,7 @@ const MAX_FILM_SECONDS: u64 = 7_200
 const MAX_FILM_FRAMES: u64 = 432_000
 const MAX_DECODE_PIXELS: u64 = 20_000_000_000
 
-struct Movie { absolute: bool = false, disk: hagel.DiskFile = hagel.DiskFile {}, source: Option<hagel.Opened> = .None, more: Vec<Vec<Span>> = [], size: (u32, u32), turn: u64, codec: str, frames_to_decode: u64, seek_us: Vec<u64>, pts: Vec<i64> = [], packet_count: u64 = 0, frames: u64, rate: f64, seconds: f64, picks: Vec<u64> }
+struct Movie { absolute: bool = false, disk: hagel.DiskFile = hagel.DiskFile {}, source: Option<hagel.OpenMedia> = .None, more: Vec<Vec<Span>> = [], size: (u32, u32), turn: u64, codec: str, frames_to_decode: u64, seek_us: Vec<u64>, pts: Vec<i64> = [], packet_count: u64 = 0, frames: u64, rate: f64, seconds: f64, picks: Vec<u64> }
 
 /// Google's sample_frames at one per second. Take the linspace through the seconds,
 /// including its last point, before multiplying by the (possibly fractional) rate.
