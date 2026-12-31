@@ -5,7 +5,7 @@ Small self-contained programs in Blood, each with one model inside, that spend s
 - Speak the APIs people already use: OpenAI's for embeddings and transcriptions, Cohere's and Jina's for rerank.
 - Start and work without internet. Every outgoing TLS connection must verify certificates and accept a mounted CA bundle by environment variable (prefer `SSL_CERT_FILE`).
 - Run Blood from the workspace root, or the test paths do not resolve. Tests lie with what they test: in a program's folder, or in `shared/`.
-- A commit runs the quick tests, a merge commit all of them. No hook runs when git only moves `main` forward, so run all before that: `BLOOD_JOBS=3 blood test --release`. They compare with known answers.
+- A commit builds every program and runs the quick tests, a merge commit runs all tests. `main` moves only to a commit that has passed. After a rebase, run `sh scripts/hooks.sh check` in your worktree, and move `main` only if it passes. All tests, once before a release: `BLOOD_JOBS=3 blood test --release`. They compare with known answers.
 - `blood test --release` keeps the checks for overflow, bounds, division, shifts, assert, requires and ensures. Conversions such as `to_u8` wrap silently.
 - A trap ends the whole server: check everything in a request before using it.
 - Speed: lock the program to a named core and say which. A container started under `taskset` can still see all cores.
