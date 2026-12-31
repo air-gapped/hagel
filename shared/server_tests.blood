@@ -228,3 +228,77 @@ test "each call is booked on its own connection, also the second in a packet and
         assert !fds_open_at_once.contains(-1) && fds_open_at_once.len() == NEW_CONNECTIONS
     } }
 }
+
+priv layer RefuseWithReason: CallHandler needs { std.sys.Clock } {
+    fn answer(_model: [u8], _path: str, request: http.Request, _call: Call) -> CallResult {
+        std.sys.Clock.sleep(std.time.Duration { ns: 30_000_000 })
+        let (status, reason) = if request.body_bytes() == b"x" { (503u16, "no room to fetch media") } else { (413u16, "the answer is too large") }
+        CallResult { response: error_response(status, Refusal.new(reason, "input")), counter_increments: [5], comma_led_log_json: ",\"seconds\":7", logged_error: reason }
+    }
+}
+
+priv fn send_one_call_of_each(handle: http.ServerHandle) -> Vec<str> needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    defer handle.shutdown()
+    let answers: Vec<str> = []
+    for body in ["x", "y"] {
+        let caller = std.sys.Net.connect(std.sys.SocketAddr.localhost(handle.port()), .None)?
+        defer std.sys.Net.close_quiet(move caller)
+        std.sys.Net.send(caller, std.bytes.of_str("POST /call HTTP/1.1\r\nHost: local\r\nConnection: close\r\nContent-Length: 1\r\n\r\n$body"))?
+        answers.push(queue_test_read(caller)?)
+    }
+    let caller_beside_the_call_paths = std.sys.Net.connect(std.sys.SocketAddr.localhost(handle.port()), .None)?
+    defer std.sys.Net.close_quiet(move caller_beside_the_call_paths)
+    std.sys.Net.send(caller_beside_the_call_paths, b"GET /v1/models HTTP/1.1\r\nHost: local\r\nConnection: close\r\nContent-Length: 2\r\n\r\nxy")?
+    answers.push(queue_test_read(caller_beside_the_call_paths)?)
+    answers
+}
+
+test "a refusal by the worker is logged and counted once, with its reason and its times" {
+    provide { std.sys.Host, std.os.Libc, LingerOption, std.tasks.PoolTasks } { provide { std.sys.Stdio.Capture, std.sys.Signals.Test, http.SseHub.None, http.PipeLane.None, EveryCallIsShort } {
+        let second = 1_000_000_000u64
+        let limits = Limits {
+            max_body_bytes: 1, max_all_calls_bytes: 64_000, small_call_extra_bytes: 0, max_all_answers_bytes: 4096,
+            call_stall_timeout_ms: 500, call_arrival_timeout_ms: 2000, answer_read_timeout_ns: 2 * second, answer_stall_timeout_ns: second,
+            max_short_call_wait_ns: 3 * second, max_long_call_wait_ns: second, max_media_call_wait_ns: second,
+            queue_places: 1, short_call_extra_places: 1, max_connections: 16, refused_caller_keep_open_ns: second
+        }
+        let config = queue_test_config(limits)
+        config.counter_names_and_help = [("test_work_total", "Work done")]
+        let pool = open_worker_pool(2, config)?
+        defer pool.release()
+        let meters = Meters.new(2, config)?
+        defer Meters.close(move meters)
+        let traffic_lock = std.sync.Mutex.new(Traffic { limits: limits.clone() })
+        defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
+        let free = std.sync.Mutex.new(Vec.new_linear<std.ReadMap>())
+        defer close_maps(std.sync.Mutex.into_inner(move free))
+        let signals = std.sys.Signals.open([.Term])?
+        defer signals.close() ?? ()
+        let (server, handle) = http.BoundServer.bind(http_server_config(limits, http.LOOPBACK, 0, config.drain_ms))?
+        defer handle.release()
+        scope {
+            let caller = fork { try send_one_call_of_each(handle) }
+            let served = provide { RefuseWithReason } {
+                try { run_server(move server, signals, pool, free, 0, 0, config, meters, traffic_lock, 2)?; true } catch {
+                    _ => { std.sys.Stdio.eprintln("the server failed"); false }
+                }
+            }
+            let answers = std.tasks.Task.join_ok(move caller)?
+            assert served
+            assert answers[0].starts_with("HTTP/1.1 503 ") && answers[1].starts_with("HTTP/1.1 413 ") && answers[2].starts_with("HTTP/1.1 413 ")
+        }
+        let log = std.sys.Stdio.Capture.stdout_text()?
+        let metrics_text = meters.prometheus_text(0)
+        for (status, reason) in [(503u64, "no room to fetch media"), (413u64, "the answer is too large")] {
+            let lines = log.lines().filter({ line => line.contains("\"path\":\"/call\",\"status\":$status,") })
+            assert lines.len() == 1
+            assert lines[0].contains("\"wait_ms\":") && lines[0].contains("\"error\":\"$reason\",\"seconds\":7")
+            assert metrics_text.contains("hagel_requests_total{path=\"/call\",status=\"$status\"} 1\n")
+        }
+        assert log.lines().filter({ line => line.contains("\"path\":\"/v1/models\",\"status\":413,") }).len() == 1
+        assert metrics_text.contains("hagel_requests_total{path=\"/v1/models\",status=\"413\"} 1\n")
+        assert metrics_text.contains("test_work_total 10\n")
+        assert metrics_text.contains("hagel_queue_seconds_count 2\n")
+        assert traffic_lock.with({ mut traffic => traffic.already_logged_refusals.is_empty() })
+    } }
+}

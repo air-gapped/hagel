@@ -130,10 +130,9 @@ priv layer AnswerOnWorker(free_maps: std.sync.Mutex<Vec<std.ReadMap>>, model_sta
         meters.working.dec()
         let end_ns = std.sys.Clock.now()
         traffic_lock.with({ mut traffic => traffic.replace_reservation_with_answer(meta.conn_id, response_body_bytes(result.response), end_ns) })
-        if !is_logged_when_sent(result.response.status) {
-            meters.record_worked_call(path, result.response.status, std.u64.saturating_sub(end_ns, meta.start_ns), end_ns - work_start_ns, result.counter_increments)
-            log_request(meta, "POST", path, result.response.status, .Some((result.comma_led_log_json, result.logged_error)), end_ns - work_start_ns)
-        }
+        if is_logged_when_sent(result.response.status) { traffic_lock.with({ mut traffic => traffic.mark_refusal_as_logged(meta.conn_id) }) }
+        meters.record_worked_call(path, result.response.status, std.u64.saturating_sub(end_ns, meta.start_ns), end_ns - work_start_ns, result.counter_increments)
+        log_request(meta, "POST", path, result.response.status, .Some((result.comma_led_log_json, result.logged_error)), end_ns - work_start_ns)
         .Reply(move result.response)
     }
 }
@@ -142,7 +141,7 @@ priv layer RecordPoolRefusals(meters: Meters, call_paths: Vec<str>, traffic_lock
     fn try_submit(reactor_id: u64, conn: http.ConnId, meta: http.RequestMeta, move request: http.Request, move body: http.CompletedBody) -> Result<(), (http.Overloaded, http.Request)> {
         let submitted = http.WorkerLane.try_submit(reactor_id, conn, meta, move request, move body)
         if submitted is .Err(_) {
-            traffic_lock.with({ mut traffic => if !traffic.has_hung_up(conn) { traffic.already_logged_pool_refusals.push(PoolRefusal { conn, fd: traffic.fd_of_accepted_call(conn) }) } })
+            traffic_lock.with({ mut traffic => traffic.mark_refusal_as_logged(conn) })
             let path = path_of_route(call_paths, meta.route_id)
             meters.count_response(path, 503)
             log_request(meta, "POST", path, 503, .None, 0)
@@ -162,10 +161,10 @@ priv layer AnswerWithoutWorker(meters: Meters, max_body_bytes: u64, traffic_lock
     }
 
     fn on_send(meta: http.RequestMeta, mut head: http.ResponseHead) {
-        if meta.route_id >= FIRST_CALL_ROUTE && (meta.route_id - FIRST_CALL_ROUTE).to_u64() < call_paths.len() && is_logged_when_sent(head.status) {
+        if is_logged_when_sent(head.status) {
             if traffic_lock.with({ mut traffic =>
-                let .Some(position) = traffic.already_logged_pool_refusals.find_index({ refusal => refusal.conn == meta.conn_id }) else { return false }
-                traffic.already_logged_pool_refusals.try_remove(position) is .Some(_)
+                let .Some(position) = traffic.already_logged_refusals.find_index({ refusal => refusal.conn == meta.conn_id }) else { return false }
+                traffic.already_logged_refusals.try_remove(position) is .Some(_)
             }) { return }
             let path = path_of_route(call_paths, meta.route_id)
             meters.count_response(path, head.status)

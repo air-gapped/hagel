@@ -92,7 +92,7 @@ pub struct Traffic {
     pub fd_by_conn: Map<http.ConnId, i32> = Map.new()
     pub waiting_calls: Vec<WaitingCall> = []
     pub refusals_to_send: Vec<(http.ConnId, http.Response)> = []
-    pub already_logged_pool_refusals: Vec<PoolRefusal> = []
+    pub already_logged_refusals: Vec<LoggedRefusal> = []
     pub long_calls_at_work: u64 = 0
     pub work_memory_budget: WorkMemory = WorkMemory {}
     pub booked_work_bytes: u64 = 0
@@ -113,7 +113,7 @@ pub struct AcceptedCall { pub fd: i32, pub conn: http.ConnId, pub is_long: bool 
 priv struct Answer { pub conn: http.ConnId, pub fd: i32, pub bytes: u64, pub is_ready: bool = false, pub read_deadline_ns: u64 = 0, pub last_progress_ns: u64 = 0 }
 
 @derive(Copy)
-priv struct PoolRefusal { pub conn: http.ConnId, pub fd: i32 }
+priv struct LoggedRefusal { pub conn: http.ConnId, pub fd: i32 }
 
 @derive(Copy)
 pub enum CallKind { Short, Long, Media }
@@ -207,6 +207,10 @@ priv fn Traffic.dequeue_gone_or_expired_call(mut traffic: Traffic, now_ns: u64) 
 }
 
 pub fn Traffic.has_hung_up(traffic: Traffic, conn: http.ConnId) -> bool { traffic.accepted_calls.any({ call => call.conn == conn && call.hung_up }) }
+
+pub fn Traffic.mark_refusal_as_logged(mut traffic: Traffic, conn: http.ConnId) {
+    if !traffic.has_hung_up(conn) { traffic.already_logged_refusals.push(LoggedRefusal { conn, fd: traffic.fd_of_accepted_call(conn) }) }
+}
 
 pub fn Traffic.mark_overdue_work(mut traffic: Traffic, now_ns: u64) {
     for call in mut traffic.accepted_calls { if call.work_deadline_ns > 0 && now_ns > call.work_deadline_ns { call.past_work_deadline = true } }
@@ -406,7 +410,7 @@ pub layer LimitedNet(traffic_lock: std.sync.Mutex<Traffic>, meters: Meters, call
         let stays_open = traffic_lock.with({ mut traffic =>
             traffic.mark_hung_up(raw_fd)
             traffic.set_connection_bytes(raw_fd, 0)
-            traffic.already_logged_pool_refusals.retain({ refusal => refusal.fd != raw_fd })
+            traffic.already_logged_refusals.retain({ refusal => refusal.fd != raw_fd })
             traffic.answers.retain({ answer => answer.fd != raw_fd || !answer.is_ready })
             traffic.unbind_fd(raw_fd)
             if caller_has_more_to_read { traffic.keep_open_unless_already(raw_fd, now_ns + traffic.limits.answer_read_timeout_ns) }

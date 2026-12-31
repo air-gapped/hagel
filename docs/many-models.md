@@ -44,7 +44,7 @@
    Link the page from the root README.
 
    Set `ProgramFacts.refusal_param` to name the request field in the shared server’s own
-   refusals. Each program holds one model. Worker replies with a 413 or 503 use the shared refusal log and counters.
+   refusals. Each program holds one model. What a worker answers is logged and counted once, with its fields and its error, whatever the status.
 
 7. From the workspace root, run `blood check`, `blood lint` and `BLOOD_JOBS=3 blood test --release`.
    Keep known answers in the program's tests and check them at the same tolerances.
