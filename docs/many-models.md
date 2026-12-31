@@ -6,25 +6,26 @@
    [EmbeddingGemma 2](../embeddinggemma-2/build.sh) does.
 
 2. Write the model reader and the work it does. The shared GGUF reader takes F32, Q8_0 and BF16.
-   It names an unsupported kind when opening the file. The shared sums need an output width that is a multiple of 16,
+   It names an unsupported kind when opening the file, and `Model.require_tensors` a tensor that is missing. The shared sums need an output width that is a multiple of 16,
    and 8-bit rows whose length is a multiple of 32. They drop the rest without a word.
    Work out memory and scratch sizes from the model's own shapes. The server counts the body and answer separately.
 
-3. In `main`, open the built-in model and give `hagel.serve_until_stopped` its mappings and their byte range.
+3. In `main`, open the built-in model and give `hagel.serve_from_environment` its mappings and their byte range.
    For a program with no model, pass an empty range with no mappings.
-   Fill `ProgramFacts` with the model facts, ordered counters, POST paths, ceilings, queue waits and time to stop.
+   Fill `ProgramConfig` with the model facts, ordered counters, POST paths, ceilings, queue waits and time to stop.
+   Name the environment variables the program itself reads in `setting_names`. The start line in the log shows them, so never one that holds a secret.
    Write `CallClassifier.kind` to return Short, Long or Media. The queue first asks if a call is short.
    Once a long call has a place, it checks for media.
 
 4. Write `CallHandler.answer` to take the model bytes, path, whole HTTP request and `Call`.
    Check `Call.should_stop` at useful breaks and use `Call.try_reserve_answer` to set aside answer bytes before making the reply.
    Use `Call.request_id` when the reply needs the ID that appears in the request log.
-   Return `CallResult` with the reply, counts in the order set in `ProgramFacts`, and any extra log fields or error.
-   See [TinyASR](../tinyasr/serve.blood) for how to use `hagel.read_form`, cap workers with `ProgramFacts.max_workers`
-   and put short calls first with `ProgramFacts.short_calls_first`. Each worker can still use the full thread pool.
+   Return `CallResult` with the reply, counts in the order set in `ProgramConfig`, and any extra log fields or error.
+   See [TinyASR](../tinyasr/serve.blood) for how to use `hagel.read_form`, cap workers with `ProgramConfig.max_workers`
+   and put short calls first with `ProgramConfig.short_calls_first`. Each worker can still use the full thread pool.
    The worker finishes before the server opens the answer stream. Streaming words as they are made needs a separate service.
 
-   Set `ProgramFacts.memory_needs` to the most memory the program takes at rest, for a short call and for a long one.
+   Set `ProgramConfig.memory_needs` to the most memory the program takes at rest, for a short call and for a long one.
    Then it works on no more calls at once than the container's memory limit has room for.
 
 5. Put a `build.sh` in the program folder. The root scripts read it with `program` set to the folder name.
@@ -43,7 +44,7 @@
    List the model files, build modes and calls on the program's page.
    Link the page from the root README.
 
-   Set `ProgramFacts.refusal_param` to name the request field in the shared server’s own
+   Set `ProgramConfig.refusal_param` to name the request field in the shared server’s own
    refusals. Each program holds one model. What a worker answers is logged and counted once, with its fields and its error, whatever the status.
 
 7. From the workspace root, run `blood check`, `blood lint` and `BLOOD_JOBS=3 blood test --release`.
