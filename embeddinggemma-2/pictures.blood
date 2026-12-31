@@ -46,7 +46,7 @@ fn see(model_file: [u8], model: hagel.Model, picture: Picture, should_stop: || -
     let advice = if picture.budget == FRAME_BUDGET { NO_FRAME } else { NO_PICTURE }
     let decoded = image.decode(picture.file, picture_caps()) catch { _ => fail hagel.Refusal.new(advice, picture.param) }
     if upright_size(decoded.w, decoded.h, picture.way) != picture.size { fail hagel.Refusal.new(advice, picture.param) }
-    look_at(model_file, model, move decoded, picture.way, should_stop, picture.budget)
+    picture_rows(model_file, model, move decoded, picture.way, should_stop, picture.budget)
 }
 
 /// A number of n bytes, or 0 when it does not lie wholly inside b.

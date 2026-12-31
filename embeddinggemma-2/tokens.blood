@@ -2,7 +2,6 @@ namespace embeddinggemma_2
 
 struct Tokens { word_table: Vec<u32>, merge_table: Vec<u32>, byte_ids: Vec<u32> }
 const FREE: u32 = hagel.FREE
-// The model's own tokenizer puts these round every text.
 const FIRST_TOKEN: u32 = 2
 const LAST_TOKEN: u32 = 1
 
@@ -11,17 +10,16 @@ fn open_tokens(model_file: [u8], model: hagel.Model) -> Tokens {
     Tokens { word_table, merge_table, byte_ids }
 }
 
-// The plain BPE in the tests uses these same lookups.
 @inline
 fn place(model_file: [u8], table: [u32], piece_positions: [u64], key: [u8]) -> u64 { hagel.place(model_file, table, piece_positions, key) }
 @inline
 fn join_word(model_file: [u8], tokens: Tokens, model: hagel.Model, text: [u8], mut ids: Vec<u32>) { hagel.join_word(model_file, model, tokens.word_table, tokens.merge_table, tokens.byte_ids, text, mut ids) }
 
-/// Does a word begin here? No piece in Gemma's list goes on past a letter and a space, save "> </",
-/// so each word can be read alone, and a long text takes no longer per word than a short one.
-fn new_word(text: [u8], offset: u64) -> bool {
+// No piece in Gemma's list goes on past a letter and a space, save "> </", so words can be read one by one.
+fn starts_word_no_piece_crosses(text: [u8], offset: u64) -> bool {
     if offset < 3 || offset + 3 > text.len() || !hagel.is_space(text, offset) { return false }
-    !hagel.is_space(text, offset - 3) && text[offset - 1] != 62u8
+    let (after_space, after_greater_than) = (hagel.is_space(text, offset - 3), text[offset - 1] == '>')
+    !after_space && !after_greater_than
 }
 
 fn tokenize(model_file: [u8], tokens: Tokens, model: hagel.Model, raw: [u8]) -> Vec<u32> {
@@ -35,9 +33,9 @@ fn add_text(model_file: [u8], tokens: Tokens, model: hagel.Model, raw: [u8], mut
     let text = hagel.space_marks(raw)
     let word_start = 0u64
     while word_start < text.len() {
-        let is_newline_run = text[word_start] == 10u8
+        let is_newline_run = text[word_start] == '\n'
         let word_end = word_start + 1
-        while word_end < text.len() && (text[word_end] == 10u8) == is_newline_run && !(new_word(text, word_end)) { word_end = word_end + 1 }
+        while word_end < text.len() && (text[word_end] == '\n') == is_newline_run && !starts_word_no_piece_crosses(text, word_end) { word_end = word_end + 1 }
         let newline_run_id = if is_newline_run { tokens.word_table[place(model_file, tokens.word_table, model.pieces, text[word_start..word_end])] } else { FREE }
         if newline_run_id != FREE { ids.push(newline_run_id) } else { join_word(model_file, tokens, model, text[word_start..word_end], mut ids) }
         word_start = word_end

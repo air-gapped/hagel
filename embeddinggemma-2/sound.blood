@@ -8,44 +8,49 @@ const SOUND_START: u32 = 256_000
 const SOUND_TOKEN: u32 = 258_881
 const SOUND_END: u32 = 258_883
 
+const HIGHEST_BAND_HZ: f64 = 8000.0
+const HTK_MEL_BREAK_HZ: f64 = 700.0
+const LOG_FLOOR: f64 = 0.001
+const LEADING_ZERO_SAMPLES: u64 = SOUND_HOP_SAMPLES
+
 fn sound_frames(samples: u64) -> u64 {
     if samples <= SOUND_HOP_SAMPLES { 0 } else { (samples - 1) / SOUND_HOP_SAMPLES }
 }
 
 fn sound_rows(frames: u64) -> u64 {
-    // Two stride-2 convolutions each round the number of frames up.
-    (frames + 3) / 4
+    let after_first_halving = (frames + 1) / 2
+    (after_first_halving + 1) / 2
 }
 
 struct SoundBand {
-    first: u64
+    first_bin: u64
     weights: Vec<f64>
 }
 
-fn sound_bands() -> Vec<SoundBand> {
-    let edges_hz: Vec<f64> = Vec.with_capacity(SOUND_BAND_COUNT + 2)
-    // Equal HTK mel steps from 0 to 8,000 Hz, converted back to Hz.
-    for i in 0..SOUND_BAND_COUNT + 2 {
-        edges_hz.push(700.0 * (std.f64.pow(1.0 + 8000.0 / 700.0, i.to_f64() / (SOUND_BAND_COUNT + 1).to_f64()) - 1.0))
-    }
+fn htk_mel_edge_hz(edge: u64) -> f64 {
+    let share_of_mel_range = edge.to_f64() / (SOUND_BAND_COUNT + 1).to_f64()
+    HTK_MEL_BREAK_HZ * (std.f64.pow(1.0 + HIGHEST_BAND_HZ / HTK_MEL_BREAK_HZ, share_of_mel_range) - 1.0)
+}
+
+fn mel_bands() -> Vec<SoundBand> {
     let bands: Vec<SoundBand> = Vec.with_capacity(SOUND_BAND_COUNT)
     let bin_hz = hagel.SOUND_RATE.to_f64() / SOUND_FFT_SIZE.to_f64()
     for band in 0..SOUND_BAND_COUNT {
-        let (left_hz, middle_hz, right_hz) = (edges_hz[band], edges_hz[band + 1], edges_hz[band + 2])
-        let first = (left_hz / bin_hz).to_u64() + 1
+        let (left_hz, middle_hz, right_hz) = (htk_mel_edge_hz(band), htk_mel_edge_hz(band + 1), htk_mel_edge_hz(band + 2))
+        let first_bin = (left_hz / bin_hz).to_u64() + 1
         let last_bin = (right_hz / bin_hz).to_u64()
         let weights: Vec<f64> = Vec.new()
-        for bin in first..last_bin + 1 {
+        for bin in first_bin..last_bin + 1 {
             let hz = bin.to_f64() * bin_hz
             weights.push(std.num.max(0.0, std.num.min((hz - left_hz) / (middle_hz - left_hz), (right_hz - hz) / (right_hz - middle_hz))))
         }
-        bands.push(SoundBand { first, weights })
+        bands.push(SoundBand { first_bin, weights })
     }
     bands
 }
 
-// Keep FFT rounding small near the mel floor. Input is already in bit-reversed order.
-fn sound_fft(mut real: [f64], mut imaginary: [f64], cosines: [f64], sines: [f64]) {
+// 64 bits: rounding in 32 would show in the quiet bands, near LOG_FLOOR.
+fn fft_of_bit_reversed(mut real: [f64], mut imaginary: [f64], cosines: [f64], sines: [f64]) {
     let half = 1u64
     while half < SOUND_FFT_SIZE {
         let width = 2 * half
@@ -68,14 +73,11 @@ fn sound_fft(mut real: [f64], mut imaginary: [f64], cosines: [f64], sines: [f64]
     }
 }
 
-/// Gemma 4's unpadded log-mel features, frame by frame and low to high within each frame.
 fn spectrum(samples: [f32]) -> Vec<f32> {
     let frames = sound_frames(samples.len())
     if frames == 0 { return [] }
-    // Prepend 160 zeros. Each window needs 321 positions, even though the last
-    // sample only decides whether the frame is real. Batch right padding is masked out.
     let window = audio.hann_window(SOUND_WINDOW_SAMPLES)
-    let bands = sound_bands()
+    let bands = mel_bands()
     let bit_reversed: Vec<u64> = Vec.filled(SOUND_FFT_SIZE, 0u64)
     for i in 1..SOUND_FFT_SIZE { bit_reversed[i] = bit_reversed[i / 2] / 2 + i % 2 * (SOUND_FFT_SIZE / 2) }
     let cosines: Vec<f64> = Vec.with_capacity(SOUND_FFT_SIZE / 2)
@@ -94,16 +96,16 @@ fn spectrum(samples: [f32]) -> Vec<f32> {
         for i in 0..SOUND_FFT_SIZE {
             imaginary[i] = 0.0
             let source = bit_reversed[i]
-            real[i] = if source < SOUND_WINDOW_SAMPLES && window_start + source >= SOUND_HOP_SAMPLES {
-                (samples[window_start + source - SOUND_HOP_SAMPLES] * window[source]).to_f64()
+            real[i] = if source < SOUND_WINDOW_SAMPLES && window_start + source >= LEADING_ZERO_SAMPLES {
+                (samples[window_start + source - LEADING_ZERO_SAMPLES] * window[source]).to_f64()
             } else { 0.0 }
         }
-        sound_fft(mut real, mut imaginary, cosines, sines)
+        fft_of_bit_reversed(mut real, mut imaginary, cosines, sines)
         for i in 0..magnitude.len() { magnitude[i] = (real[i] * real[i] + imaginary[i] * imaginary[i]).sqrt() }
         for band in bands {
             let energy = 0.0
-            for i in 0..band.weights.len() { energy += band.weights[i] * magnitude[band.first + i] }
-            features.push(std.f64.ln(energy + 0.001).to_f32())
+            for i in 0..band.weights.len() { energy += band.weights[i] * magnitude[band.first_bin + i] }
+            features.push(std.f64.ln(energy + LOG_FLOOR).to_f32())
         }
     }
     features

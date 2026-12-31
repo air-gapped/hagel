@@ -332,7 +332,7 @@ test "work on a picture stops within a layer when its caller hangs up" {
         let (b, m) = both()?
         let asked = 0u64
         let picture = image.Image { w: 3, h: 2, pixels: Vec.filled(24, 200u8) }
-        assert look_at(b, m, move picture, 1, { => { asked += 1; asked > 2 } }) is .None
+        assert picture_rows(b, m, move picture, 1, { => { asked += 1; asked > 2 } }) is .None
         assert asked == 3
     }
 }
@@ -387,7 +387,7 @@ test "a picture is turned upright by its EXIF mark" {
                 let read = image.decode(file, image.Caps {})?
                 assert read.w == 3 && read.h == 2
                 if file[0] == 0xffu8 { continue }
-                let plain = upright(move read, way)
+                let plain = upright_rgb(move read, way)
                 for i in 0..18u64 { assert plain[i] == shown[way - 1][i / 3] }
             }
         }
@@ -419,7 +419,7 @@ test "a cut or changed picture never stops the program" {
                 let one = read_picture(url, 1)?
                 assert one.tokens >= 1 && one.tokens <= 280 && one.way >= 1 && one.way <= 8
                 let read = image.decode(one.file, picture_caps()) catch { _ => fail hagel.Refusal.new(NO_PICTURE, "input") }
-                upright(move read, one.way).len()
+                upright_rgb(move read, one.way).len()
             } catch { hagel.Refusal { .. } => 0u64 }
             if seen > 0 { whole = whole + 1 } else { refused = refused + 1 }
         }
