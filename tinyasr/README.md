@@ -34,6 +34,24 @@ The `Content-Language` header of the answer says which language it was.
 
 If your recordings are only in a few languages, start TinyASR with `-e HAGEL_LANGUAGES=sv,en,no`. It then guesses among those. When it hears no speech it takes the first, or `en` if you have not set this. A caller can still name any language.
 
+## Get the text while it works
+
+With `stream=true` each sentence comes as soon as it is heard, so you need not wait for the end of a long recording.
+
+```sh
+curl -N http://127.0.0.1:8080/v1/audio/transcriptions \
+  -F file=@speech.wav -F stream=true
+```
+
+The answer is OpenAI's events, one for each sentence and one at the end with the whole text:
+
+```text
+data: {"type":"transcript.text.delta","delta":"First sentence."}
+data: {"type":"transcript.text.done","text":"First sentence. …", …}
+```
+
+This works only with the format `json`. If something goes wrong after the first sentence, an event with `error` says what.
+
 ## Get subtitles
 
 ```sh
@@ -62,7 +80,7 @@ The answer has `segments` and `words`, with `start` and `end` in seconds.
 {"unheard": [{"start": 5.92, "end": 11.82}]}
 ```
 
-Every answer, in any format, has the sum of them in seconds in the `X-Unheard-Seconds` header. Gaps under 1.4 seconds and wrong words are not marked.
+Every answer, in any format, has the sum of them in seconds in the `X-Unheard-Seconds` header. In a stream it is `unheard_seconds` in the last event. Gaps under 1.4 seconds and wrong words are not marked.
 
 ## What fits in a call
 
@@ -70,7 +88,7 @@ A recording can be 30 minutes long, and a call 25 MB. That is about 13 minutes o
 
 TinyASR works on two calls at once, of which one can be longer than five seconds. With a single CPU it works on one. Short calls go first, but a long one never stands back for more than five seconds.
 
-`prompt`, a temperature other than 0 and `stream` get status 400.
+`prompt` and a temperature other than 0 get status 400.
 
 ## How fast it is
 

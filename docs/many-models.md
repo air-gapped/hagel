@@ -33,7 +33,7 @@ Write a `CallHandler` after [Lupe's](../lupe-multilingual-reranker-small/serve.b
 
 For more, see these two:
 
-- [TinyASR](../tinyasr/serve.blood) reads a form, limits its workers and lets short calls go first.
+- [TinyASR](../tinyasr/serve.blood) reads a form, limits its workers, lets short calls go first and [sends its answer in pieces](../tinyasr/stream.blood).
 - [EmbeddingGemma 2](../embeddinggemma-2/build.sh) fetches media.
 
 ## 5. Make it build
