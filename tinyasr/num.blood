@@ -192,10 +192,8 @@ pub fn sum_in_order(values: [f32]) -> f32 {
     sum
 }
 
-pub fn sum_of_squares(values: [f32]) -> f32 { squared_distance(values, []) }
-
 /// Eight independent accumulators as in the two x86 encoder norms.
-pub fn squared_distance(values: [f32], bias: [f32]) -> f32 {
+pub fn squared_distance(values: [f32], bias: [f32] = []) -> f32 {
     let sums = splat8(0.0)
     let whole = values.len() / LANES * LANES
     for i in 0..whole / LANES {

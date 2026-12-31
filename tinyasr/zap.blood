@@ -80,7 +80,7 @@ priv const BALLAST_UNIT_FRAMES: f32 = 100.0
 priv fn RmsNorm.apply(norm: RmsNorm, mut rows: [f32], width: u64) {
     let per_channel: f32 = 1.0 / width.to_f32()
     for row in 0..rows.len() / width {
-        let square_sum = tinyasr.num.sum_of_squares(rows[row * width..(row + 1) * width])
+        let square_sum = tinyasr.num.squared_distance(rows[row * width..(row + 1) * width])
         tinyasr.num.scale(mut rows[row * width..(row + 1) * width], norm.scale / (square_sum * per_channel + norm.epsilon_squared).sqrt())
     }
 }
@@ -89,7 +89,7 @@ priv fn SeqNorm.apply(norm: SeqNorm, mut rows: [f32], width: u64) {
     let per_channel: f32 = 1.0 / width.to_f32()
     let running_sum = norm.ballast_mean_square_sum
     for row in 0..rows.len() / width {
-        running_sum += tinyasr.num.sum_of_squares(rows[row * width..(row + 1) * width]) * per_channel
+        running_sum += tinyasr.num.squared_distance(rows[row * width..(row + 1) * width]) * per_channel
         let frames = norm.ballast_frames + (row + 1).to_f32()
         tinyasr.num.scale(mut rows[row * width..(row + 1) * width], norm.scale * (frames / running_sum.max(SMALLEST_SQUARE)).sqrt() + norm.gain_offset)
     }

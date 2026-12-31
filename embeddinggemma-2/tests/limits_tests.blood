@@ -25,7 +25,7 @@ fn serve_on_own_port(limits: hagel.Limits, started: std.sync.Channel<http.Server
         .Err(.Full { item }) => item.release()
         .Err(.Closed { item }) => item.release()
     }
-    provide { http.SseHub.None, http.PipeLane.None, tls.Disabled, EmbeddingHandler(model, tokenizer, "", "", -1, hagel.FetchConfig {}), EmbeddingCallClassifier(false) } { hagel.run_server(move server, signals, pool, free_maps, 0, model_file_bytes, config, meters, traffic_lock, 2)? }
+    provide { http.SseHub.None, http.PipeLane.None, tls.Disabled, EmbeddingHandler(model, tokenizer, "", MediaFolder {}, hagel.FetchConfig {}), EmbeddingCallClassifier(false) } { hagel.run_server(move server, signals, pool, free_maps, 0, model_file_bytes, config, meters, traffic_lock, 2)? }
 }
 
 fn call_when_started(started: std.sync.Channel<http.ServerHandle>, call: u16 -> str) -> str {
@@ -920,7 +920,7 @@ test "all ceilings and the cached program leave at least 100 MB in the container
         assert budget.max_calls_and_long_calls(4) == (4, 3)
         assert budget.max_calls_and_long_calls(16) == (16, 3)
 
-        let needs_with_ffmpeg = memory_needs(media, limits_for(media), true)
+        let needs_with_ffmpeg = memory_needs(media, limits_for(media), hagel.CHILD_MEMORY_BYTES)
         let budget_with_ffmpeg = needs_with_ffmpeg.work_memory_within(container_with_ffmpeg_bytes, cached_program_bytes)
         assert needs_with_ffmpeg.fixed_bytes == needs_without_ffmpeg.fixed_bytes + ffmpeg_bytes
         assert budget_with_ffmpeg.max_calls_and_long_calls(1) == (1, 1)

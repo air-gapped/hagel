@@ -97,7 +97,7 @@ priv fn path_of_route(call_paths: Vec<str>, route_id: u32) -> str {
     }
 }
 
-pub fn Refusal.overloaded(param: str = "input") -> Refusal { Refusal.new("hagel has as much to do as it can hold: try again in a second", param, 503) }
+pub fn Refusal.overloaded(param: str = "input") -> Refusal { Refusal { message: "hagel has as much to do as it can hold: try again in a second", param: param.clone(), status: 503 } }
 
 priv fn wait_expired_response(waited_ns: u64, param: str) -> http.Response {
     Refusal.new("the call waited ${waited_ns / 1_000_000} ms in the queue: try again in a second", param, 503).to_response()

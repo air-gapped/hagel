@@ -451,9 +451,11 @@ priv fn push_embedding_at_unit_length(mut json: std.text.Builder, values: [f32],
     json.push_str("]")
 }
 
-priv fn answer_allowing_addresses(model_file: [u8], model: hagel.Model, tokenizer: Tokenizer, http_request: http.Request, call: hagel.Call, mut facts: CallFacts, ffmpeg_path: str, fetch_config: hagel.FetchConfig, media_root: str, media_folder_fd: i32, traffic_lock: std.sync.Mutex<hagel.Traffic>, calls_fetching: std.sync.Mutex<u64>) -> hagel.CallAnswer needs { std.tasks.Tasks, hagel.Decoder, LocalHost, hagel.LocalIO, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { hagel.Refusal } {
+pub struct MediaFolder { pub root: str = "", pub fd: i32 = -1 }
+
+priv fn answer_allowing_addresses(model_file: [u8], model: hagel.Model, tokenizer: Tokenizer, http_request: http.Request, call: hagel.Call, mut facts: CallFacts, ffmpeg_path: str, fetch_config: hagel.FetchConfig, media_folder: MediaFolder, traffic_lock: std.sync.Mutex<hagel.Traffic>, calls_fetching: std.sync.Mutex<u64>) -> hagel.CallAnswer needs { std.tasks.Tasks, hagel.Decoder, LocalHost, hagel.LocalIO, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { hagel.Refusal } {
     provide { hagel.MediaSource.Fetch(fetch_config, traffic_lock, calls_fetching) } {
-        provide { hagel.MediaSource.Local(media_root, media_folder_fd, traffic_lock) } {
+        provide { hagel.MediaSource.Local(media_folder.root, media_folder.fd, traffic_lock) } {
             let addresses_allowed = true
             answer(model_file, model, tokenizer, http_request.body_bytes(), mut facts, { bytes => call.try_reserve_answer(bytes) }, { => call.should_stop() }, ffmpeg_path, addresses_allowed)?
         }
@@ -464,15 +466,15 @@ pub fn max_calls_fetching(worker_count: u64) -> u64 { std.num.min(4u64, std.num.
 
 priv fn drop_counter(move counter: std.sync.Mutex<u64>) { let _ = std.sync.Mutex.into_inner(move counter) }
 
-pub layer EmbeddingHandler(model: hagel.Model, tokenizer: Tokenizer, ffmpeg_path: str, media_root: str, media_folder_fd: i32, fetch_config: hagel.FetchConfig): hagel.CallHandler needs { std.tasks.Tasks, hagel.Decoder, LocalHost, hagel.LocalIO, hagel.MediaSource, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
+pub layer EmbeddingHandler(model: hagel.Model, tokenizer: Tokenizer, ffmpeg_path: str, media_folder: MediaFolder, fetch_config: hagel.FetchConfig): hagel.CallHandler needs { std.tasks.Tasks, hagel.Decoder, LocalHost, hagel.LocalIO, hagel.MediaSource, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
     let calls_fetching: std.sync.Mutex<u64> = std.sync.Mutex.new(0u64)
     defer drop_counter(move calls_fetching)
     fn answer(model_file: [u8], _path: str, req: http.Request, call: hagel.Call, mut notes: hagel.CallNotes) -> hagel.CallAnswer fails { hagel.Refusal } {
         let facts = CallFacts {}
-        let answer_or_refusal = if media_folder_fd < 0 && fetch_config.allowed_hosts == "" {
+        let answer_or_refusal = if media_folder.fd < 0 && fetch_config.allowed_hosts == "" {
             try embeddinggemma_2.answer(model_file, model, tokenizer, req.body_bytes(), mut facts, { bytes => call.try_reserve_answer(bytes) }, { => call.should_stop() }, ffmpeg_path)
         } else {
-            try answer_allowing_addresses(model_file, model, tokenizer, req, call, mut facts, ffmpeg_path, fetch_config, media_root, media_folder_fd, call.shared_traffic_lock(), calls_fetching)
+            try answer_allowing_addresses(model_file, model, tokenizer, req, call, mut facts, ffmpeg_path, fetch_config, media_folder, call.shared_traffic_lock(), calls_fetching)
         }
         notes = hagel.CallNotes { counter_increments: [facts.total_tokens, facts.text_count, facts.picture_count], comma_led_log_json: facts.comma_led_log_json() }
         answer_or_refusal?
@@ -506,7 +508,7 @@ pub fn serve(free_maps: std.sync.Mutex<Vec<std.ReadMap>>, model_range: ModelRang
     }
     defer { if media_folder_fd >= 0 { LocalHost.close(media_folder_fd) } }
     fetch_config.max_calls_fetching = max_calls_fetching(std.tasks.Tasks.width())
-    provide { EmbeddingHandler(model, tokenizer, ffmpeg_path, media_root, media_folder_fd, fetch_config), EmbeddingCallClassifier(model.has_media) } {
+    provide { EmbeddingHandler(model, tokenizer, ffmpeg_path, MediaFolder { root: media_root, fd: media_folder_fd }, fetch_config), EmbeddingCallClassifier(model.has_media) } {
         hagel.serve_from_environment(free_maps, model_range.start, model_range.end, config, mut settings)?
     }
 }

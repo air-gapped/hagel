@@ -32,7 +32,7 @@ test "normalization accumulates eight separate sums of squares" {
     for i in 1..17 { values[i] = 1.0 }
     values[1] = 2.0
     values[9] = 2.0
-    assert sum_of_squares(values) == 100000008.0
+    assert squared_distance(values) == 100000008.0
 }
 
 test "the mel logarithm rounds like logf before quantization" {

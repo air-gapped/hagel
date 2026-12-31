@@ -58,8 +58,8 @@ pub struct Model {
 }
 
 priv const CONV_GROUP: u64 = 4
-pub const DEFAULT_VOICE_ON: f32 = 0.5
-pub const DEFAULT_VOICE_OFF: f32 = 0.35
+pub const USUAL_VOICE_ON: f32 = 0.5
+pub const USUAL_VOICE_OFF: f32 = 0.35
 priv const VOICE_OFF_SHARE: f32 = 0.7
 priv const MAX_TOKENS_PER_FRAME: u64 = 3
 /// A text this much less likely than the best one never came back.
@@ -617,8 +617,8 @@ pub fn Model.load(tensors: tinyasr.tensors.Tensors) -> Model fails { tinyasr.ten
         duration = .Some(layer)
     }
     let configured_on = threshold(tensors, "vad_on")?
-    let voice_on = configured_on ?? DEFAULT_VOICE_ON
-    let voice_off = threshold(tensors, "vad_off")? ?? (if configured_on is .Some(_) { voice_on * VOICE_OFF_SHARE } else { DEFAULT_VOICE_OFF })
+    let voice_on = configured_on ?? USUAL_VOICE_ON
+    let voice_off = threshold(tensors, "vad_off")? ?? (if configured_on is .Some(_) { voice_on * VOICE_OFF_SHARE } else { USUAL_VOICE_OFF })
     if voice_off > voice_on { fail tinyasr.tensors.Error { message: "model file: a threshold is out of range" } }
     Model {
         end_head: SentenceEndHead.load(tensors, encoder_width, decoder_width)?,

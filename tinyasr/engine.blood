@@ -73,7 +73,7 @@ pub fn languages(engine: Engine, variants: bool = false) -> Vec<str> {
 
 pub fn voice_thresholds(engine: Engine, code: str) -> (f32, f32) {
     for route in engine.routes { if code == route.code { return (route.voice_on, route.voice_off) } }
-    (tinyasr.model.DEFAULT_VOICE_ON, tinyasr.model.DEFAULT_VOICE_OFF)
+    (tinyasr.model.USUAL_VOICE_ON, tinyasr.model.USUAL_VOICE_OFF)
 }
 
 /// The convolution peaks at 50 rows of 19 × 9 × 64 floats a second, attention at 8 heads of 50 × 50 scores
