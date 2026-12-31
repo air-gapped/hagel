@@ -45,7 +45,7 @@ spec:
             # Few large pods or many small ones: choose what suits the nodes.
             # More CPUs need more memory for as many long calls at once. hagel starts no more of them than the memory
             # limit has room for, and its start line says how many.
-            # Room for 1400 MB of work and the 867 MB program in the file cache.
+            # The limit has room for the work and for the program itself, which lies in the file cache.
             # The CPU limit decides how many threads it starts. The request is what the node keeps free for it, busy or
             # not, so it is low: at rest hagel uses next to nothing, and at work it borrows idle CPU up to the limit.
             # On a node that is always busy, raise the request to the limit.

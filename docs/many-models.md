@@ -2,12 +2,12 @@
 
 1. Make a folder named for the program. Add its `package.blood` with a version and an entry, and add the folder to `workspace.blood`.
    Pass through the capabilities needed by `hagel`, with `allow_ffi: true` so Blood keeps `cpu.c`.
-   Provide `std.os.Libc` and `hagel.Sockets` at the entry point.
-   A program that fetches media with `hagel.Fetch` also provides `tls.awslc.Sys` and `tls.awslc.Live`, and lays out its
-   musl build as [EmbeddingGemma 2](../embeddinggemma-2/build.sh) does.
+   Provide `std.os.Libc` and `hagel.Sockets` at the entry point. To fetch media with `hagel.Fetch`, do as
+   [EmbeddingGemma 2](../embeddinggemma-2/build.sh) does.
 
 2. Write the model reader and the work it does. The shared GGUF reader takes F32, Q8_0 and BF16.
-   It names an unsupported kind when opening the file. The shared sums take row widths in steps of 16.
+   It names an unsupported kind when opening the file. The shared sums need an output width that is a multiple of 16,
+   and 8-bit rows whose length is a multiple of 32. They drop the rest without a word.
    Work out memory and scratch sizes from the model's own shapes. The server counts the body and answer separately.
 
 3. In `main`, open the built-in model and give `hagel.serve` its mappings and their byte range.
@@ -50,7 +50,7 @@
    Keep known answers in the program's tests and check them at the same tolerances.
    Run `./build.sh PROGRAM` and, if it takes media, `./build.sh PROGRAM media`.
    Start each build and try its calls. Check that `/v1/models` gives the expected model and `/health` answers while it works.
-   A change to a program must not make it slower. Alternate old and new for ten pairs: a short call on one core,
+   A later change must not make it slower. Alternate old and new for ten pairs: a short call on one core,
    a long one on eight, and eight short ones at a time. More than 2% slower in the middle pair stops the change.
    If the machine is not quiet enough for that, compare counted instructions with `blood profile --compare`.
    From a clean commit, run `./image.sh PROGRAM` and, if there are two builds, `./image.sh PROGRAM media`.
