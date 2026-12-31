@@ -120,6 +120,7 @@ PROGRAM is the name of the program's folder. Step by step it is this:
     scripts/models.sh PROGRAM             # the model files, by sum, converted where needed
     ./build.sh PROGRAM [media]            # the program, in dist/
     ./image.sh PROGRAM [media] [REGISTRY] # its image, from a clean commit
+    scripts/try-image.sh PROGRAM [media] IMAGE # start it and ask it something
 
 Only EmbeddingGemma 2 has two builds: with `media`, and without for text alone. The image without it gets `-text` at the end of its name. REGISTRY goes in front of the last two parts of the name. Nothing is pushed.
 

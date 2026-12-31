@@ -31,6 +31,12 @@ convert_model() {
     rm -r models/fetched/tinyasr
 }
 
+# For scripts/try-image.sh
+answers_a_call() {
+    reply=$(curl -fsS "$1/v1/audio/transcriptions" -F file=@tinyasr/speech/sv.wav) || return 1
+    case $reply in '{"text":"De andra nomineringarna '*) ;; *) echo "$reply" >&2; return 1 ;; esac
+}
+
 build_program() {
     [ -z "$1" ] || { echo "usage: build.sh $binary" >&2; exit 2; }
     if [ ! -f "$test_model" ]; then

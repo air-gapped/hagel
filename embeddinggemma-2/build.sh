@@ -58,6 +58,18 @@ lay_out() {
     (cd "$1" && blood pkg lock --offline)
 }
 
+# For scripts/try-image.sh: an embedding of a text, and in the media build one of a picture.
+answers_a_call() {
+    gives_an_embedding "$1" '"a boat"' || return 1
+    [ -z "$2" ] || gives_an_embedding "$1" "[{\"role\":\"user\",\"content\":[{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,$(base64 -w0 "$program/tests/pictures/small.png")\"}}]}]"
+}
+
+gives_an_embedding() {
+    reply=$(printf '{"input":%s}' "$2" | curl -fsS "$1/v1/embeddings" -H 'Content-Type: application/json' --data-binary @-) || return 1
+    numbers=$(echo "$reply" | sed 's/.*"embedding":\[\([^]]*\)].*/\1/' | tr ',' '\n' | grep -cE '^-?[0-9.]+(e-?[0-9]+)?$')
+    [ "$numbers" = 768 ] || { echo "$reply" | head -c 500 >&2; return 1; }
+}
+
 build_program() {
     out=dist/$binary
     media=

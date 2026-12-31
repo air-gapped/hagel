@@ -23,6 +23,13 @@ convert_model() {
     rm -r models/fetched/lupe
 }
 
+# For scripts/try-image.sh: the second document must come first.
+answers_a_call() {
+    reply=$(curl -fsS "$1/v2/rerank" -H 'Content-Type: application/json' \
+        -d '{"query":"Where do boats sail?","documents":["Bread is baked in an oven.","Boats sail on the sea."]}') || return 1
+    case $reply in *'"results":[{"index":1,'*) ;; *) echo "$reply" >&2; return 1 ;; esac
+}
+
 build_program() {
     [ -z "$1" ] || { echo "usage: build.sh $binary" >&2; exit 2; }
     if [ ! -f "$test_model" ]; then

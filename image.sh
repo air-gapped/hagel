@@ -77,7 +77,7 @@ take_texts musl "$musl"
 take_program_texts
 set --
 for tag in $tags; do set -- "$@" -t "$name:$tag"; done
-podman build "$@" \
+podman build "$@" --iidfile "$PWD/dist/image-id" \
     --build-arg "LICENSES=$licenses" \
     --build-arg "BINARY=$binary" \
     --label "org.opencontainers.image.version=$long" \

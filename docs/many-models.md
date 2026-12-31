@@ -34,6 +34,7 @@
    with the output path for the bare program, and add the selected model files in the order `main` expects.
    Write `model_sources`, which gives `scripts/models.sh` a line with sum, file and address for each file to fetch,
    and `convert_model` if they must be converted. Name the revision in `MODEL`, and add the program to the workflow's list.
+   Write `answers_a_call`, which sends one real call to a started image and fails unless the answer is right.
    If it links in more than Blood and musl, write `take_program_texts` to bring those licence texts to the image.
    Keep the file names and sums with the program. See [the EmbeddingGemma 2 build](../embeddinggemma-2/build.sh).
 

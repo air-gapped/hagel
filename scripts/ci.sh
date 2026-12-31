@@ -1,5 +1,5 @@
 #!/bin/sh
-# Makes the images of one program from nothing, as the workflow does, and pushes nothing: scripts/ci.sh PROGRAM [REGISTRY]
+# Makes the images of one program from nothing and tries them, as the workflow does, and pushes nothing: scripts/ci.sh PROGRAM [REGISTRY]
 # For Ubuntu 24.04 or newer on x86-64 with git, curl, make, gcc, clang, lld and Podman.
 set -eu
 cd "$(dirname "$0")/.."
@@ -34,8 +34,10 @@ media_binary=
 . "./$program/build.sh"
 step image
 ./image.sh "$program" ${2:+"$2"}
+scripts/try-image.sh "$program" "$(cat dist/image-id)"
 if [ -n "$media_binary" ]; then
     step media image
     ./image.sh "$program" media ${2:+"$2"}
+    scripts/try-image.sh "$program" media "$(cat dist/image-id)"
 fi
 step finished
