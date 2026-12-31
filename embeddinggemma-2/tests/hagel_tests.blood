@@ -535,3 +535,15 @@ test "opening a GGUF refuses an unsupported kind of number" {
     let opened = try hagel.open_model(gguf)
     assert opened is .Err(hagel.UnsupportedTensor { name, type_id }) && name == "weight" && type_id == 2
 }
+
+test "the program asks for just the tensors the model files hold, and names one that is missing" {
+    provide { std.sys.Host } {
+        let (_, model) = read_text_then_media_model()?
+        let names = needed_tensor_names(true)
+        assert names.len() == model.tensors.len()
+        model.require_tensors(names)?
+        let removed = model.tensors.pop()?
+        assert (try model.require_tensors(names)) is .Err(hagel.MissingTensor { name }) && name == removed.name
+        model.require_tensors(needed_tensor_names(false))?
+    }
+}

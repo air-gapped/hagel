@@ -45,6 +45,15 @@ priv fn scratch_bytes(token_count: u64, attention_chunks: u64) -> u64 {
     hidden_branch_and_two_qkv + glu_input + multiply_scratch + attention_scores + pooled_and_weight_rows
 }
 
+pub fn tensor_names() -> Vec<str> {
+    let names: Vec<str> = ["model.embeddings.tok_embeddings.weight", "model.embeddings.norm.weight", "model.final_norm.weight", "head.dense.weight", "head.norm.weight", "classifier.weight", "classifier.bias"]
+    for layer_index in 0..LAYER_COUNT {
+        if layer_index > 0 { names.push("model.layers.$layer_index.attn_norm.weight") }
+        for name in ["attn.Wqkv", "attn.Wo", "mlp_norm", "mlp.Wi", "mlp.Wo"] { names.push("model.layers.$layer_index.$name.weight") }
+    }
+    names
+}
+
 priv fn find_tensor(model: hagel.Model, name: str) -> view hagel.Tensor { model.tensors[model.tensor_index(name)] }
 
 priv fn layer_tensor(model: hagel.Model, layer_index: u64, name: str) -> view hagel.Tensor { find_tensor(model, "model.layers.$layer_index.$name.weight") }

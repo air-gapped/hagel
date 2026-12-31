@@ -17,6 +17,8 @@ pub struct Model { pub tensors: Vec<Tensor>, pub piece_offsets: Vec<u64>, pub me
 
 pub struct UnsupportedTensor { pub name: str, pub type_id: u32 }
 
+pub struct MissingTensor { pub name: str }
+
 @derive(Copy)
 priv struct Reader { at: u64 }
 
@@ -95,6 +97,10 @@ priv fn read_file(file: [u8], start: u64, mut model: Model) fails { UnsupportedT
     }
     let data_start = start + round_up_to_alignment(reader.at - start)
     for i in first_new_tensor..model.tensors.len() { model.tensors[i].offset = model.tensors[i].offset + data_start }
+}
+
+pub fn Model.require_tensors(model: Model, names: [str]) fails { MissingTensor } {
+    for name in names { if !model.tensors.any({ tensor => tensor.name == name }) { fail MissingTensor { name: name.clone() } } }
 }
 
 @inline

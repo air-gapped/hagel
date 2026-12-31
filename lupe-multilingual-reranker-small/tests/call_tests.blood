@@ -182,3 +182,11 @@ test "all ceilings and the cached program fit in the container, however many CPU
     let (calls, _) = work_memory.max_calls_and_long_calls(64)
     assert calls > 4 && calls * needs.long_call_bytes <= work_memory.max_booked_bytes
 }
+
+test "Lupe asks for just the tensors the model file holds" {
+    provide { std.sys.Host } {
+        let model = hagel.open_model(std.sys.Fs.read("models/lupe-multilingual-reranker-small-Q8_0.gguf")?)?
+        assert tensor_names().len() == model.tensors.len()
+        model.require_tensors(tensor_names())?
+    }
+}

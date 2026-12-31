@@ -15,6 +15,16 @@ priv const GLOBAL_ROTARY_BASE: f64 = 1000000.0
 priv const LOCAL_HEADS: HeadShape = HeadShape { width: 256, kv_heads: 2 }
 priv const GLOBAL_HEADS: HeadShape = HeadShape { width: 512, kv_heads: 1 }
 
+pub fn text_tensor_names() -> Vec<str> {
+    let names: Vec<str> = ["token_embd.weight", "per_layer_proj_norm.weight", "per_layer_model_proj.weight", "output_norm.weight", "output.weight"]
+    for layer_index in 0..LAYER_COUNT {
+        for name in ["attn_norm", "attn_q", "attn_k", "attn_v", "attn_q_norm", "attn_k_norm", "attn_output", "post_attention_norm", "ffn_norm", "ffn_up", "ffn_gate", "ffn_down", "post_ffw_norm", "inp_gate", "proj", "post_norm", "layer_output_scale"] {
+            names.push("blk.$layer_index.$name.weight")
+        }
+    }
+    names
+}
+
 pub fn embed(model_file: [u8], model: hagel.Model, ids: [u32]) -> Vec<f32> needs { std.tasks.Tasks } { embed_unless_stopped(model_file, model, ids, { => false }) ?? [] }
 
 pub fn embed_unless_stopped(model_file: [u8], model: hagel.Model, ids: [u32], should_stop: () -> bool) -> Option<Vec<f32>> needs { std.tasks.Tasks } {

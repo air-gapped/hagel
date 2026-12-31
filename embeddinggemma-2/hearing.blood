@@ -18,6 +18,19 @@ priv const SUBSAMPLE_CELLS: u64 = SUBSAMPLE_SIDE * SUBSAMPLE_SIDE
 priv const FIRST_SUBSAMPLE_CHANNELS: u64 = 128
 priv const HALF_STEP: f32 = 0.5
 
+pub fn audio_tensor_names() -> Vec<str> {
+    let names: Vec<str> = ["a.conv1d.0.weight", "a.conv1d.0.norm.weight", "a.conv1d.1.weight", "a.conv1d.1.norm.weight", "a.input_projection.weight", "a.pre_encode.out.weight", "a.pre_encode.out.bias", "mm.a.input_projection.weight"]
+    for layer_index in 0..AUDIO_LAYER_COUNT {
+        for name in ["ffn_norm", "ffn_post_norm", "ffn_norm_1", "ffn_post_norm_1", "attn_pre_norm", "per_dim_scale", "attn_k_rel", "attn_post_norm", "conv_norm", "conv_dw", "norm_conv", "ln2"] {
+            names.push("a.blk.$layer_index.$name.weight")
+        }
+        for name in ["ffn_up", "ffn_down", "ffn_up_1", "ffn_down_1", "attn_q", "attn_k", "attn_v", "attn_out", "conv_pw1", "conv_pw2"] {
+            for part in ["weight", "input_min", "input_max", "output_min", "output_max"] { names.push("a.blk.$layer_index.$name.$part") }
+        }
+    }
+    names
+}
+
 priv fn audio_matrix(model_file: [u8], tensor: hagel.Tensor) -> Vec<f32> {
     let values: Vec<f32> = Vec.with_capacity(tensor.columns * tensor.rows)
     for i in 0..tensor.columns * tensor.rows { values.push(hagel.read_f32(model_file, tensor.offset + i * 4)) }

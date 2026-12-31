@@ -21,6 +21,16 @@ priv const VISION_AXIS_WIDTH: u64 = VISION_HEAD_WIDTH / 2
 priv const VISION_ROTARY_BASE: f64 = 100.0
 priv const MAX_PATCHES_PER_AXIS: u64 = 10_240
 
+pub fn vision_tensor_names() -> Vec<str> {
+    let names: Vec<str> = ["v.patch_embd.weight", "v.position_embd.weight", "mm.input_projection.weight"]
+    for layer_index in 0..VISION_LAYER_COUNT {
+        for name in ["ln1", "attn_q", "attn_k", "attn_v", "attn_q_norm", "attn_k_norm", "attn_out", "attn_post_norm", "ln2", "ffn_up", "ffn_gate", "ffn_down", "ffn_post_norm"] {
+            names.push("v.blk.$layer_index.$name.weight")
+        }
+    }
+    names
+}
+
 pub fn token_grid(width: u64, height: u64, token_budget: u64) -> (u64, u64) {
     let scale = ((token_budget * TOKEN_PIXELS * TOKEN_PIXELS).to_f64() / (width * height).to_f64()).sqrt()
     let (across, down) = ((scale * width.to_f64() / TOKEN_PIXELS.to_f64()).to_u64(), (scale * height.to_f64() / TOKEN_PIXELS.to_f64()).to_u64())

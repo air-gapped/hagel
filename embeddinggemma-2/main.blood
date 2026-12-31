@@ -46,6 +46,15 @@ priv fn print_embeddings(model_file: [u8], model: hagel.Model, tokenizer: Tokeni
     }
 }
 
+pub fn needed_tensor_names(has_media: bool) -> Vec<str> {
+    let names = text_tensor_names()
+    if has_media {
+        names.append_move(vision_tensor_names())
+        names.append_move(audio_tensor_names())
+    }
+    names
+}
+
 pub fn main() fails { std.sys.IoError } {
     provide { VideoDecoder, std.sys.Host, tls.awslc.Sys, tls.awslc.Live, std.os.Libc, hagel.LingerOption, std.tasks.PoolTasks, http.SseHub.None, http.PipeLane.None } {
         let fd = std.sys.Fs.open("/proc/self/exe", .Read)?
@@ -60,6 +69,13 @@ pub fn main() fails { std.sys.IoError } {
         let model = hagel.open_model(model_bytes_in(maps[0]), media_offset) catch {
             hagel.UnsupportedTensor { name, type_id } => {
                 hagel.log_error("cannot open the model: tensor $name uses unsupported GGUF number kind $type_id")
+                hagel.close_maps(move maps)
+                return std.sys.Process.exit(2)
+            }
+        }
+        model.require_tensors(needed_tensor_names(model.has_media)) catch {
+            hagel.MissingTensor { name } => {
+                hagel.log_error("cannot open the model: tensor $name is missing")
                 hagel.close_maps(move maps)
                 return std.sys.Process.exit(2)
             }

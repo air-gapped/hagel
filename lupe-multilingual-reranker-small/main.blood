@@ -20,6 +20,13 @@ pub fn main() fails { std.sys.IoError } {
                 return std.sys.Process.exit(2)
             }
         }
+        model.require_tensors(tensor_names()) catch {
+            hagel.MissingTensor { name } => {
+                hagel.log_error("cannot open the model. Tensor $name is missing")
+                hagel.close_maps(move maps)
+                return std.sys.Process.exit(2)
+            }
+        }
         let tokenizer = open_tokenizer(model_file, model)
         let free_maps = std.sync.Mutex.new(move maps)
         let code = try {
