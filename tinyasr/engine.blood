@@ -78,11 +78,11 @@ pub fn voice_limits(engine: Engine, code: str) -> (f32, f32) {
 /// Allow another 16 MiB for decoder hypotheses, feature tables and padding.
 pub fn work_bytes(seconds: u64) -> u64 { (16 + std.num.min(seconds, LONGEST_PIECE_SECONDS) * 8) << 20 }
 
-pub fn hear(engine: Engine, file: [u8], sound: [f32], speech: [bool], code: str, should_stop: || -> bool) -> Vec<Word> needs { std.tasks.Tasks } {
+pub fn hear(engine: Engine, file: [u8], sound: [f32], speech: [bool], code: str, should_stop: () -> bool) -> Vec<Word> needs { std.tasks.Tasks } {
     recognize(engine, file, sound, speech, code, should_stop, 4)
 }
 
-fn recognize(engine: Engine, file: [u8], sound: [f32], speech: [bool], code: str, should_stop: || -> bool, beam: u64) -> Vec<Word> needs { std.tasks.Tasks } {
+fn recognize(engine: Engine, file: [u8], sound: [f32], speech: [bool], code: str, should_stop: () -> bool, beam: u64) -> Vec<Word> needs { std.tasks.Tasks } {
     let words: Vec<Word> = []
     for route in engine.routes {
         if route.code != code { continue }
@@ -203,7 +203,7 @@ fn split_at_sentence_or_gap(words: [tinyasr.text.Word], lang: tinyasr.langs.Lang
     (count, ((times[times.len() - 1].1 + words[count].first_at) / (2.0 * FRAME_SECONDS) + 0.5).to_u64(), replay)
 }
 
-fn search(model: tinyasr.model.Model, weights: [u8], fbank: tinyasr.fbank.Fbank, sound: [f32], speech: [bool], language: u64, beam: u64, should_stop: || -> bool) -> Vec<tinyasr.text.Word> needs { std.tasks.Tasks } {
+fn search(model: tinyasr.model.Model, weights: [u8], fbank: tinyasr.fbank.Fbank, sound: [f32], speech: [bool], language: u64, beam: u64, should_stop: () -> bool) -> Vec<tinyasr.text.Word> needs { std.tasks.Tasks } {
     let frames = (sound.len() + FRAME_SAMPLES - 1) / FRAME_SAMPLES
     let found: Vec<tinyasr.text.Word> = []
     let first = 0u64

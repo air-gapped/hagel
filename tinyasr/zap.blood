@@ -245,7 +245,7 @@ fn Layer.forward(layer: Layer, weights: [u8], mut rows: [f32], frames: u64, basi
     for i in 0..rows.len() { rows[i] = rows[i].clamp(-5.0, 5.0) }
 }
 
-fn Stack.forward(stack: Stack, weights: [u8], mut rows: [f32], frames: u64, should_stop: || -> bool) -> bool needs { std.tasks.Tasks } {
+fn Stack.forward(stack: Stack, weights: [u8], mut rows: [f32], frames: u64, should_stop: () -> bool) -> bool needs { std.tasks.Tasks } {
     let inner_frames = frames / stack.downsampling
     let inside = stack.proj.apply_parallel(weights, rows, inner_frames)
     let sum = inside.clone()
@@ -264,7 +264,7 @@ fn Stack.forward(stack: Stack, weights: [u8], mut rows: [f32], frames: u64, shou
 pub fn Zapformer.input_width(zap: Zapformer) -> u64 { zap.width }
 pub fn Zapformer.output_width(zap: Zapformer) -> u64 { zap.width * zap.output_downsampling }
 
-pub fn Zapformer.encode(zap: Zapformer, weights: [u8], should_stop: || -> bool, features: [f32], frames: u64, language: [f32]) -> (Vec<f32>, u64) needs { std.tasks.Tasks } {
+pub fn Zapformer.encode(zap: Zapformer, weights: [u8], should_stop: () -> bool, features: [f32], frames: u64, language: [f32]) -> (Vec<f32>, u64) needs { std.tasks.Tasks } {
     if frames < 9 { return (Vec.new<f32>(), 0) }
     let width = zap.width
     let (rows, front_rows) = zap.embed.front(weights, should_stop, features, frames)

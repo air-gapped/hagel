@@ -244,7 +244,7 @@ fn first_largest_from(values: [f32], first: u64) -> u64 {
     best
 }
 
-fn Model.greedy_search(model: Model, weights: [u8], should_stop: || -> bool, encoded: [f32], frames: u64, language: u64) -> Vec<Token> needs { std.tasks.Tasks } {
+fn Model.greedy_search(model: Model, weights: [u8], should_stop: () -> bool, encoded: [f32], frames: u64, language: u64) -> Vec<Token> needs { std.tasks.Tasks } {
     let memory = model.new_memory(weights, language)
     let still_tokens = 0u64
     let projected = model.joiner_encoder.apply_parallel(weights, encoded, frames)
@@ -351,7 +351,7 @@ fn keep_best_outputs(mut best: Vec<Choice>, logits: [f32], log_sum: f32, log_pro
     }
 }
 
-fn Model.beam_search_by_frame(model: Model, weights: [u8], should_stop: || -> bool, encoded: [f32], frames: u64, language: u64, beam: u64) -> Vec<Token> needs { std.tasks.Tasks } {
+fn Model.beam_search_by_frame(model: Model, weights: [u8], should_stop: () -> bool, encoded: [f32], frames: u64, language: u64, beam: u64) -> Vec<Token> needs { std.tasks.Tasks } {
     let projected = model.joiner_encoder.apply_parallel(weights, encoded, frames)
     let width = model.joiner_encoder.outputs()
     let hypotheses = Vec.new<Hypothesis>()
@@ -400,7 +400,7 @@ fn log_softmax(logits: [f32]) -> Vec<f32> {
     shares
 }
 
-fn Model.beam_search_by_duration(model: Model, weights: [u8], should_stop: || -> bool, duration: tinyasr.linear.Linear, encoded: [f32], frames: u64, language: u64, beam: u64) -> Vec<Token> needs { std.tasks.Tasks } {
+fn Model.beam_search_by_duration(model: Model, weights: [u8], should_stop: () -> bool, duration: tinyasr.linear.Linear, encoded: [f32], frames: u64, language: u64, beam: u64) -> Vec<Token> needs { std.tasks.Tasks } {
     if frames == 0 { return Vec.new() }
     let projected = model.joiner_encoder.apply_parallel(weights, encoded, frames)
     let width = model.joiner_encoder.outputs()
@@ -462,7 +462,7 @@ fn Model.beam_search_by_duration(model: Model, weights: [u8], should_stop: || ->
     likeliest_tokens(finished)
 }
 
-pub fn Model.encode(model: Model, weights: [u8], fbank: tinyasr.fbank.Fbank, should_stop: || -> bool, audio: [f32], language: u64) -> Option<(Vec<f32>, u64)> needs { std.tasks.Tasks } {
+pub fn Model.encode(model: Model, weights: [u8], fbank: tinyasr.fbank.Fbank, should_stop: () -> bool, audio: [f32], language: u64) -> Option<(Vec<f32>, u64)> needs { std.tasks.Tasks } {
     let frames = tinyasr.fbank.frame_count(audio.len())
     if frames < FEWEST_FEATURE_FRAMES { return .None }
     let features = fbank.frames(audio, 0, 0, frames)
@@ -486,7 +486,7 @@ pub fn add_to_each_row(mut rows: [f32], vector: [f32]) {
     for i in 0..rows.len() / width { hagel.add_to(mut rows[i * width..(i + 1) * width], vector) }
 }
 
-pub fn Model.beam_search(model: Model, weights: [u8], should_stop: || -> bool, encoded: [f32], frames: u64, language: u64, beam: u64) -> Vec<Token> needs { std.tasks.Tasks } {
+pub fn Model.beam_search(model: Model, weights: [u8], should_stop: () -> bool, encoded: [f32], frames: u64, language: u64, beam: u64) -> Vec<Token> needs { std.tasks.Tasks } {
     if model.duration is .Some(duration) { return model.beam_search_by_duration(weights, should_stop, duration, encoded, frames, language, beam) }
     model.beam_search_by_frame(weights, should_stop, encoded, frames, language, beam)
 }

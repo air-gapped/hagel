@@ -14,7 +14,7 @@ test "the archive checks a short header" {
 
 test "the model lists each language once and stops between layers" {
     provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
-        let file = std.sys.Fs.open("models/tinyasr.gguf", std.sys.OpenHow.Read)?
+        let file = std.sys.Fs.open("models/tinyasr.gguf", .Read)?
         defer std.sys.close_quiet(move file)
         let maps = hagel.open_map_for_each_worker(file, 1)?
         defer hagel.close_maps(move maps)

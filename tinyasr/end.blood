@@ -15,7 +15,7 @@ struct SentenceEndHead {
 
 const MOST_HEAD_FRAMES: u64 = 50
 
-pub fn Model.speaker_finished(model: Model, weights: [u8], encoded: [f32], frames: u64, lang: u64, should_stop: || -> bool) -> bool needs { std.tasks.Tasks } {
+pub fn Model.speaker_finished(model: Model, weights: [u8], encoded: [f32], frames: u64, lang: u64, should_stop: () -> bool) -> bool needs { std.tasks.Tasks } {
     let .Some(head) = model.end_head else { return false }
     let tokens = model.greedy_search(weights, should_stop, encoded, frames, lang)
     let width = encoded.len() / frames

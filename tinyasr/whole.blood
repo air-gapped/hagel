@@ -224,7 +224,7 @@ fn words_with_retries(engine: Engine, model: [u8], vad: tinyasr.vad.Vad, samples
     all
 }
 
-fn transcribe(engine: Engine, model: [u8], vad: tinyasr.vad.Vad, samples: [f32], chances: [f32], code: str, width: u64, call: hagel.Call, give: |u64, u64, [Word]| -> ()) -> Vec<bool> needs { std.tasks.Tasks } {
+fn transcribe(engine: Engine, model: [u8], vad: tinyasr.vad.Vad, samples: [f32], chances: [f32], code: str, width: u64, call: hagel.Call, give: (u64, u64, [Word]) -> ()) -> Vec<bool> needs { std.tasks.Tasks } {
     let (voice_on, voice_off) = voice_limits(engine, code)
     let speech = speech_frames(chances, voice_on, voice_off, samples.len())
     let cuts = cut_at_pauses(speech, 0, speech.len())

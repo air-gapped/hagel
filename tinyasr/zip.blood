@@ -351,7 +351,7 @@ pub fn downsample(rows: [f32], frames: u64, channels: u64, shares: [f32]) -> Vec
     out
 }
 
-fn Stack.forward(stack: Stack, weights: [u8], should_stop: || -> bool, mut rows: Vec<f32>, frames: u64, position_features: u64) -> bool needs { std.tasks.Tasks } {
+fn Stack.forward(stack: Stack, weights: [u8], should_stop: () -> bool, mut rows: Vec<f32>, frames: u64, position_features: u64) -> bool needs { std.tasks.Tasks } {
     if stack.downsampling == 1 { return stack.run_layers(weights, should_stop, mut rows, frames, position_features) }
     let frames_inside = (frames + stack.downsampling - 1) / stack.downsampling
     let channels = stack.channels
@@ -364,7 +364,7 @@ fn Stack.forward(stack: Stack, weights: [u8], should_stop: || -> bool, mut rows:
     true
 }
 
-fn Stack.run_layers(stack: Stack, weights: [u8], should_stop: || -> bool, mut rows: Vec<f32>, frames: u64, position_features: u64) -> bool needs { std.tasks.Tasks } {
+fn Stack.run_layers(stack: Stack, weights: [u8], should_stop: () -> bool, mut rows: Vec<f32>, frames: u64, position_features: u64) -> bool needs { std.tasks.Tasks } {
     let distances = 2 * frames - 1
     let positions = Vec.filled<f32>(distances * position_features, 0.0)
     let block_distances = tinyasr.par.rows_per_block(distances, distances * position_features * 32)
@@ -407,7 +407,7 @@ fn conv_3x3(weights: [u8], swash: bool, image: [f32], frames: u64, bands: u64, c
     (out, frames_out, bands_out)
 }
 
-pub fn ConvFrontEnd.front(embed: ConvFrontEnd, weights: [u8], should_stop: || -> bool, features: [f32], frames: u64) -> (Vec<f32>, u64) needs { std.tasks.Tasks } {
+pub fn ConvFrontEnd.front(embed: ConvFrontEnd, weights: [u8], should_stop: () -> bool, features: [f32], frames: u64) -> (Vec<f32>, u64) needs { std.tasks.Tasks } {
     let (image0, frames0, bands0) = conv_3x3(weights, embed.swash, features, frames, 80, embed.conv0.inputs() / 9, embed.conv0, 1, 1, 1, 0)
     if should_stop() { return (Vec.new(), 0) }
     let (image1, frames1, bands1) = conv_3x3(weights, embed.swash, image0, frames0, bands0, embed.conv1.inputs() / 9, embed.conv1, 2, 2, 0, 0)
@@ -475,13 +475,13 @@ pub fn Zipformer.output_width(zip: Zipformer) -> u64 {
     widest
 }
 
-pub fn Zipformer.front(zip: Zipformer, weights: [u8], should_stop: || -> bool, features: [f32], frames: u64) -> (Vec<f32>, u64) needs { std.tasks.Tasks } {
+pub fn Zipformer.front(zip: Zipformer, weights: [u8], should_stop: () -> bool, features: [f32], frames: u64) -> (Vec<f32>, u64) needs { std.tasks.Tasks } {
     let (rows, rows_count) = zip.embed.front(weights, should_stop, features, frames)
     zip.embed_norm.apply(weights, mut rows)
     (rows, rows_count)
 }
 
-pub fn Zipformer.encode(zip: Zipformer, weights: [u8], should_stop: || -> bool, move rows: Vec<f32>, frames: u64) -> Vec<f32> needs { std.tasks.Tasks } {
+pub fn Zipformer.encode(zip: Zipformer, weights: [u8], should_stop: () -> bool, move rows: Vec<f32>, frames: u64) -> Vec<f32> needs { std.tasks.Tasks } {
     let stack_outputs = Vec.new<Vec<f32>>()
     let current_width = zip.stacks[0].channels
     for index in 0..zip.stacks.len() {

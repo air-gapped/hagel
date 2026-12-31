@@ -50,7 +50,7 @@ test "FLEURS first words, times and subtitles across languages" {
 @tag("slow")
 test "a quiet gap after a change of speaker still gets its words" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let file = std.sys.Fs.open("models/$MODEL_FILE", std.sys.OpenHow.Read)?
+        let file = std.sys.Fs.open("models/$MODEL_FILE", .Read)?
         defer std.sys.close_quiet(move file)
         let map = std.sys.Fs.mmap_ro_fd(file)?
         defer std.ReadMap.close(move map) ?? ()
@@ -77,7 +77,7 @@ fn clip(path: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } fails { std.sy
 }
 
 fn recordings(files: [(str,str)], missed: str = "") needs { hagel.Decoder, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, std.test.Asserts } fails { std.sys.IoError, tinyasr.onnx.Error, tinyasr.tensors.Error, hagel.Refusal, std.json.Bad } {
-    let file = std.sys.Fs.open("models/$MODEL_FILE", std.sys.OpenHow.Read)?
+    let file = std.sys.Fs.open("models/$MODEL_FILE", .Read)?
     defer std.sys.close_quiet(move file)
     let map = std.sys.Fs.mmap_ro_fd(file)?
     defer std.ReadMap.close(move map) ?? ()
