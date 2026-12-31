@@ -1,56 +1,37 @@
-# FFmpeg for EmbeddingGemma 2 and TinyASR
+# An image with FFmpeg
 
-Ordinary hagel images contain no
-FFmpeg. You need this for whole films, and for MP3, M4A, Ogg and WebM sound.
-Run rootless Podman from the project root. Only the build stage needs a
-compiler and Internet access.
+For whole films, and for MP3, M4A, Ogg and WebM sound. The ordinary images hold no FFmpeg, so you add it to one of them. Run this from the project's root. It needs the internet once.
 
-## For EmbeddingGemma 2, films and sound
+For EmbeddingGemma 2, films and sound:
 
-```sh
-podman build -f Containerfile.ffmpeg --build-arg KINDS=mp4+sound --build-arg HAGEL_IMAGE=ghcr.io/air-gapped/hagel/embeddinggemma-2:0.1 -t localhost/hagel-films .
-podman run --rm --read-only --read-only-tmpfs=false --memory 2700m -p 127.0.0.1:8080:8080 localhost/hagel-films
-```
+    podman build -f Containerfile.ffmpeg --build-arg KINDS=mp4+sound --build-arg HAGEL_IMAGE=ghcr.io/air-gapped/hagel/embeddinggemma-2:0.1 -t localhost/hagel-films .
+    podman run --rm --read-only --read-only-tmpfs=false --memory 2700m -p 127.0.0.1:8080:8080 localhost/hagel-films
 
-## For TinyASR
+For TinyASR:
 
-```sh
-podman build -f Containerfile.ffmpeg --build-arg KINDS=sound --build-arg HAGEL_IMAGE=ghcr.io/air-gapped/hagel/tinyasr:0.1 -t localhost/hagel-speech .
-podman run --rm --read-only --read-only-tmpfs=false --memory 1400m -p 127.0.0.1:8080:8080 localhost/hagel-speech
-```
+    podman build -f Containerfile.ffmpeg --build-arg KINDS=sound --build-arg HAGEL_IMAGE=ghcr.io/air-gapped/hagel/tinyasr:0.1 -t localhost/hagel-speech .
+    podman run --rm --read-only --read-only-tmpfs=false --memory 1400m -p 127.0.0.1:8080:8080 localhost/hagel-speech
+
+FFmpeg takes 400 MB beside the server, which is why the limits are higher than without it. With less than 2300 MiB and 400 MB, or 1400 MB for TinyASR, the server does not start.
 
 ## What each build reads
 
-`KINDS=mp4`, the default, reads H.264 and H.265 in MP4, without sound.
-For films from older cameras use `KINDS=all`. This adds MJPEG in AVI or MOV, H.264 in
-MTS or MKV, MPEG-4 Part 2 and H.263 in the MP4 family, DV and SVQ3 in MOV,
-WMV3 in ASF, and MPEG-2 video in MKV or VOB. Neither build decodes audio.
+| `KINDS` | Reads |
+|---|---|
+| `mp4` (default) | H.264 and H.265 in MP4 and MOV |
+| `all` | also what older cameras make: MJPEG in AVI or MOV, H.264 in MTS or MKV, MPEG-4 Part 2 and H.263 in the MP4 family, DV and SVQ3 in MOV, WMV3 in ASF, MPEG-2 in MKV or VOB |
+| `sound` | MP3, AAC in M4A, MP4 and MOV, Opus and Vorbis in Ogg and WebM |
+| `mp4+sound`, `all+sound` | both |
 
-`KINDS=sound`, `mp4+sound` and `all+sound` decode MP3, AAC in M4A/MP4/MOV and Opus or Vorbis in Ogg and WebM.
-Hagel reads WAV and FLAC itself. For other files it counts 16 kHz mono samples
-from the first audio track and stops the child at the first excess byte.
+WAV and FLAC never go through FFmpeg.
 
-The new image runs as user 65532 and sets HAGEL_FFMPEG=/ffmpeg.
-Only the runtime can make the root filesystem read-only. Keep the run flags.
-Outside the image, set HAGEL_FFMPEG to the absolute path of a static
-executable built this way. For video, Hagel starts it once for each frame it picks
-from an H.264 or H.265 MP4 or MOV, gives it the film as a memory file and
-reads the RGB frame from a pipe.
-Film builds can also list video packets with framecrc.
+## How it runs
 
-With `HAGEL_FFMPEG`, TinyASR needs at least 1,400,000,000 bytes (`1400M`).
-EmbeddingGemma 2 needs 2,811,724,800 bytes (2300 MiB plus 400 MB). Set `2700Mi`
-for a four-CPU media pod. Both check inherited cgroup v2 limits at startup.
+The image sets `HAGEL_FFMPEG=/ffmpeg`. Outside it, set `HAGEL_FFMPEG` to the full path of a static FFmpeg built this way. Hagel starts it as a child process for each piece of work, with ceilings on memory and time and no way to open files or the network. The `start` line says whether the kernel's Landlock helps with that.
 
-## Building and sharing
+## Sharing it
 
-This build uses FFmpeg 9.1 under LGPL 2.1 or later. It has no network,
-GPL or non-free components. See /licenses/ffmpeg for the licence,
-configure command, exact source URL and SHA-256. If you build or share it,
-you are responsible for licence compliance and for any codec patent rights
-where you operate. When distributing the binary, provide the corresponding
-source and build instructions. Read [FFmpeg's guidance](https://ffmpeg.org/legal.html).
+The build uses FFmpeg 9.1 under LGPL 2.1 or later, with no GPL or non-free parts. `/licenses/ffmpeg` in the image has the licence, the configure command, the address of the source and its sum.
+If you build or share it, you answer for the licence and for any patents on the codecs where you are. Give the source and the build instructions with the binary. Read [FFmpeg's guidance](https://ffmpeg.org/legal.html).
 
-The binary is static. Follow [security fixes](https://ffmpeg.org/security.html).
-When FFmpeg fixes a fault, verify the [new release](https://ffmpeg.org/download.html),
-update the archive URL and checksum, rebuild and redeploy the image.
+FFmpeg is linked in, so nothing updates it for you. Follow its [security fixes](https://ffmpeg.org/security.html). When one comes, change the address and the sum in `Containerfile.ffmpeg` and build again.

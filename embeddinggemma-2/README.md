@@ -1,189 +1,116 @@
 # EmbeddingGemma 2
 
-An 8-bit model. The media build takes text, pictures, sound and video frames.
+An 8-bit model that makes embeddings of text, pictures, sound and video.
 
 ## Use
 
-Start the image. It is the media build, for all the calls below. [The front page](../README.md#start) has more on starting.
+This image takes all the calls below but those marked FFmpeg. [The front page](../README.md#start) has more on starting.
 
     podman run --rm --read-only --memory 2300m -p 127.0.0.1:8080:8080 ghcr.io/air-gapped/hagel/embeddinggemma-2:0.1
 
     curl http://127.0.0.1:8080/v1/embeddings -d '{"input": ["a text", "more"]}'
 
-`POST /v1/embeddings` takes OpenAI's fields.
+`POST /v1/embeddings` takes OpenAI's fields and answers in OpenAI's form.
 
 | Field | Values |
 |---|---|
-| `input` | Text, a list of texts, or token numbers |
-| `dimensions` | 768, 512, 256, 128 |
-| `encoding_format` | float, base64 |
+| `input` | a text, a list of up to 2,048 texts, token numbers, or [one message with media](#pictures-sound-and-video) |
+| `dimensions` | 768 (default), 512, 256, 128 |
+| `encoding_format` | `float` (default), `base64` |
+| `model` | `embeddinggemma-2`, or left out. Another name gets status 404 |
 
-Send PDF pages as PNG or JPEG. Another name than `embeddinggemma-2` in `model` gets status 404. The model name is optional, and there is no login.
-Token numbers must come from this model's own tokenizer. They get status 400 without its first (2) and last (1) token. LangChain's `OpenAIEmbeddings` sends OpenAI's numbers unless told otherwise. Set `model="embeddinggemma-2"` and `check_embedding_ctx_length=False`.
-Put the model's task words first. Use `task: search result | query: ` for a question and `title: none | text: ` for a document. Replace `none` with its title if it has one.
-For example:
+Put the model's task words first, for it adds none itself: `task: search result | query: ` for a question and `title: none | text: ` for a document. Replace `none` with its title if it has one.
 
     curl http://127.0.0.1:8080/v1/embeddings -d '{"input": ["task: search result | query: When does the library open?", "title: none | text: The library opens at nine.", "title: none | text: The boat is red."]}'
 
-Every embedding has length one, so the dot product of two says how near they are: the higher, the nearer. Here the question and the right text give 0.91, the question and the other text 0.61.
-Hagel ignores fields it does not know and lists up to three of their names in `unknown_fields` in the request log.
+Every embedding has length one, so the dot product of two says how near they are. Here the question and the right text give 0.91, the question and the other text 0.61.
 
-LiteLLM refuses `dimensions` for this model on its own. Pass `extra_body={"dimensions": 128}` to `litellm.embedding`, or send `"extra_body":{"dimensions":128}` in a call to the LiteLLM proxy.
+Token numbers must come from this model's own tokenizer, with its first (2) and last (1) token. Without them they get status 400.
+
+| Client | What it needs |
+|---|---|
+| OpenAI's Python client | nothing more, also for pictures |
+| LangChain's `OpenAIEmbeddings` | `check_embedding_ctx_length=False`. Without it LangChain sends OpenAI's token numbers |
+| LiteLLM | `dimensions` inside `extra_body`: `extra_body={"dimensions": 128}` |
+
+They were tried on 2026-12-30: openai 3.76.1, langchain-openai 1.8.11 and LiteLLM 1.116.0.
+
+## Pictures, sound and video
+
+Send one message. Its parts can be of several kinds, and their order counts. It gives one embedding and must be the only input in its call. This one runs from the checkout and needs curl 7.82 or newer.
+
+    curl http://127.0.0.1:8080/v1/embeddings --json @- <<END
+    {"input": [{"role": "user", "content": [
+      {"type": "text", "text": "a red house"},
+      {"type": "image_url", "image_url": {"url": "data:image/png;base64,$(base64 -w0 embeddinggemma-2/tests/pictures/exact.png)"}}]}]}
+    END
+
+| Part | Takes | Tokens |
+|---|---|---:|
+| `{"type": "text", "text": "…"}` | words | |
+| `{"type": "image_url", "image_url": {"url": "data:image/png;base64,…"}}` | PNG, JPEG, WebP, GIF (its first picture). Up to 8 in a call | up to 282 each |
+| `{"type": "input_audio", "input_audio": {"data": "…", "format": "wav"}}` | WAV or FLAC, with `format` `wav` or `flac`. One in a call, up to 30 seconds, 8 to 192 kHz | 25 a second, and 2 |
+| `{"type": "video_url", "video_url": {"url": "data:video/jpeg;base64,FRAME1,FRAME2"}}` | JPEG frames in the order they play, all of one size once turned upright | up to 142 a frame |
+| `{"type": "video_url", "video_url": {"url": "data:video/mp4;base64,…"}}` | FFmpeg: a whole film. The bytes decide the kind, but the type must not be `jpeg` | up to 142 a frame |
+| `input_audio` as above | FFmpeg: also MP3, M4A, Ogg and WebM. The bytes decide the kind, and `format` is ignored | as above |
+
+- **FFmpeg** marks what needs [an image you build](../docs/ffmpeg.md).
+- Of a video hagel keeps up to 32 frames. A longer list is thinned out evenly and keeps both ends. Of a film it takes one frame a second, and spreads the 32 evenly when the film is longer. See [films](../docs/media.md#films).
+- A picture may hold 25,000,000 pixels, or 12,500,000 with 16 bits a colour. Pictures are turned upright by their EXIF mark.
+- Send PDF pages as PNG or JPEG.
+- In place of `data:…` you can send a web address or a `file://` one, once the owner has [allowed it](../docs/media.md). Sound then goes in `{"type": "audio_url", "audio_url": {"url": "…"}}`.
+- Base64 makes a file a third larger, so a call of 20 MB holds just under 15 MB of files.
+- A part that is wrong gets status 400. The message says what to send, and `error.param` says where, such as `input[0].content[1].input_audio.format`.
 
 ## Limits
 
+[The front page](../README.md#limits) says what a caller gets when a limit is reached.
+
 | What | Limit |
 |---|---|
-| Text in one input | 8,192 tokens and 131,072 bytes |
-| Body of one call | 8 MB, or 20 MB in the media build |
+| One input | 8,192 tokens, all its parts together, and 131,072 bytes of text |
+| One call | 300,000 tokens, and 20 MB (8 MB in the text build) |
 | Bodies coming in, waiting and being worked on | 80 MB, with 16 MB more for calls under 64 KB |
 | Answers from before work begins until the last byte is read | 84 MB, with 16 MB more for answers under 64 KB |
-| Calls waiting or being worked on | 80 in all for calls of at most 1 KB. 64 for longer ones, not counting the short ones that wait when there are two threads or more |
-| Time in the queue | 30 seconds, 120 for long text calls, 300 for pictures, sound or video |
-| Time to send a call | 5 seconds without a byte, 30 seconds for the whole call |
-| Tokens in one call | 300,000. More gets status 400 before any work |
-| Time to read an answer | 60 seconds for the whole answer, 10 seconds without reading any of it. Its last 128 KB may take longer |
-| Open connections | 256, more than three times what the 80 calls need |
+| Calls waiting or being worked on | 64, with 16 more for short ones |
+| Time in the queue | 30 seconds, 120 for long texts, 300 for pictures, sound and video |
+| Time to send a call | 30 seconds, and 5 without a byte |
+| Time to read an answer | 60 seconds, and 10 without reading any of it |
+| Open connections | 256, of which 32 are kept free |
 
-Any body over 1 KB counts as long. In the media build, a second opening brace also makes it long, even in a text string. With four sound calls ahead of it, a short text waited 12.6 seconds on one CPU and 0.3 on two.
-With one thread, long calls can be turned away while many short ones come.
-When the caller hangs up or closes its sending side, work stops before the next layer of the model.
-When hagel is told to stop, it takes no new calls and gives the ones it has 20 seconds. A longer one, such as a call with many pictures or a long video, is cut off then. Send it again.
+A call is long if its body is over 1 KB or if it has media. On one CPU, long calls can be turned away while many short ones come.
+With more CPUs hagel works on more calls at once, but on no more long ones than the memory limit has room for. At 2300 MiB that is three.
+When the caller hangs up, the work stops. When hagel is told to stop, it gives the calls it has 20 seconds.
+Hagel closes a connection that has been idle for 30 seconds. Let a proxy in front close its own before that.
 
-Behind a proxy that keeps connections open, hagel closes an idle one after 30 seconds. It may close one sooner above 224 open connections. Let the proxy close its own idle ones before that and try again on a closed one.
-Above 224 open connections, a proxy has to reconnect now and then. Some 250 callers who never finish a call can get slow uploads of others cut off. Quick calls and `/health` still get through.
+## Settings
 
-## Media addresses
+These are for the media build, beside [those of every program](../README.md#settings).
 
-Set `HAGEL_MEDIA_HOSTS` to allow exact network hosts. For example, `store.example` allows HTTPS,
-while `http://store.example` allows HTTP. AWS-LC does the encryption.
-**Blood's binding to it is unaudited.** See [media by address](../docs/media.md)
-for certificates, signed URLs and limits.
-
-Addresses are off by default. To allow local files, start the media server with
-`HAGEL_MEDIA_PATH=/media`. Only ordinary files below that directory can be read.
-Use an absolute, percent-encoded name. A link must stay inside the directory.
-Anything mounted inside it can be read too.
-
-    {"type":"image_url","image_url":{"url":"file:///media/a%20boat.jpg"}}
-    {"type":"audio_url","audio_url":{"url":"file:///media/bird.flac"}}
-    {"type":"video_url","video_url":{"url":"file:///media/holiday.mov"}}
-
-The limit is 15 MB per picture or sound. With `HAGEL_FFMPEG`, an `audio_url` can
-use up to the 64 MiB total media budget. Films need `HAGEL_FFMPEG`
-and can use any format supported by that decoder in the folder. HTTP and HTTPS films
-need an indexed H.264 or H.265 MP4 or MOV. See [reading pieces](video.md#reading-pieces).
-
-## Pictures
-
-From the checkout, this prints `768`, the length of one embedding. Set `picture` to your PNG. The calls with `--json` need curl 7.82 or newer.
-
-    picture=embeddinggemma-2/tests/pictures/exact.png
-    curl -fsS http://127.0.0.1:8080/v1/embeddings --json @- <<END | jq '.data[0].embedding | length'
-    {"input": [{"role": "user", "content": [
-      {"type": "text", "text": "a red house"},
-      {"type": "image_url", "image_url": {"url": "data:image/png;base64,$(base64 -w0 "$picture")"}}]}]}
-    END
-
-- Send a PNG, JPEG, WebP or GIF in the call. Hagel uses the first picture of a GIF. It turns a picture upright by its EXIF mark.
-- One message per call, with up to 8 pictures and words in any order.
-- A picture may hold 25,000,000 pixels, or 12,500,000 with 16 bits a colour, and no side over 65,535. It costs up to 282 of the 8,192 tokens. `usage` counts them.
-- Large or small, a picture takes about 6 seconds with four CPUs of an Intel Core Ultra 9 285H, and about 22 with four CPUs of a busy server from 2017, whose processor does AVX2 in two halves. A large picture can use up to 250 MB while it is worked on, its call included.
-- On four CPUs hagel works on three picture calls at once and gets through 8 to 12 pictures a minute. Allow the queue wait plus time for the work in your client and proxy. Shutdown can cut the wait short.
-- A call with a picture always counts as long. Hagel adds no task words.
-
-## Sound
-
-Set `sound` to a local WAV file. The supplied reference clip works from the checkout.
-
-    sound=embeddinggemma-2/tests/sound/first.wav
-    curl -fsS http://127.0.0.1:8080/v1/embeddings --json @- <<END
-    {"input":[{"role":"user","content":[
-      {"type":"input_audio","input_audio":{"data":"$(base64 -w0 "$sound")","format":"wav"}}
-    ]}]}
-    END
-
-- One sound up to 30 seconds per message. WAV and FLAC (8 to 192 kHz) work directly. Set `format` to `wav` or `flac`.
-- For MP3, M4A (AAC), Ogg and WebM (Opus or Vorbis), set `HAGEL_FFMPEG` to the absolute path of a [static build with sound](../docs/ffmpeg.md). The bytes decide the format. All sound becomes 16 kHz mono.
-- The sample rate converter closely matches Google's reader.
-- Sound, words and pictures can share one message in caller order. Sound costs up to 750 tokens and two boundary marks, all counted in `usage` and the 8,192-token limit.
-- A call with sound counts as long.
-- Ten seconds of 16 kHz mono WAV took about 1.3 seconds on four performance cores of an Intel Core Ultra 9 285H and 2.7 seconds on one. Calls ran one at a time over loopback HTTP in a running native release server on a nearly idle machine.
-
-## Video
-
-Whole films are off by default. The ordinary image has no ffmpeg. Start the media build with
-`HAGEL_FFMPEG=/full/path/to/ffmpeg dist/hagel-media`. Use a static build (`/ffmpeg` in the video image).
-
-    {"type":"video_url","video_url":{"url":"data:video/x-msvideo;base64,…"}}
-
-The small build takes H.264 and H.265 in MOV and MP4. The full build also takes AVI, MTS, MKV, WMV
-and other camera formats. Hagel skips marked covers and sound, samples once per second and
-keeps up to 32 evenly spaced pictures. Each film may last 7,200 seconds and hold 432,000 packets,
-whether sent inline, from a folder or by address. In a film of two hours the 32 pictures lie
-almost four minutes apart, so cut a long film into parts if a short scene must be found.
-
-Each picture may cover up to 4096×2304 pixels. The ffmpeg packet list is limited to 46 MiB.
-The body limit is 20,000,000 bytes. Give a four-CPU video pod 2700 MiB.
-See [video limits and selection](video.md#sending-a-film).
-
-To choose the frames yourself, send JPEGs in playback order, all the same size after turning upright.
-This always works without ffmpeg. Longer lists are sampled uniformly down to 32, keeping both ends.
-
-    {"type":"video_url","video_url":{"url":"data:video/jpeg;base64,FRAME1,FRAME2"}}
-
-Each retained frame uses up to 140 tokens plus two marks within the 8,192-token limit.
-Frames count separately from still pictures. See [media over HTTP](media-over-http.md) for client support.
-
-## Log and metrics
-
-The request log counts texts, pictures and tokens. It leaves out the text, pictures and embeddings.
-
-    {"time":"…","level":"info","msg":"request","request_id":3,"method":"POST","path":"/v1/embeddings","status":200,"ms":28.7,"wait_ms":0.9,"texts":2,"tokens":10,"longest":5,"dimensions":256,"encoding":"float"}
-
-Prometheus metrics include the numbers of tokens, texts and pictures.
-
-## Build and deploy
-
-Built by yourself, the program is `dist/hagel` for text or `dist/hagel-media` for media. With arguments it prints one line of JSON per text: `dist/hagel "a text" "more"`.
-
-`scripts/models.sh embeddinggemma-2` fetches `embeddinggemma-2-Q8_0.gguf` (309,855,456 bytes) and, for the media build, `mmproj-embeddinggemma-2-Q8_0.gguf` (554,821,056 bytes) from [ggml-org/embeddinggemma-2-GGUF](https://huggingface.co/ggml-org/embeddinggemma-2-GGUF) into `models/` at the workspace root. `blood test` needs both.
-
-    scripts/awslc.sh                                                    # once, dist/awslc-musl
-    BLOOD_MUSL_SYSROOT=/path/to/musl ./build.sh embeddinggemma-2        # dist/hagel
-    BLOOD_MUSL_SYSROOT=/path/to/musl ./build.sh embeddinggemma-2 media  # dist/hagel-media
-
-`scripts/awslc.sh` makes AWS-LC, which fetches media over HTTPS, with Podman and the internet in about a minute.
-
-Use `./image.sh embeddinggemma-2` for the text image or `./image.sh embeddinggemma-2 media` for the image with both model files.
-Apply [deploy.yaml](deploy.yaml) to run the media image with a Deployment, a Service and a NetworkPolicy that lets nothing out.
-
-## Measured
-
-2026-12-30, on an Intel Core Ultra 9 285H, a question of 12 tokens, eight requests at a time:
-
-| One container with | requests a second |
+| Setting | What it does |
 |---|---|
-| 1 CPU | 19 |
-| 2 CPU | 33 |
-| 4 CPU | 64 |
+| `HAGEL_FFMPEG` | the full path of [the FFmpeg](../docs/ffmpeg.md) that reads films and more kinds of sound |
+| `HAGEL_MEDIA_HOSTS`, `HAGEL_MEDIA_PATH` | the hosts and the folder that [media may be fetched from](../docs/media.md) |
+| `HAGEL_MEDIA_CA`, `SSL_CERT_FILE` | the certificate authorities to trust there |
 
-It works on as many requests at a time as it has CPUs, so one large container answers about as much as many small ones. A lone long text gets all the CPUs. The longest text, 8,192 tokens, takes 280 MB. Three of them at once take 820 MB and are the most that 4 CPUs work on together. With more CPUs, hagel starts no more long calls at once than the container's memory limit has room for, and its `start` line says how many. That leaves out the model file in the shared file cache, about 210 MB as Podman counted it.
+## Speed
 
-## Files
+Measured 2026-12-31 on performance cores of an Intel Core Ultra 9 285H. Each row is the middle of three tries.
 
-| File | Holds |
-|---|---|
-| `tokens.blood` | text to token numbers |
-| `gemma.blood` | the model itself, layer by layer |
-| `pictures.blood` | a picture in a request: its kind, size and way up |
-| `vision.blood` | the model's part that sees: a picture to tokens |
-| `parts.blood` | the ordered parts of a media message |
-| `sound.blood`, `hearing.blood` | turning samples into a spectrum and then tokens |
-| `serve.blood`, `main.blood` | HTTP, and the start |
-| `limits.blood` | how much comes in at a time, and the queue |
-| `log.blood` | what the program writes in the log |
+| | 1 core | 2 cores | 4 cores |
+|---|---:|---:|---:|
+| Questions of 14 tokens, eight at a time | 22 a second | 41 a second | 78 a second |
+| Ten seconds of sound | 2.5 s | | 0.9 s |
+| One picture | | | 4 s |
+| A text of 8,000 tokens | | | 20 s |
+
+Twelve pictures sent at once took 48 seconds on four cores, 15 a minute. Small and large pictures take about as long.
+One large container answers about as many short calls as several small ones with as many cores together.
+
+## Build
+
+[The front page](../README.md#build) has the steps. The text build is `dist/hagel`, the media build `dist/hagel-media`. With arguments they print one line of JSON per text: `dist/hagel "a text" "more"`.
 
 ## Thanks
 
-The model is Google's, under [Apache 2.0](LICENSE). See the [model note](MODEL). The order of the sums was learnt from [embeddinggemma.c](https://github.com/QuixiAI/embeddinggemma.c) (MIT). The known answers in `tests/known.json` come from there and were made with llama.cpp. Those in `tests/pictures.json` were made with Google's own code in transformers.
+The model is Google's, under [Apache 2.0](LICENSE). See the [model note](MODEL). The order of the sums was learnt from [embeddinggemma.c](https://github.com/QuixiAI/embeddinggemma.c) (MIT). The known answers in `tests/known.json` come from there and were made with llama.cpp. Those for pictures, sound and video were made with Google's own code in transformers.
