@@ -8,10 +8,10 @@ const FILE_REFUSAL: (str, str) = (
     " bytes read)\",\"type\":\"server_error\",\"param\":null,\"code\":null}}"
 )
 const AUDIO_LIMITS: hagel.Limits = hagel.Limits {
-    body: MAX_FILE + 65_536, all: 32_000_000, short: 0, answers: 4096,
-    stop_ms: 3000, call_ms: 8000, answer_ns: 2 * SECOND, read_ns: SECOND,
-    wait_ns: SECOND, long_wait_ns: 2 * SECOND, media_wait_ns: 3 * SECOND,
-    queue: 4, short_queue: 0, conns: 16, leave_ns: SECOND
+    max_body_bytes: MAX_FILE + 65_536, max_all_calls_bytes: 32_000_000, small_body_extra_bytes: 0, max_all_answers_bytes: 4096,
+    body_stall_timeout_ms: 3000, body_arrival_timeout_ms: 8000, answer_read_timeout_ns: 2 * SECOND, answer_stall_timeout_ns: SECOND,
+    max_short_wait_ns: SECOND, max_long_wait_ns: 2 * SECOND, max_media_wait_ns: 3 * SECOND,
+    queue_places: 4, short_call_extra_places: 0, max_connections: 16, refused_caller_linger_ns: SECOND
 }
 
 fn transcription_about() -> hagel.About {
@@ -19,7 +19,7 @@ fn transcription_about() -> hagel.About {
         name: "test-transcription", owner: "hagel", origin: "", file: "", format: "", sha256: "", license: "",
         version: "0", takes: "file", paths: [TRANSCRIBE], limits: AUDIO_LIMITS, drain_ms: 1000, response_bytes: 4096,
         counters: [("hagel_seconds_total", "Seconds worked"), ("hagel_files_total", "Files read")],
-        body_refusal: .Some(FILE_REFUSAL), queue_waiting_only: true
+        body_refusal: .Some(FILE_REFUSAL), queue_counts_only_waiting: true
     }
 }
 
@@ -140,7 +140,7 @@ fn upload_limit(port: u16, held: std.sync.Mutex<hagel.Held>) needs { std.sys.Net
     std.sys.Net.send(file, bytes)?
     std.sys.Net.send(file, FORM_END)?
     assert has_queue(port, 0)?
-    let charged = held.with({ mut h => h.total })
+    let charged = held.with({ mut h => h.total_bytes })
     assert charged >= full && charged < TRANSCRIPTION_CEILING
 
     let more = dial(port)?
@@ -148,7 +148,7 @@ fn upload_limit(port: u16, held: std.sync.Mutex<hagel.Held>) needs { std.sys.Net
     begin_file(more, MAX_FILE)?
     std.sys.Net.send(more, bytes[0..7_000_000])?
     assert is_full(answer_on(more))
-    assert held.with({ mut h => h.total }) < TRANSCRIPTION_CEILING
+    assert held.with({ mut h => h.total_bytes }) < TRANSCRIPTION_CEILING
 
     assert answer_on(file).ends_with("{\"length\":$MAX_FILE,\"sum\":${MAX_FILE * 7}}")
     assert std.sys.Clock.now() - start >= WORK_SECONDS * SECOND
@@ -161,7 +161,7 @@ fn upload_limit(port: u16, held: std.sync.Mutex<hagel.Held>) needs { std.sys.Net
     std.sys.Net.send(large, FORM_END)?
     assert size_refusal(answer_on(large), MAX_FILE + 1)
 
-    let above = AUDIO_LIMITS.body + 1
+    let above = AUDIO_LIMITS.max_body_bytes + 1
     assert size_refusal(ask(port, transcription_head(above))?, above)
 }
 
@@ -208,7 +208,7 @@ fn transcription_client(handle: http.ServerHandle, held: std.sync.Mutex<hagel.He
     }
     for word in ["embeddinggemma", "hagel_tokens_total", "hagel_texts_total", "hagel_pictures_total"] { assert !metrics.contains(word) }
     // Page-sized connections can always get in, and answers have their own allowance.
-    assert AUDIO_LIMITS.all + AUDIO_LIMITS.conns * hagel.PAGE + AUDIO_LIMITS.answers < TRANSCRIPTION_CEILING
+    assert AUDIO_LIMITS.max_all_calls_bytes + AUDIO_LIMITS.max_connections * hagel.PAGE_BYTES + AUDIO_LIMITS.max_all_answers_bytes < TRANSCRIPTION_CEILING
 }
 
 test "model-free transcription uses the shared server over HTTP" {

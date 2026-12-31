@@ -16,7 +16,7 @@ fn unavailable(param: str) -> NoMedia { NoMedia { status: 400, say: "cannot read
 
 fn close_local(move state: std.sync.Mutex<Directory>, held: std.sync.Mutex<Held>) needs { LocalIO } {
     let dir = std.sync.Mutex.into_inner(move state)
-    held.with({ mut h => h.total -= dir.local })
+    held.with({ mut h => h.total_bytes -= dir.local })
     for entry in dir.files { LocalIO.close(entry.file.fd) }
 }
 

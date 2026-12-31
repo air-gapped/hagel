@@ -5,7 +5,7 @@ test "local media reads pieces below the root and refuses a changed file" {
         let held = std.sync.Mutex.new(hagel.Held { limits: limits_for(true) })
         defer { let _ = std.sync.Mutex.into_inner(move held) }
         local_cases(held)?
-        assert held.with({ mut h => h.total }) == 0
+        assert held.with({ mut h => h.total_bytes }) == 0
     }
 }
 
@@ -54,7 +54,7 @@ test "sparse films give exactly the same frames, also with the index last" {
         let held = std.sync.Mutex.new(hagel.Held { limits: limits_for(true) })
         defer { let _ = std.sync.Mutex.into_inner(move held) }
         sparse_cases(held)?
-        assert held.with({ mut h => h.total }) == 0
+        assert held.with({ mut h => h.total_bytes }) == 0
     }
 }
 
@@ -109,7 +109,7 @@ test "the same film by address and in the call gives the same embedding" {
         let held = std.sync.Mutex.new(hagel.Held { limits: limits_for(true) })
         defer { let _ = std.sync.Mutex.into_inner(move held) }
         compare_film(held)?
-        assert held.with({ mut h => h.total }) == 0
+        assert held.with({ mut h => h.total_bytes }) == 0
     }
 }
 
@@ -139,7 +139,7 @@ test "sparse film fetches more once when ffmpeg complains" {
         let held = std.sync.Mutex.new(hagel.Held { limits: limits_for(true) })
         defer { let _ = std.sync.Mutex.into_inner(move held) }
         retry_case(held)?
-        assert held.with({ mut h => h.total }) == 0
+        assert held.with({ mut h => h.total_bytes }) == 0
     }
 }
 
@@ -173,7 +173,7 @@ test "sparse movie sample offsets must lie in media data" {
         let held = std.sync.Mutex.new(hagel.Held { limits: limits_for(true) })
         defer { let _ = std.sync.Mutex.into_inner(move held) }
         offset_cases(held)?
-        assert held.with({ mut h => h.total }) == 0
+        assert held.with({ mut h => h.total_bytes }) == 0
     }
 }
 
@@ -210,7 +210,7 @@ test "picture and sound by address keep the same slots as inline" {
         let held = std.sync.Mutex.new(hagel.Held { limits: limits_for(true) })
         defer { let _ = std.sync.Mutex.into_inner(move held) }
         still_sound_case(held)?
-        assert held.with({ mut h => h.total }) == 0
+        assert held.with({ mut h => h.total_bytes }) == 0
     }
 }
 
@@ -244,7 +244,7 @@ test "one allowance covers both sources and both close normally" {
         let held = std.sync.Mutex.new(hagel.Held { limits: limits_for(true) })
         defer { let _ = std.sync.Mutex.into_inner(move held) }
         allowance_case(held)?
-        assert held.with({ mut h => h.total }) == 0
+        assert held.with({ mut h => h.total_bytes }) == 0
     }
 }
 
@@ -273,7 +273,7 @@ test "folder films give the inline frames and refuse changes after listing" {
         let held = std.sync.Mutex.new(hagel.Held { limits: limits_for(true) })
         defer { let _ = std.sync.Mutex.into_inner(move held) }
         folder_films(path, held)?
-        assert held.with({ mut h => h.total }) == 0
+        assert held.with({ mut h => h.total_bytes }) == 0
     }
 }
 

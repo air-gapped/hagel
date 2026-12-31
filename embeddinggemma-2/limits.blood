@@ -1,25 +1,25 @@
 namespace embeddinggemma_2
 
 const LIMITS: hagel.Limits = hagel.Limits {
-    body: 8_000_000
-    all: 80_000_000
-    short: 16_000_000
-    answers: 84_000_000
-    stop_ms: 5_000
-    call_ms: 30_000
-    answer_ns: 60_000_000_000
-    read_ns: 10_000_000_000
-    wait_ns: 30_000_000_000
-    long_wait_ns: 120_000_000_000
-    media_wait_ns: 300_000_000_000
-    queue: 64
-    short_queue: 16
-    conns: 256
-    leave_ns: 3_000_000_000
+    max_body_bytes: 8_000_000
+    max_all_calls_bytes: 80_000_000
+    small_body_extra_bytes: 16_000_000
+    max_all_answers_bytes: 84_000_000
+    body_stall_timeout_ms: 5_000
+    body_arrival_timeout_ms: 30_000
+    answer_read_timeout_ns: 60_000_000_000
+    answer_stall_timeout_ns: 10_000_000_000
+    max_short_wait_ns: 30_000_000_000
+    max_long_wait_ns: 120_000_000_000
+    max_media_wait_ns: 300_000_000_000
+    queue_places: 64
+    short_call_extra_places: 16
+    max_connections: 256
+    refused_caller_linger_ns: 3_000_000_000
 }
 
 /// Media calls may have a larger body, and four of the largest fit.
-fn limits_for(media: bool) -> hagel.Limits { if media { hagel.Limits { body: 20_000_000, ..LIMITS } } else { LIMITS } }
+fn limits_for(media: bool) -> hagel.Limits { if media { hagel.Limits { max_body_bytes: 20_000_000, ..LIMITS } } else { LIMITS } }
 
 const TEXT_WORK_BYTES: u64 = 269_000_000
 
@@ -27,7 +27,7 @@ const TEXT_WORK_BYTES: u64 = 269_000_000
 priv fn work_bytes(media: bool, limits: hagel.Limits) -> u64 {
     if !media { return TEXT_WORK_BYTES }
     // The total decoded file bytes cannot exceed three quarters of the body.
-    let file_bytes = limits.body * 3 / 4
+    let file_bytes = limits.max_body_bytes * 3 / 4
     let samples = embeddinggemma_2.parts.MAX_SOUND_SECONDS * hagel.SOUND_RATE.to_u64()
     let mono_bytes = samples * 4
     let band_bytes = sound_frames(samples) * SOUND_BAND_COUNT * 4

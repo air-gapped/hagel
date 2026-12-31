@@ -121,17 +121,17 @@ fn recordings(files: [(str,str)], missed: str = "") needs { hagel.Decoder, std.s
             }
             form.push_bytes(b"\r\n--a--")
             if lang == "sv" && format == "json" {
-                held.with({ mut held_now => held_now.callers.push(hagel.Caller { fd: 1, conn }); held_now.hang_up(1) })
+                held.with({ mut held_now => held_now.admitted_calls.push(hagel.Caller { fd: 1, conn }); held_now.hang_up(1) })
                 assert answer(engine, model, vad, codes, width, call, "multipart/form-data; boundary=a", form, guess).reply.status == 499
-                held.with({ mut held_now => held_now.callers.clear() })
+                held.with({ mut held_now => held_now.admitted_calls.clear() })
             }
             if first == "" {
-                held.with({ mut held_now => held_now.callers.push(hagel.Caller { fd: 1, conn, late: true }) })
+                held.with({ mut held_now => held_now.admitted_calls.push(hagel.Caller { fd: 1, conn, past_work_deadline: true }) })
                 let late = answer(engine, model, vad, codes, width, call, "multipart/form-data; boundary=a", form, guess)
                 let .Text(why) = late.reply.body else { assert false; return }
                 assert late.reply.status == 400 && late.error != hagel.HUNG_UP
                 for part in ["more than 300 seconds", "Split it", "language"] { assert why.contains(part) && late.error.contains(part) }
-                held.with({ mut held_now => { held_now.callers.clear(); held_now.answers.clear() } })
+                held.with({ mut held_now => { held_now.admitted_calls.clear(); held_now.answers.clear() } })
             }
             let done = answer(engine, model, vad, codes, width, call, "multipart/form-data; boundary=a", form, guess)
             held.with({ mut held_now => held_now.answers.clear() })
@@ -176,9 +176,9 @@ test "the queue, two decoders and the engine fit in one GB" {
     let limits = about("", 1, ["en"]).limits
     // Allow for receive buffer growth, buffered answers and three copies
     // of a reply being written on each worker.
-    let wire = 2 * (limits.all + limits.short + limits.answers) + 6 * ANSWER
-    let sockets = limits.conns * (hagel.MARGIN + 2 * (hagel.READ_BUFFER + hagel.SEND_BUFFER).to_u64())
-    assert limits.queue + limits.short_queue + 2 <= limits.conns - limits.conns / 8
+    let wire = 2 * (limits.max_all_calls_bytes + limits.small_body_extra_bytes + limits.max_all_answers_bytes) + 6 * ANSWER
+    let sockets = limits.max_connections * (hagel.HEAD_AND_NEXT_CALL_BYTES + 2 * (hagel.RECEIVE_BUFFER_BYTES + hagel.SEND_BUFFER_BYTES).to_u64())
+    assert limits.queue_places + limits.short_call_extra_places + 2 <= limits.max_connections - limits.max_connections / 8
     // At least one PCM byte per frame plus the mono float. PCM is gone
     // by the time the mono floats are resampled. The short worker can
     // have eight channels of 32 bits and the mono float at 192 kHz.
@@ -196,13 +196,13 @@ fn waits(mut held: hagel.Held, number: u64, kind: hagel.QueueKind, since: u64) f
     received.push_str(head)
     let conn = http.ConnId { slot: number.to_u32(), gen: 1 }
     let request = http.Request { head: http.parse_head(received.view_of(), head.len())?, body_span: std.bytes.Span { off: head.len().to_u32(), len: 0 }, rx: move received }
-    held.last = number.to_i32()
-    held.queue(hagel.Waiting { conn, meta: http.RequestMeta { conn_id: conn, start_ns: since }, req: move request, body: .Buffered, kind })
+    held.last_active_fd = number.to_i32()
+    held.queue(hagel.Waiting { conn, meta: http.RequestMeta { conn_id: conn, start_ns: since }, request: move request, body: .Buffered, kind })
 }
 
 fn queued() -> hagel.Held {
     let info = about("", 1, ["en"])
-    hagel.Held { limits: info.limits.clone(), queue_waiting_only: info.queue_waiting_only, short_first: info.short_first }
+    hagel.Held { limits: info.limits.clone(), queue_counts_only_waiting: info.queue_counts_only_waiting, short_calls_first: info.short_calls_first }
 }
 
 fn turn(mut held: hagel.Held, now: u64) -> u32 { if held.next(2, now) is .Some(one) { one.conn.slot } else { 0 } }
@@ -226,8 +226,8 @@ test "a long call goes next after five seconds, but never takes the worker of sh
     assert turn(mut held, 6 * SECOND - 1) == 3
     assert turn(mut held, 6 * SECOND) == 1
     assert turn(mut held, 6 * SECOND) == 4
-    held.short_first = false
-    held.long = 0
+    held.short_calls_first = false
+    held.long_calls_at_work = 0
     waits(mut held, 6, .Long, SECOND)?
     assert turn(mut held, 7 * SECOND) == 5
 }

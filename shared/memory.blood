@@ -41,20 +41,20 @@ pub fn WorkRoom.most(r: WorkRoom, workers: u64) -> (u64, u64) {
 
 /// All that these limits let in, with answers of so many bytes: bodies, answers, their copies and the connections.
 pub fn Limits.most_bytes(l: Limits, answer: u64) -> u64 {
-    let bodies = l.all + l.short + l.conns * PAGE
-    let answers = l.answers + l.short
+    let bodies = l.max_all_calls_bytes + l.small_body_extra_bytes + l.max_connections * PAGE_BYTES
+    let answers = l.max_all_answers_bytes + l.small_body_extra_bytes
     // http copies an answer twice when it takes it over, and a body once when its room grows.
-    let copies = 2 * answer + l.body + MARGIN
+    let copies = 2 * answer + l.max_body_bytes + HEAD_AND_NEXT_CALL_BYTES
     // The kernel doubles what it is asked for, and goes over by up to a packet of 64 KB.
-    let sockets = l.conns * (2 * (SEND_BUFFER + READ_BUFFER).to_u64() + 65_536)
+    let sockets = l.max_connections * (2 * (SEND_BUFFER_BYTES + RECEIVE_BUFFER_BYTES).to_u64() + 65_536)
     // http keeps so much of small answers nobody reads, one answer more, and a block of 16 KB that came in.
-    let unread = l.conns * (http.PIPE_CAP + 2 * 16_384)
+    let unread = l.max_connections * (http.PIPE_CAP + 2 * 16_384)
     // The kernel charges a waiting socket to the container only after accept. It then counts in sockets.
     bodies + answers + copies + sockets + unread
 }
 
 /// The kernel keeps a limit in whole pages, so 1400M becomes a little less than it says.
-pub fn whole_pages(bytes: u64) -> u64 { bytes / PAGE * PAGE }
+pub fn whole_pages(bytes: u64) -> u64 { bytes / PAGE_BYTES * PAGE_BYTES }
 
 fn limit_in(path: str) -> Option<u64> needs { std.sys.Fs } {
     let text = (try std.sys.Fs.read_text(path)).ok()?

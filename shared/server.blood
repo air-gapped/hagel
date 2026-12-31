@@ -31,9 +31,9 @@ pub struct About {
     pub body_refusal: Option<(str, str)> = .None
     pub refusal_param: str = "input"
     /// Count waiting calls separately from the workers.
-    pub queue_waiting_only: bool = false
+    pub queue_counts_only_waiting: bool = false
     pub max_workers: u64 = std.u64.MAX
-    pub short_first: bool = false
+    pub short_calls_first: bool = false
     /// With this, fewer calls are worked on at once where the container's memory limit has no room for more.
     pub load: Option<Load> = .None
     pub counters: Vec<(str, str)> = []
@@ -57,9 +57,9 @@ pub fn Call.new(held: std.sync.Mutex<Held>, conn: http.ConnId, id: u64) -> Call 
 }
 
 /// Stop working: the caller has left, or the call has had its time.
-pub fn Call.gone(c: Call) -> bool { c.held.with({ mut h => h.callers.any({ one => one.conn == c.conn && (one.gone || one.late) }) }) }
+pub fn Call.gone(c: Call) -> bool { c.held.with({ mut h => h.admitted_calls.any({ one => one.conn == c.conn && (one.hung_up || one.past_work_deadline) }) }) }
 
-pub fn Call.late(c: Call) -> bool { c.held.with({ mut h => h.callers.any({ one => one.conn == c.conn && one.late }) }) }
+pub fn Call.late(c: Call) -> bool { c.held.with({ mut h => h.admitted_calls.any({ one => one.conn == c.conn && one.past_work_deadline }) }) }
 
 pub fn Call.reserve(c: Call, bytes: u64) -> bool { c.held.with({ mut h => h.reserve(c.conn, bytes) }) }
 
@@ -99,7 +99,7 @@ pub fn size_refusal(bytes: u64, body: (str, str)) -> http.Response {
 
 fn Held.too_large(h: Held, bytes: u64) -> http.Response {
     if h.body_refusal is .Some(body) { return size_refusal(bytes, body) }
-    let most = h.limits.body
+    let most = h.limits.max_body_bytes
     refuse(413, wrong("a call may hold $most bytes: send less in one call", h.refusal_param))
 }
 
@@ -125,7 +125,7 @@ layer OnWorker(free: std.sync.Mutex<Vec<std.ReadMap>>, from: u64, to: u64, paths
         let bytes = req.rx.len()
         let path = path_of(paths, req.route_id)
         defer held.with({ mut h =>
-            h.worked(h.callers.any({ c => c.conn == meta.conn_id && c.long }))
+            h.worked(h.admitted_calls.any({ c => c.conn == meta.conn_id && c.is_long }))
             h.done(meta.conn_id, bytes)
         })
         meters.working.inc()
@@ -151,7 +151,7 @@ layer CountPoolRefusals(meters: Meters, paths: Vec<str>, held: std.sync.Mutex<He
     fn try_submit(reactor_id: u64, conn: http.ConnId, meta: http.RequestMeta, move req: http.Request, move body: http.CompletedBody) -> Result<(), (http.Overloaded, http.Request)> {
         let sent = http.WorkerLane.try_submit(reactor_id, conn, meta, move req, move body)
         if sent is .Err(_) {
-            held.with({ mut h => if !h.is_gone(conn) { h.pool_refused.push((conn, h.fd_of(conn))) } })
+            held.with({ mut h => if !h.is_gone(conn) { h.logged_pool_refusals.push((conn, h.fd_of(conn))) } })
             let path = path_of(paths, meta.route_id)
             meters.count(path, 503)
             log_request(meta, "POST", path, 503, .None, 0)
@@ -175,8 +175,8 @@ layer Logged(meters: Meters, most: u64, held: std.sync.Mutex<Held>, paths: Vec<s
     fn on_send(meta: http.RequestMeta, mut head: http.ResponseHead) {
         if meta.route_id >= CALL && (meta.route_id - CALL).to_u64() < paths.len() && (head.status == 503 || head.status == 413) {
             if held.with({ mut h =>
-                let .Some(i) = h.pool_refused.find_index({ one => one.0 == meta.conn_id }) else { return false }
-                h.pool_refused.try_remove(i) is .Some(_)
+                let .Some(i) = h.logged_pool_refusals.find_index({ one => one.0 == meta.conn_id }) else { return false }
+                h.logged_pool_refusals.try_remove(i) is .Some(_)
             }) { return }
             let path = path_of(paths, meta.route_id)
             meters.count(path, head.status)
@@ -204,8 +204,8 @@ pub fn answer_calls(move server: http.BoundServer, signals: std.sys.SignalWatche
     held.with({ mut h =>
         h.body_refusal = about.body_refusal.clone()
         h.refusal_param = about.refusal_param.clone()
-        h.queue_waiting_only = about.queue_waiting_only
-        h.short_first = about.short_first
+        h.queue_counts_only_waiting = about.queue_counts_only_waiting
+        h.short_calls_first = about.short_calls_first
     })
     scope {
         let running = fork { provide { OnWorker(free, from, to, about.paths, meters, held) } { pool.run() } }
@@ -213,7 +213,7 @@ pub fn answer_calls(move server: http.BoundServer, signals: std.sys.SignalWatche
         defer pool.close()
         provide { Doors(about), http.WorkerLane.FromPool(pool), SeenOut(held) } {
             provide { CountPoolRefusals(meters, about.paths, held) } {
-                provide { CountedNet(held, meters, about.paths), Queue(held, workers) } { provide { Logged(meters, about.limits.body, held, about.paths) } { server.run_on_signals(signals)? } }
+                provide { CountedNet(held, meters, about.paths), Queue(held, workers) } { provide { Logged(meters, about.limits.max_body_bytes, held, about.paths) } { server.run_on_signals(signals)? } }
             }
         }
     }
@@ -222,7 +222,7 @@ pub fn answer_calls(move server: http.BoundServer, signals: std.sys.SignalWatche
 pub fn open_pool(workers: u64, about: About) -> http.WorkerPool needs { std.tasks.Tasks } fails { http.WorkerLimitExceeded } {
     // Both the usual and the extra short places can go to the pool.
     // When only waiting calls count, the pool takes one per worker.
-    let active = if about.queue_waiting_only { workers } else { about.limits.queue + about.limits.short_queue }
+    let active = if about.queue_counts_only_waiting { workers } else { about.limits.queue_places + about.limits.short_call_extra_places }
     // The pool counts serialized headers as well as the response body.
     http.WorkerPool.new(http.WorkerConfig { offload: http.OffloadOptions { max_in_flight: active }, workers, max_response_bytes: about.response_bytes + 4096 })?
 }
@@ -267,7 +267,7 @@ pub fn serve(free: std.sync.Mutex<Vec<std.ReadMap>>, from: u64, to: u64, about: 
     let (server, handle) = http.BoundServer.bind(server_config(limits, ip.bits(), port.to_u16(), about.drain_ms))?
     defer handle.release()
     log_start(settings, threads, about, most, memory)
-    let held = std.sync.Mutex.new(Held { limits: limits.clone(), room })
+    let held = std.sync.Mutex.new(Held { limits: limits.clone(), work_memory: room })
     defer { let _ = std.sync.Mutex.into_inner(move held) }
     answer_calls(move server, signals, pool, free, from, to, about, meters, held, workers)?
     let l = line("info", "stop")
@@ -324,7 +324,7 @@ fn queue_test_client(handle: http.ServerHandle, held: std.sync.Mutex<Held>, gate
     defer std.sys.Net.close_quiet(move one)
     std.sys.Net.send(one, std.bytes.of_str("${head}x"))?
     for _ in 0..100 {
-        if held.with({ mut h => h.callers.len() == 1 }) { break }
+        if held.with({ mut h => h.admitted_calls.len() == 1 }) { break }
         queue_test_pause()
     }
     let two = std.sys.Net.connect(addr, .None)?
@@ -350,10 +350,10 @@ fn check_short_queue(refuse: bool) needs { std.sys.Host, std.os.Libc, Sockets, s
     provide { std.sys.Stdio.Capture, std.sys.Signals.Test, http.SseHub.None, http.PipeLane.None, QueueTestKinds } {
         let second = 1_000_000_000u64
         let limits = Limits {
-            body: 1, all: 64_000, short: 0, answers: 4096,
-            stop_ms: 500, call_ms: 2000, answer_ns: 2 * second, read_ns: second,
-            wait_ns: 3 * second, long_wait_ns: second, media_wait_ns: second,
-            queue: 1, short_queue: 1, conns: 16, leave_ns: second
+            max_body_bytes: 1, max_all_calls_bytes: 64_000, small_body_extra_bytes: 0, max_all_answers_bytes: 4096,
+            body_stall_timeout_ms: 500, body_arrival_timeout_ms: 2000, answer_read_timeout_ns: 2 * second, answer_stall_timeout_ns: second,
+            max_short_wait_ns: 3 * second, max_long_wait_ns: second, max_media_wait_ns: second,
+            queue_places: 1, short_call_extra_places: 1, max_connections: 16, refused_caller_linger_ns: second
         }
         let about = queue_test_about(limits)
         let pool = if refuse {
@@ -383,7 +383,7 @@ fn check_short_queue(refuse: bool) needs { std.sys.Host, std.os.Libc, Sockets, s
             let (one, two, big) = std.tasks.Task.join_ok(move caller)?
             assert served
             assert one.starts_with("HTTP/1.1 200 ")
-            assert held.with({ mut h => h.total == 0 && h.callers.len() == 0 && h.waiting.len() == 0 })
+            assert held.with({ mut h => h.total_bytes == 0 && h.admitted_calls.len() == 0 && h.waiting_calls.len() == 0 })
             if refuse {
                 assert two.starts_with("HTTP/1.1 503 ") && two.contains("\r\nRetry-After: 1\r\n")
                 let http.Body.Text(body) = overloaded("documents").body else { assert false; return }
@@ -480,10 +480,10 @@ test "each call is booked on its own connection, also the second in a packet and
     provide { std.sys.Host, std.os.Libc, Sockets, std.tasks.PoolTasks } { provide { std.sys.Stdio.Capture, std.sys.Signals.Test, http.SseHub.None, http.PipeLane.None, QueueTestKinds } {
         let second = 1_000_000_000u64
         let limits = Limits {
-            body: 1, all: 640_000, short: 0, answers: 64_000,
-            stop_ms: 5000, call_ms: 20_000, answer_ns: 20 * second, read_ns: 20 * second,
-            wait_ns: 20 * second, long_wait_ns: second, media_wait_ns: second,
-            queue: 64, short_queue: 4, conns: 128, leave_ns: second
+            max_body_bytes: 1, max_all_calls_bytes: 640_000, small_body_extra_bytes: 0, max_all_answers_bytes: 64_000,
+            body_stall_timeout_ms: 5000, body_arrival_timeout_ms: 20_000, answer_read_timeout_ns: 20 * second, answer_stall_timeout_ns: 20 * second,
+            max_short_wait_ns: 20 * second, max_long_wait_ns: second, max_media_wait_ns: second,
+            queue_places: 64, short_call_extra_places: 4, max_connections: 128, refused_caller_linger_ns: second
         }
         let about = queue_test_about(limits)
         let pool = open_pool(2, about)?

@@ -60,7 +60,7 @@ test "an answer never takes more room than was set aside" {
         let aside = 0u64
         let r = answer(b, m, t, std.bytes.of_str("{\"input\":[\"a\",\"b\",\"c\",\"d\",\"e\"]}"), mut facts, { bytes => { aside = bytes; true } }, { => false })
         assert r.status == 200 && hagel.answer_length(r) <= aside
-        assert facts.room >= aside && facts.room < aside + hagel.PAGE
+        assert facts.room >= aside && facts.room < aside + hagel.PAGE_BYTES
     }
 }
 

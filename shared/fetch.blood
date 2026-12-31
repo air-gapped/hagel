@@ -116,14 +116,14 @@ fn finish_fetch(move state: std.sync.Mutex<Transfers>, held: std.sync.Mutex<Held
     let s = std.sync.Mutex.into_inner(move state)
     if s.opens > 0 { slots.with({ mut n => n -= 1 }) }
     let used = s.used
-    held.with({ mut h => h.total -= used })
+    held.with({ mut h => h.total_bytes -= used })
 }
 
 fn charge(held: std.sync.Mutex<Held>, mut used: u64, n: u64, param: str) fails { NoMedia } {
     if n > 64 * 1024 * 1024 - used { fail refused(param, "more than 64 MB of media in one call") }
     if !held.with({ mut h =>
-        if n > std.u64.saturating_sub(h.limits.all, h.total) { return false }
-        h.total += n
+        if n > std.u64.saturating_sub(h.limits.max_all_calls_bytes, h.total_bytes) { return false }
+        h.total_bytes += n
         true
     }) { fail refused(param, BUSY, 503) }
     used += n
@@ -188,7 +188,7 @@ pub layer Fetch(settings: FetchSettings, held: std.sync.Mutex<Held>, slots: std.
 fn release_cache(held: std.sync.Mutex<Held>, state: std.sync.Mutex<Transfers>, bytes: u64) {
     if bytes == 0 { return }
     state.with({ mut s => s.used -= bytes })
-    held.with({ mut h => h.total -= bytes })
+    held.with({ mut h => h.total_bytes -= bytes })
 }
 
 fn release_open(state: std.sync.Mutex<Transfers>, slots: std.sync.Mutex<u64>) {
