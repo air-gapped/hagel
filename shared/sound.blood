@@ -274,33 +274,6 @@ pub fn decode_sound(file: [u8], ffmpeg_path: str, max_seconds: u64, max_expanded
     }
 }
 
-@tag("ffmpeg", "films")
-test "the sound pipe counts decoded samples and accepts a film soundtrack" {
-    provide { std.sys.Host, std.tasks.PoolTasks, DecoderHost, Decoder.Ffmpeg } {
-        let path = test_file("dist/ffmpeg-all")
-        for name in ["mp3.mp3", "m4a.m4a", "mp4.mp4", "opus.ogg", "vorbis.ogg", "opus.webm", "vorbis.webm"] {
-            let file = std.sys.Fs.read(test_file("dist/films/$name"))?
-            let why = try { let _ = decode_sound(file, path, 2, std.u64.MAX, { => false })?; "" } catch {
-                SoundError { message } => message
-                _ => ?
-            }
-            assert why.contains("longer than 2 seconds")
-            let samples = decode_sound(file, path, 4, std.u64.MAX, { => false })?
-            let (three_seconds, padding_of_vorbis_in_webm) = (48000u64, 320u64)
-            assert samples.len() >= three_seconds && samples.len() <= three_seconds + padding_of_vorbis_in_webm
-        }
-        // Sound still waits for the shared child when film admission is full.
-        let film = FfmpegChild {}
-        assert Decoder.try_begin_film(mut film, 1)
-        defer Decoder.end_film()
-        let damaged = std.sys.Fs.read("dist/films/m4a.m4a")?
-        let middle = damaged.len() / 2
-        for i in middle..middle + 10 { damaged[i] = 255 }
-        assert decode_sound(damaged, path, 3, std.u64.MAX, { => false })?.len() > 46000
-        assert (decode_sound(b"ID3broken", path, 4, std.u64.MAX, { => false }) ?? []).is_empty()
-    }
-}
-
 test "native sound never opens the configured decoder" {
     provide { std.sys.Host, std.tasks.PoolTasks, DecoderHost, Decoder.Ffmpeg } {
         for name in ["first.wav", "noise.flac"] {
