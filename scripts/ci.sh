@@ -19,7 +19,7 @@ step models
 scripts/models.sh "$program"
 step check
 blood check
-blood lint
+lint_strictly
 step ffmpeg and films for the tests
 scripts/ffmpeg.sh
 debian=$(sed -n 's/^FROM \(.*\) AS build$/\1/p' Containerfile.ffmpeg)

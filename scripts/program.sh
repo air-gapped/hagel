@@ -6,6 +6,15 @@ program_folders() {
     done
 }
 
+# Advice and code that only tests use stop it too, though blood lint ends with 0 on both.
+lint_strictly() {
+    lint_report=$(blood lint --dead --format=compact 2>&1) || :
+    case $lint_report in
+    "ok: 0 lint findings"*"total: 0 dead "*", 0 only tests use it "*) ;;
+    *) printf '%s\n' "$lint_report" >&2; return 1 ;;
+    esac
+}
+
 choose_program() {
     choices=$(program_folders)
     for choice in $choices; do

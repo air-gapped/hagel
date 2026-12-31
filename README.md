@@ -137,7 +137,7 @@ Every image holds the licence texts of all that is in it under `/licenses`. The 
 
 ## Work on it
 
-    blood check && blood lint
+    blood check && blood lint --dead
     BLOOD_JOBS=3 blood test --release
 
 Run them from the root, with the models of all programs in `models/`. `scripts/ffmpeg.sh` and `scripts/films.sh make dist/films` make the FFmpeg and the films they read, with Podman and with an FFmpeg of your own. A test without its file fails and says which. With more than three test jobs, the tests of slow readers can run out of time.

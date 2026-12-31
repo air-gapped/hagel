@@ -4,7 +4,8 @@
 # Before a commit they also run blood check, lint, a dev build of every program and the quick tests; before a merge
 # commit, a release build and all tests, also after a conflict. main moves only to what has passed. A rebase runs no
 # hook, so after it "check" does what a commit does.
-# Any remark of lint stops them, and so do more lines with comments in Blood and C than before (for "check": than on main).
+# Any remark of lint stops them, also code that nobody calls or only tests use. So do more lines with comments in Blood
+# and C than before (for "check": than on main); a first line that names origin and licence is not counted.
 # Your own name may stand as author and in LICENSE.
 # Every worktree runs them, on any branch. LIST is your own file, never committed (git config hagel.names): one name
 # a line, any case, "#" begins a remark. If there is a list shared by several repositories, in
@@ -37,10 +38,12 @@ print_shared_rules() { # none without a file; fails if something is there that c
 pass_file_of() { echo "$passed/$(git ls-tree -r --full-tree "$1" | grep -v '\.md$' | git hash-object --stdin)"; }
 folder_is_index() { git diff --quiet && [ -z "$(git ls-files --others --exclude-standard -- '*.blood' '*.c')" ]; }
 comment_pattern='(^|[[:space:]])//|^[[:space:]]*/[*]'
+# The first line of a file may say where its code comes from and under which licence. It is not counted.
+origin_line='1:// (Changed|Adapted) from ([^.]|\.[^ ])+ \((both )?(Apache-2\.0|MIT|BSD-[23]-Clause)\)(, Copyright [0-9]{4} [^.]+)?\.$'
 count_comments() {
     commit_or_cached=$1
     case $commit_or_cached in --cached) set -- --cached -e "$comment_pattern" ;; *) set -- -e "$comment_pattern" "$commit_or_cached" ;; esac
-    git grep -hE "$@" -- '*.blood' '*.c' | wc -l
+    git grep -hnE "$@" -- '*.blood' '*.c' | grep -cvE "^$origin_line"
 }
 refuse_more_comments() {
     old_commit=$1 new_commit_or_cached=$2
@@ -51,7 +54,7 @@ refuse_more_comments() {
     git diff -U0 --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ "$@" -- '*.blood' '*.c' | awk '
         /^\+\+\+ b\// { file = substr($0, 7); next }
         /^@@/ { match($0, /\+[0-9]+/); line = substr($0, RSTART + 1, RLENGTH - 1); next }
-        /^\+/ { print file ":" line++ ": " substr($0, 2) }' | grep -E '^[^:]+:[0-9]+: (.*[[:space:]])?(//|/[*])' >&2
+        /^\+/ { print file ":" line++ ":" substr($0, 2) }' | grep -E '^[^:]+:[0-9]+:(.*[[:space:]])?(//|/[*])' | grep -vE "^[^:]+:$origin_line" >&2
     die "not passed: $after lines with comments, and $before before. Say it in a name, a type or a test, or take another comment away"
 }
 choose_quick_tests() {
@@ -66,8 +69,8 @@ run_checks() {
     (
         # The model and test paths start in the workspace root. The checks read the folder: commit all of a change or stash the rest.
         unset GIT_DIR GIT_INDEX_FILE
-        blood check >"$scratch/out" 2>&1 && blood lint --format=compact >"$scratch/out" 2>&1 && ! grep -q ' lint\[' "$scratch/out" || { cat "$scratch/out" >&2; die "not passed: blood check or lint"; }
         . ./scripts/program.sh
+        blood check >"$scratch/out" 2>&1 && lint_strictly 2>"$scratch/out" || { cat "$scratch/out" >&2; die "not passed: blood check or lint"; }
         # blood check lets a program call what only test files have. The build does not.
         for program in $(program_folders); do
             entry=$(sed -n 's/^ *entry: "\([^"]*\)".*/\1/p' "$program/package.blood")
