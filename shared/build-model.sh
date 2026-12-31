@@ -1,7 +1,8 @@
 # shellcheck shell=sh
 read_blood_constant() {
+    constant=$1 source_file=$2
     # shellcheck disable=SC2154 # The caller sets program.
-    sed -n "s/^const $1: str = \"\(.*\)\"$/\1/p" "$program/$2"
+    sed -n "s/^const $constant: str = \"\(.*\)\"$/\1/p" "$program/$source_file"
 }
 
 has_sha256() {

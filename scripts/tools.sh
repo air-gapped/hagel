@@ -9,14 +9,14 @@ blood=$tools/v$version
 musl=$tools/musl
 mkdir -p "$tools"
 
-# unpack SUM ADDRESS FOLDER [TAR OPTION]
 unpack() {
-    curl -fsSL --retry 3 -o "$3.tar.gz" "$2"
-    echo "$1  $3.tar.gz" | sha256sum -c --quiet || { echo "tools.sh: $2 has another sum; see the sums in this script" >&2; exit 1; }
-    rm -rf "$3.new"
-    mkdir "$3.new"
-    tar -xzf "$3.tar.gz" -C "$3.new" --no-same-owner ${4:+"$4"}
-    rm "$3.tar.gz"
+    sum=$1 address=$2 folder=$3 tar_option=${4:-}
+    curl -fsSL --retry 3 -o "$folder.tar.gz" "$address"
+    echo "$sum  $folder.tar.gz" | sha256sum -c --quiet || { echo "tools.sh: $address has another sum; see the sums in this script" >&2; exit 1; }
+    rm -rf "$folder.new"
+    mkdir "$folder.new"
+    tar -xzf "$folder.tar.gz" -C "$folder.new" --no-same-owner ${tar_option:+"$tar_option"}
+    rm "$folder.tar.gz"
 }
 
 if [ ! -d "$blood" ]; then

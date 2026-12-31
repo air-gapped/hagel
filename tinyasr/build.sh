@@ -3,8 +3,8 @@ binary=tinyasr
 # shellcheck source=shared/build-model.sh
 . ./shared/build-model.sh
 test_model=models/$(read_blood_constant MODEL_FILE serve.blood)
-voice=models/silero_vad.onnx
-finder=models/tinylid.bin
+voice_model=models/silero_vad.onnx
+language_model=models/tinylid.bin
 
 model_sum() {
     awk -v file="${1##*/}" -v RS='' '$1 == file && $(NF-1) == "SHA-256" { print $NF }' "$program/MODEL"
@@ -12,8 +12,8 @@ model_sum() {
 
 # For scripts/models.sh, a line for each file: SUM FILE ADDRESS
 model_sources() {
-    echo "$(model_sum "$finder") $finder $(huggingface_address models/tinylid.bin.gz)"
-    echo "$(model_sum "$voice") $voice $(sed -n 's|^https://github.com/\(.*\)/blob/|https://raw.githubusercontent.com/\1/|p' "$program/MODEL")"
+    echo "$(model_sum "$language_model") $language_model $(huggingface_address models/tinylid.bin.gz)"
+    echo "$(model_sum "$voice_model") $voice_model $(sed -n 's|^https://github.com/\(.*\)/blob/|https://raw.githubusercontent.com/\1/|p' "$program/MODEL")"
     has_sha256 "$(model_sum "$test_model")" "$test_model" || while read -r sum name; do
         echo "$sum models/fetched/tinyasr/$name $(huggingface_address "models/$name")"
     done <"$program/recognisers.sha256"
@@ -43,8 +43,8 @@ build_program() {
         echo "build.sh: no $test_model; run scripts/models.sh tinyasr to make it" >&2
         exit 1
     fi
-    printf '%s  %s\n' "$(model_sum "$voice")" "$voice" | sha256sum -c --quiet
-    printf '%s  %s\n' "$(model_sum "$finder")" "$finder" | sha256sum -c --quiet
+    printf '%s  %s\n' "$(model_sum "$voice_model")" "$voice_model" | sha256sum -c --quiet
+    printf '%s  %s\n' "$(model_sum "$language_model")" "$language_model" | sha256sum -c --quiet
     sum=$(model_sum "$test_model")
     printf '%s  %s\n' "$sum" "$test_model" | sha256sum -c --quiet
     bare=dist/$binary-bare
@@ -53,10 +53,10 @@ build_program() {
     {
         cat "$bare"
         printf '%s' "$sum"
-        cat "$finder"
-        print_size_as_u64_le "$finder"
-        cat "$voice"
-        print_size_as_u64_le "$voice"
+        cat "$language_model"
+        print_size_as_u64_le "$language_model"
+        cat "$voice_model"
+        print_size_as_u64_le "$voice_model"
         cat "$test_model"
         print_size_as_u64_le "$test_model"
     } > "$out.new"

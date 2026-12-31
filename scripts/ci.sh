@@ -3,7 +3,7 @@
 # For Ubuntu 24.04 or newer on x86-64 with git, curl, make, gcc, clang, lld and Podman.
 set -eu
 cd "$(dirname "$0")/.."
-program=${1:-}
+program=${1:-} registry=${2:-}
 . ./scripts/program.sh
 choose_program "$program"
 step() { printf '\n== %s %s\n' "$(date -u +%H:%M:%S)" "$*"; }
@@ -33,11 +33,11 @@ media_binary=
 # shellcheck source=/dev/null
 . "./$program/build.sh"
 step image
-./image.sh "$program" ${2:+"$2"}
+./image.sh "$program" ${registry:+"$registry"}
 scripts/try-image.sh "$program" "$(cat dist/image-id)"
 if [ -n "$media_binary" ]; then
     step media image
-    ./image.sh "$program" media ${2:+"$2"}
+    ./image.sh "$program" media ${registry:+"$registry"}
     scripts/try-image.sh "$program" media "$(cat dist/image-id)"
 fi
 step finished
