@@ -19,7 +19,7 @@ priv fn json_reply(move text: str) -> http.Response {
 }
 
 pub fn transcription_response(words: [Word], options: Options, duration: f64, lang: tinyasr.langs.Lang, gaps: [(f64, f64)] = []) -> http.Response {
-    response_in_format(words, options, duration, lang, gaps).with_header("Content-Language", options.lang)
+    response_in_format(words, options, duration, lang, gaps).with_header("Content-Language", options.language_code)
 }
 
 priv fn response_in_format(words: [Word], options: Options, duration: f64, lang: tinyasr.langs.Lang, gaps: [(f64, f64)]) -> http.Response {
@@ -30,7 +30,7 @@ priv fn response_in_format(words: [Word], options: Options, duration: f64, lang:
     let srt = options.format == "srt"
     let decimal_mark = if srt { "," } else { "." }
     let out = if verbose {
-        "{\"task\":\"transcribe\",\"language\":${std.json.encode(options.lang.clone())},\"duration\":${round_to_milliseconds(duration)},\"text\":${std.json.encode(text)},\"segments\":["
+        "{\"task\":\"transcribe\",\"language\":${std.json.encode(options.language_code.clone())},\"duration\":${round_to_milliseconds(duration)},\"text\":${std.json.encode(text)},\"segments\":["
     } else if srt { "" } else { "WEBVTT\n\n" }
     let (first, id) = (0u64, 0u64)
     while first < words.len() {
@@ -58,7 +58,7 @@ priv fn response_in_format(words: [Word], options: Options, duration: f64, lang:
     }
     if !verbose { return http.Response.text(200, out).with_content_type(if srt { "application/x-subrip" } else { "text/vtt" }) }
     out.push("]")
-    if options.words {
+    if options.word_times {
         out.push(",\"words\":[")
         for cut in 0..words.len() {
             if cut > 0 { out.push(",") }

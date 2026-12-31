@@ -1,0 +1,17 @@
+namespace tinyasr.fbank
+
+test "half a second gives 50 frames" {
+    assert frame_count(8000) == 50
+}
+
+test "real spectrum keeps the x86 order before quantization" {
+    let re = [0.0f32; 256]
+    let im = [0.0f32; 256]
+    for i in 0..200u64 {
+        re[i] = (i % 13).to_f32() - 6.0
+        im[i] = (i % 7).to_f32() - 3.0
+    }
+    power_spectrum_512(fft_twiddles(), mut re, mut im)
+    assert re[1].to_bits() == 0x43e2d076u32
+    assert re[2].to_bits() == 0x430153b8u32
+}

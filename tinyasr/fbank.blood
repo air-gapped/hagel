@@ -24,14 +24,12 @@ pub struct Fbank {
     twiddles: Vec<f32>,
 }
 
-pub const PI: f64 = 3.141592653589793
-
 priv fn hertz_to_mel(hertz: f64) -> f64 { 1127.0 * (1.0 + hertz / 700.0).ln() }
 
 pub fn Fbank.new() -> Fbank {
     let window = Vec.new<f32>()
     for i in 0..WINDOW_SAMPLES {
-        window.push((0.5 - 0.5 * (2.0 * PI * i.to_f64() / (WINDOW_SAMPLES - 1).to_f64()).cos()).pow(POVEY_EXPONENT).to_f32())
+        window.push((0.5 - 0.5 * (2.0 * std.f64.PI * i.to_f64() / (WINDOW_SAMPLES - 1).to_f64()).cos()).pow(POVEY_EXPONENT).to_f32())
     }
     let lowest = hertz_to_mel(LOWEST_HERTZ)
     let band_step = (hertz_to_mel(HIGHEST_HERTZ) - lowest) / (BANDS + 1).to_f64()
@@ -57,7 +55,7 @@ pub fn Fbank.new() -> Fbank {
 priv fn fft_twiddles() -> Vec<f32> {
     let twiddles = Vec.new<f32>()
     for bin in 0..FFT_SIZE / 2 {
-        let angle = -2.0 * PI * bin.to_f64() / FFT_SIZE.to_f64()
+        let angle = -2.0 * std.f64.PI * bin.to_f64() / FFT_SIZE.to_f64()
         twiddles.push(angle.cos().to_f32())
         twiddles.push(angle.sin().to_f32())
     }
@@ -164,24 +162,4 @@ priv fn power_spectrum_512(twiddles: [f32], mut re: [f32; 256], mut im: [f32; 25
     }
     let middle = half / 2
     re[middle] = re[middle] * re[middle] + im[middle] * im[middle]
-}
-
-test "half a second gives 50 frames" {
-    assert frame_count(8000) == 50
-}
-
-test "real spectrum keeps the x86 order before quantization" {
-    let re = [0.0f32; 256]
-    let im = [0.0f32; 256]
-    for i in 0..200u64 {
-        re[i] = (i % 13).to_f32() - 6.0
-        im[i] = (i % 7).to_f32() - 3.0
-    }
-    power_spectrum_512(fft_twiddles(), mut re, mut im)
-    assert re[1].to_bits() == 0x43e2d076u32
-    assert re[2].to_bits() == 0x430153b8u32
-}
-
-test "the mel logarithm rounds like logf before quantization" {
-    assert tinyasr.num.log_as_x86(1579.0).to_bits() == 0x40ebaa5eu32
 }

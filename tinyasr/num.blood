@@ -174,13 +174,12 @@ pub fn largest(values: [f32]) -> f32 {
 /// The order decides the last bits.
 @inline(never)
 pub fn sum_in_lanes(values: [f32]) -> f32 {
-    // Plain numbers here: from a named constant the compiler cannot prove the bounds, and checks each round.
-    let whole = values.len() / 8 * 8
+    let whole = values.len() / LANES * LANES
     let sums = splat8(0.0)
     let at: u64 = 0
     while at < whole {
         sums = sums + std.simd.f32x8.load_slice(values, at)
-        at += 8
+        at += LANES
     }
     let lanes = sums.to_array()
     for at in whole..values.len() { lanes[at - whole] += values[at] }
@@ -192,6 +191,8 @@ pub fn sum_in_order(values: [f32]) -> f32 {
     for value in values { sum += value }
     sum
 }
+
+pub fn sum_of_squares(values: [f32]) -> f32 { squared_distance(values, []) }
 
 /// Eight independent accumulators as in the two x86 encoder norms.
 pub fn squared_distance(values: [f32], bias: [f32]) -> f32 {
@@ -246,16 +247,6 @@ pub fn transpose(values: [f32], rows: u64, cols: u64) -> Vec<f32> {
     turned
 }
 
-test "exp stays close to the exact value" {
-    let worst: f32 = 0.0
-    for i in 0..2000 {
-        let x = i.to_f32() * 0.02 - 20.0
-        let error = (exp(x) / x.exp() - 1.0).abs()
-        if error > worst { worst = error }
-    }
-    assert worst < 0.0001
-}
-
 pub fn append(mut target: Vec<f32>, values: [f32]) { target.append_copy(values.to_vec()) }
 
 pub fn multiply_each(mut values: [f32], factors: [f32]) {
@@ -269,20 +260,4 @@ pub fn multiply_each(mut values: [f32], factors: [f32]) {
         values[at] = values[at] * factors[at]
         at += 1
     }
-}
-
-test "the product rounds before adding the bias" {
-    let just_above_one = splat8(1.00000011920928955078125)
-    assert add_product8(splat8(-1.0000002384185791015625), just_above_one, just_above_one).lane(0) == 0.0
-}
-
-test "swash at the origin follows the x86 softplus polynomial" {
-    let zeros = [0.0f32; 8]
-    swash(mut zeros)
-    assert zeros[0].to_bits() == 0xb4700000u32
-}
-
-test "attention adds the short last row to the same eight lanes" {
-    let values = [100000000.0f32, -100000000.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32]
-    assert sum_in_lanes(values) == 0.0
 }

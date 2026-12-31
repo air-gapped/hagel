@@ -11,6 +11,8 @@ priv const INTEGER_ROWS_AT_ONCE: u64 = 32
 priv const PANELS_AT_ONCE: u64 = 4
 priv const FEW_ROWS: u64 = 8
 priv const LARGEST_CODE: f32 = 127.0
+priv const BYTES_IN_GROUP_OF_64: u64 = 512
+priv const BYTES_IN_GROUP_OF_32: u64 = 256
 
 pub struct FloatMatrix {
     pub outputs: u64
@@ -51,8 +53,7 @@ priv fn four_rows_by_panel(rows: [f32], inputs: u64, panel: [u8], panel_bias: [f
     let row1 = rows[inputs..2 * inputs]
     let row2 = rows[2 * inputs..3 * inputs]
     let row3 = rows[3 * inputs..4 * inputs]
-    // Plain numbers here: from a named constant the compiler cannot prove the bounds, and checks each round.
-    let weights = panel[0..inputs * 64]
+    let weights = panel[0..inputs * PANEL_ROW_BYTES]
     let sums0_low = load8(panel_bias, 0)
     let sums0_high = load8(panel_bias, LANES)
     let sums1_low = sums0_low
@@ -62,8 +63,8 @@ priv fn four_rows_by_panel(rows: [f32], inputs: u64, panel: [u8], panel_bias: [f
     let sums3_low = sums0_low
     let sums3_high = sums0_high
     for input in 0..inputs {
-        let weights_low = std.simd.f32x8.load(weights, input * 64)
-        let weights_high = std.simd.f32x8.load(weights, input * 64 + 32)
+        let weights_low = std.simd.f32x8.load(weights, input * PANEL_ROW_BYTES)
+        let weights_high = std.simd.f32x8.load(weights, input * PANEL_ROW_BYTES + HALF_ROW_BYTES)
         let value0 = splat8(row0[input])
         sums0_low = tinyasr.num.add_product8(sums0_low, value0, weights_low)
         sums0_high = tinyasr.num.add_product8(sums0_high, value0, weights_high)
@@ -90,14 +91,13 @@ priv fn four_rows_by_panel(rows: [f32], inputs: u64, panel: [u8], panel_bias: [f
 @inline(never)
 priv fn row_by_panel(row: [f32], inputs: u64, panel: [u8], panel_bias: [f32], mut tile: [f32]) {
     let values = row[0..inputs]
-    // Plain numbers here: from a named constant the compiler cannot prove the bounds, and checks each round.
-    let weights = panel[0..inputs * 64]
+    let weights = panel[0..inputs * PANEL_ROW_BYTES]
     let sums_low = load8(panel_bias, 0)
     let sums_high = load8(panel_bias, LANES)
     for input in 0..inputs {
         let value = splat8(values[input])
-        sums_low = tinyasr.num.add_product8(sums_low, value, std.simd.f32x8.load(weights, input * 64))
-        sums_high = tinyasr.num.add_product8(sums_high, value, std.simd.f32x8.load(weights, input * 64 + 32))
+        sums_low = tinyasr.num.add_product8(sums_low, value, std.simd.f32x8.load(weights, input * PANEL_ROW_BYTES))
+        sums_high = tinyasr.num.add_product8(sums_high, value, std.simd.f32x8.load(weights, input * PANEL_ROW_BYTES + HALF_ROW_BYTES))
     }
     sums_low.store_slice(mut tile, 0)
     sums_high.store_slice(mut tile, LANES)
@@ -302,15 +302,14 @@ priv fn add_scaled_dots(mut tile: [f32], at: u64, dots: simd<i32, 8>, offset: i3
 @inline(never)
 @overflow(wrap)
 priv fn IntMatrix.four_rows_by_panel(matrix: IntMatrix, weights: [u8], activations: QuantizedRows, rows: [u64; 4], panel_index: u64, mut tile: [f32]) {
-    // Plain numbers here: named constants made this loop take more instructions when counted.
     let inputs = matrix.inputs
     let group = matrix.group
     let groups = inputs / group
     let weights_per_step: u64 = if matrix.four_bit { 8 } else { 4 }
     let code_offset: i32 = if matrix.four_bit { 8 } else { 128 }
-    let group_bytes = group / weights_per_step * 64
-    let panel = weights[matrix.weights_at..][panel_index * (inputs / weights_per_step) * 64..(panel_index + 1) * (inputs / weights_per_step) * 64]
-    let scales = weights[matrix.scales_at..][panel_index * groups * 64..(panel_index + 1) * groups * 64]
+    let group_bytes = group / weights_per_step * PANEL_ROW_BYTES
+    let panel = weights[matrix.weights_at..][panel_index * (inputs / weights_per_step) * PANEL_ROW_BYTES..(panel_index + 1) * (inputs / weights_per_step) * PANEL_ROW_BYTES]
+    let scales = weights[matrix.scales_at..][panel_index * groups * PANEL_ROW_BYTES..(panel_index + 1) * groups * PANEL_ROW_BYTES]
     tile.fill(0.0)
     let group_pairs = group / 2
     let pairs = activations.int16_pairs[0..]
@@ -323,18 +322,18 @@ priv fn IntMatrix.four_rows_by_panel(matrix: IntMatrix, weights: [u8], activatio
         let pairs2 = pairs[rows[2] * row_pairs + pairs_at..rows[2] * row_pairs + pairs_at + group_pairs]
         let pairs3 = pairs[rows[3] * row_pairs + pairs_at..rows[3] * row_pairs + pairs_at + group_pairs]
         for half in 0..2 {
-            let weight_scales = std.simd.f32x8.load(scales, index * 64 + half * 32)
+            let weight_scales = std.simd.f32x8.load(scales, index * PANEL_ROW_BYTES + half * HALF_ROW_BYTES)
             let dots = {
                 // Constant panel sizes let the compiler unroll the two common groups.
-                if matrix.four_bit && group == 64 { group_dot_products(panel[index * 512..index * 512 + 512], half, pairs0, pairs1, pairs2, pairs3, true) }
-                else if matrix.four_bit && group == 32 { group_dot_products(panel[index * 256..index * 256 + 256], half, pairs0, pairs1, pairs2, pairs3, true) }
+                if matrix.four_bit && group == 64 { group_dot_products(panel[index * BYTES_IN_GROUP_OF_64..index * BYTES_IN_GROUP_OF_64 + BYTES_IN_GROUP_OF_64], half, pairs0, pairs1, pairs2, pairs3, true) }
+                else if matrix.four_bit && group == 32 { group_dot_products(panel[index * BYTES_IN_GROUP_OF_32..index * BYTES_IN_GROUP_OF_32 + BYTES_IN_GROUP_OF_32], half, pairs0, pairs1, pairs2, pairs3, true) }
                 else if matrix.four_bit { group_dot_products(group_panel, half, pairs0, pairs1, pairs2, pairs3, true) }
                 else { group_dot_products(group_panel, half, pairs0, pairs1, pairs2, pairs3, false) }
             }
-            add_scaled_dots(mut tile, half * 8, dots[0], code_offset * activations.sums[rows[0] * groups + index], activations.scales[rows[0] * groups + index], weight_scales)
-            add_scaled_dots(mut tile, 16 + half * 8, dots[1], code_offset * activations.sums[rows[1] * groups + index], activations.scales[rows[1] * groups + index], weight_scales)
-            add_scaled_dots(mut tile, 32 + half * 8, dots[2], code_offset * activations.sums[rows[2] * groups + index], activations.scales[rows[2] * groups + index], weight_scales)
-            add_scaled_dots(mut tile, 48 + half * 8, dots[3], code_offset * activations.sums[rows[3] * groups + index], activations.scales[rows[3] * groups + index], weight_scales)
+            add_scaled_dots(mut tile, half * LANES, dots[0], code_offset * activations.sums[rows[0] * groups + index], activations.scales[rows[0] * groups + index], weight_scales)
+            add_scaled_dots(mut tile, PANEL_WIDTH + half * LANES, dots[1], code_offset * activations.sums[rows[1] * groups + index], activations.scales[rows[1] * groups + index], weight_scales)
+            add_scaled_dots(mut tile, 2 * PANEL_WIDTH + half * LANES, dots[2], code_offset * activations.sums[rows[2] * groups + index], activations.scales[rows[2] * groups + index], weight_scales)
+            add_scaled_dots(mut tile, 3 * PANEL_WIDTH + half * LANES, dots[3], code_offset * activations.sums[rows[3] * groups + index], activations.scales[rows[3] * groups + index], weight_scales)
         }
     }
 }

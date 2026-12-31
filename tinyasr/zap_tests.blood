@@ -1,0 +1,6 @@
+namespace tinyasr.zap
+
+test "attention scales the query before the product" {
+    let queries_keys_positions = [0.3f32, 0.0f32, 0.0f32, 1.3f32, 0.0f32, 0.0f32]
+    assert query_key_scores(queries_keys_positions, 1, 6, 3, 3, 0)[0].to_bits() == 0x3e669212u32
+}

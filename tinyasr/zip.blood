@@ -80,8 +80,8 @@ pub struct ConvFrontEnd {
 }
 
 pub struct Zipformer {
-    embed: ConvFrontEnd,
-    embed_norm: BiasNorm,
+    front_end: ConvFrontEnd,
+    front_end_norm: BiasNorm,
     stacks: Vec<Stack>,
     output_shares: Vec<f32>,
     position_features: u64,
@@ -415,24 +415,24 @@ priv fn conv_3x3(weights: [u8], swash: bool, image: [f32], frames: u64, bands: u
     (out, frames_out, bands_out)
 }
 
-pub fn ConvFrontEnd.run_front_end(embed: ConvFrontEnd, weights: [u8], should_stop: () -> bool, features: [f32], frames: u64) -> (Vec<f32>, u64) needs { std.tasks.Tasks } {
-    let (image0, frames0, bands0) = conv_3x3(weights, embed.swash, features, frames, tinyasr.fbank.BANDS, embed.conv0.inputs() / CONV_TAPS, embed.conv0, 1, 1, 1, 0)
+pub fn ConvFrontEnd.run_front_end(front_end: ConvFrontEnd, weights: [u8], should_stop: () -> bool, features: [f32], frames: u64) -> (Vec<f32>, u64) needs { std.tasks.Tasks } {
+    let (image0, frames0, bands0) = conv_3x3(weights, front_end.swash, features, frames, tinyasr.fbank.BANDS, front_end.conv0.inputs() / CONV_TAPS, front_end.conv0, 1, 1, 1, 0)
     if should_stop() { return (Vec.new(), 0) }
-    let (image1, frames1, bands1) = conv_3x3(weights, embed.swash, image0, frames0, bands0, embed.conv1.inputs() / CONV_TAPS, embed.conv1, 2, 2, 0, 0)
+    let (image1, frames1, bands1) = conv_3x3(weights, front_end.swash, image0, frames0, bands0, front_end.conv1.inputs() / CONV_TAPS, front_end.conv1, 2, 2, 0, 0)
     if should_stop() { return (Vec.new(), 0) }
-    let (image2, frames2, _) = conv_3x3(weights, embed.swash, image1, frames1, bands1, embed.conv2.inputs() / CONV_TAPS, embed.conv2, 1, 2, 0, CONVNEXT_SIDE)
+    let (image2, frames2, _) = conv_3x3(weights, front_end.swash, image1, frames1, bands1, front_end.conv2.inputs() / CONV_TAPS, front_end.conv2, 1, 2, 0, CONVNEXT_SIDE)
     if should_stop() { return (Vec.new(), 0) }
-    let mixed = embed.apply_convnext(weights, image2, frames2 + 2 * CONVNEXT_SIDE)
+    let mixed = front_end.apply_convnext(weights, image2, frames2 + 2 * CONVNEXT_SIDE)
     if should_stop() { return (Vec.new(), 0) }
-    (embed.output.apply_parallel(weights, mixed, frames2), frames2)
+    (front_end.output.apply_parallel(weights, mixed, frames2), frames2)
 }
 
-priv fn ConvFrontEnd.apply_convnext(embed: ConvFrontEnd, weights: [u8], rows: [f32], padded_frames: u64) -> Vec<f32> needs { std.tasks.Tasks } {
+priv fn ConvFrontEnd.apply_convnext(front_end: ConvFrontEnd, weights: [u8], rows: [f32], padded_frames: u64) -> Vec<f32> needs { std.tasks.Tasks } {
     let frames = padded_frames - 2 * CONVNEXT_SIDE
-    let bias = embed.depthwise_bias.to_floats(weights)
+    let bias = front_end.depthwise_bias.to_floats(weights)
     let row_size = BANDS_AFTER_CONVS * FRONT_CHANNELS
     let out = Vec.filled<f32>(frames * row_size, 0.0)
-    let block_frames = tinyasr.par.rows_per_block(frames, frames * BANDS_AFTER_CONVS * (2 * FRONT_CHANNELS * embed.pointwise1.outputs() + CONVNEXT_TAPS * FRONT_CHANNELS))
+    let block_frames = tinyasr.par.rows_per_block(frames, frames * BANDS_AFTER_CONVS * (2 * FRONT_CHANNELS * front_end.pointwise1.outputs() + CONVNEXT_TAPS * FRONT_CHANNELS))
     // few rows at once: what is between the two products stays in the cache
     if block_frames > MAX_CONVNEXT_FRAMES_AT_ONCE { block_frames = MAX_CONVNEXT_FRAMES_AT_ONCE }
     std.tasks.par_for_chunks_mut(mut out, block_frames * row_size, { block: u64, mut part: [f32] => {
@@ -446,13 +446,13 @@ priv fn ConvFrontEnd.apply_convnext(embed: ConvFrontEnd, weights: [u8], rows: [f
                 let end_tap = if BANDS_AFTER_CONVS + CONVNEXT_SIDE - band < CONVNEXT_SIZE { BANDS_AFTER_CONVS + CONVNEXT_SIDE - band } else { CONVNEXT_SIZE }
                 for frame_tap in 0..CONVNEXT_SIZE {
                     let rows_at = (block * block_frames + frame + frame_tap) * row_size + (band + first_tap - CONVNEXT_SIDE) * FRONT_CHANNELS
-                    add_tap_sums(mut sums[sums_at..sums_at + FRONT_CHANNELS], embed.depthwise_weights.as_bytes(weights)[(frame_tap * CONVNEXT_SIZE + first_tap) * FRONT_CHANNELS * 4..(frame_tap * CONVNEXT_SIZE + end_tap) * FRONT_CHANNELS * 4], rows[rows_at..rows_at + (end_tap - first_tap) * FRONT_CHANNELS], end_tap - first_tap)
+                    add_tap_sums(mut sums[sums_at..sums_at + FRONT_CHANNELS], front_end.depthwise_weights.as_bytes(weights)[(frame_tap * CONVNEXT_SIZE + first_tap) * FRONT_CHANNELS * 4..(frame_tap * CONVNEXT_SIZE + end_tap) * FRONT_CHANNELS * 4], rows[rows_at..rows_at + (end_tap - first_tap) * FRONT_CHANNELS], end_tap - first_tap)
                 }
             }
         }
-        let hidden = embed.pointwise1.apply_here(weights, sums, part_frames * BANDS_AFTER_CONVS)
-        if embed.swash { tinyasr.num.swash(mut hidden) } else { tinyasr.num.swoosh_l(mut hidden) }
-        embed.pointwise2.apply_into(weights, hidden, part_frames * BANDS_AFTER_CONVS, mut part)
+        let hidden = front_end.pointwise1.apply_here(weights, sums, part_frames * BANDS_AFTER_CONVS)
+        if front_end.swash { tinyasr.num.swash(mut hidden) } else { tinyasr.num.swoosh_l(mut hidden) }
+        front_end.pointwise2.apply_into(weights, hidden, part_frames * BANDS_AFTER_CONVS, mut part)
         hagel.add_to(mut part, rows[(CONVNEXT_SIDE + block * block_frames) * row_size..(CONVNEXT_SIDE + block * block_frames + part_frames) * row_size])
     } })
     out
@@ -475,7 +475,7 @@ pub fn ConvFrontEnd.load(tensors: tinyasr.tensors.Tensors, width: u64, names: [s
     }
 }
 
-pub fn Zipformer.input_width(zip: Zipformer) -> u64 { zip.stacks[0].channels }
+pub fn Zipformer.front_end_width(zip: Zipformer) -> u64 { zip.stacks[0].channels }
 
 pub fn Zipformer.output_width(zip: Zipformer) -> u64 {
     let widest: u64 = 0
@@ -484,12 +484,12 @@ pub fn Zipformer.output_width(zip: Zipformer) -> u64 {
 }
 
 pub fn Zipformer.run_front_end(zip: Zipformer, weights: [u8], should_stop: () -> bool, features: [f32], frames: u64) -> (Vec<f32>, u64) needs { std.tasks.Tasks } {
-    let (rows, rows_count) = zip.embed.run_front_end(weights, should_stop, features, frames)
-    zip.embed_norm.apply(weights, mut rows)
+    let (rows, rows_count) = zip.front_end.run_front_end(weights, should_stop, features, frames)
+    zip.front_end_norm.apply(weights, mut rows)
     (rows, rows_count)
 }
 
-pub fn Zipformer.encode(zip: Zipformer, weights: [u8], should_stop: () -> bool, move rows: Vec<f32>, frames: u64) -> Vec<f32> needs { std.tasks.Tasks } {
+pub fn Zipformer.encode_unless_stopped(zip: Zipformer, weights: [u8], should_stop: () -> bool, move rows: Vec<f32>, frames: u64) -> Vec<f32> needs { std.tasks.Tasks } {
     let stack_outputs = Vec.new<Vec<f32>>()
     let current_width = zip.stacks[0].channels
     for index in 0..zip.stacks.len() {
@@ -622,16 +622,10 @@ pub fn Zipformer.load(tensors: tinyasr.tensors.Tensors) -> Zipformer fails { tin
     let output_shares = tensors.inline_floats_between("encoder.downsample_output.bias", 1, 64)?
     softmax_in_order(mut output_shares)
     Zipformer {
-        embed: ConvFrontEnd.load(tensors, width, ["0", "4", "7"], [8, 32], false)?,
-        embed_norm: BiasNorm.load(tensors, "encoder_embed.out_norm", width)?,
+        front_end: ConvFrontEnd.load(tensors, width, ["0", "4", "7"], [8, 32], false)?,
+        front_end_norm: BiasNorm.load(tensors, "encoder_embed.out_norm", width)?,
         stacks,
         output_shares,
         position_features,
     }
-}
-
-test "the first relative position uses single precision sine" {
-    let encoding = [0.0f32; 48]
-    encode_relative_position(1.0, mut encoding)
-    assert encoding[3].to_bits() == 0x3e76ba41u32
 }

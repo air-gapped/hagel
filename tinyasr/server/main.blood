@@ -39,7 +39,7 @@ pub fn main() fails { std.sys.IoError } {
             return std.sys.Process.exit(2)
         }
         let codes = languages(engine, true)
-        let guess = LanguageGuess.new(engine, std.sys.Env.var("HAGEL_LANGUAGES") ?? "", program[finder_from..finder_to]) catch {
+        let guesser = LanguageGuesser.new(engine, std.sys.Env.var("HAGEL_LANGUAGES") ?? "", program[finder_from..finder_to]) catch {
             refusal => {
                 hagel.log_error("${refusal.param}: ${refusal.message}")
                 hagel.close_maps(move program_maps)
@@ -59,7 +59,7 @@ pub fn main() fails { std.sys.IoError } {
         }
         let free_maps = std.sync.Mutex.new(move program_maps)
         let exit_code = try {
-            provide { Transcriptions(engine, vad, codes, pieces_at_once, guess, ffmpeg_path ?? ""), SoundCallClassifier } { hagel.serve_from_environment(free_maps, model_from, model_to, config)? }
+            provide { Transcriptions(engine, vad, codes, pieces_at_once, guesser, ffmpeg_path ?? ""), SoundCallClassifier } { hagel.serve_from_environment(free_maps, model_from, model_to, config)? }
         } catch {
             std.sys.IoError { kind, path } => {
                 hagel.log_error("cannot serve. ${std.sys.IoError { kind, path: path.clone() }}")

@@ -18,7 +18,7 @@ test "voice joins nearby edges, skips long silence and keeps short speech" {
 
 test "all five formats return the language" {
     for format in ["text", "json", "verbose_json", "srt", "vtt"] {
-        let reply = transcription_response([], Options { lang: "sv", format: format.clone() }, 1.0, tinyasr.langs.Lang.new("sv"))
+        let reply = transcription_response([], Options { language_code: "sv", format: format.clone() }, 1.0, tinyasr.langs.Lang.new("sv"))
         assert reply.header("Content-Language") == .Some("sv")
     }
 }
@@ -29,7 +29,7 @@ test "the owner narrows guesses only and an invalid code lists the choices" {
     assert configured_languages("no", codes)? == ["no"]
     let .Err(wrong) = try configured_languages("sv,xx", codes) else { assert false; return }
     assert wrong.param == "HAGEL_LANGUAGES" && wrong.message.contains("sv, en, no")
-    assert parse_options([("language", "no")], codes)?.lang == "no"
+    assert parse_options([("language", "no")], codes)?.language_code == "no"
 }
 
 test "two simultaneous guesses agree with TinyLID on one second and whole speech" {
@@ -83,12 +83,12 @@ test "two callers get their own language and silence has a default" {
         defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
         let kind = "multipart/form-data; boundary=a"
         let finder_file = std.sys.Fs.read("models/tinylid.bin")?
-        let guess = LanguageGuess.new(engine, "sv,en", finder_file)?
+        let guesser = LanguageGuesser.new(engine, "sv,en", finder_file)?
         let swedish = upload(SWEDISH)?
         let english = upload(ENGLISH)?
         let results = std.tasks.par_map_dynamic([1u64, 2], 1) { number =>
             let call = hagel.Call.new(traffic_lock, http.ConnId { slot: number.to_u32(), gen: 1 }, number)
-            let done = transcribe_call(engine, model, vad, codes, 1, call, kind, if number == 1 { swedish } else { english }, guess)
+            let done = transcribe_call(engine, model, vad, codes, 1, call, kind, if number == 1 { swedish } else { english }, guesser)
             (done.response.header("Content-Language") ?? "", done.comma_led_log_json)
         }
         assert results[0].0 == "sv" && results[1].0 == "en"
@@ -97,7 +97,7 @@ test "two callers get their own language and silence has a default" {
         let path = "embeddinggemma-2/tests/sound/silence.flac"
         for (setting, lang, expected) in [("", "", "en"), ("sv,en", "", "sv"), ("no", "", "no"), ("sv", "en", "en")] {
             traffic_lock.with({ mut traffic => traffic.answers.clear() })
-            let choice = LanguageGuess.new(engine, setting, if setting.len() == 2 { finder_file[..0] } else { finder_file[..] })?
+            let choice = LanguageGuesser.new(engine, setting, if setting.len() == 2 { finder_file[..0] } else { finder_file[..] })?
             let done = transcribe_call(engine, model, vad, codes, 1, call, kind, upload(path, lang)?, choice)
             assert done.response.header("Content-Language") == .Some(expected.clone())
             if lang != "" { assert done.comma_led_log_json.contains("named") }

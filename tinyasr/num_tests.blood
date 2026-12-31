@@ -1,0 +1,39 @@
+namespace tinyasr.num
+
+test "exp stays close to the exact value" {
+    let worst: f32 = 0.0
+    for i in 0..2000 {
+        let x = i.to_f32() * 0.02 - 20.0
+        let error = (exp(x) / x.exp() - 1.0).abs()
+        if error > worst { worst = error }
+    }
+    assert worst < 0.0001
+}
+
+test "the product rounds before adding the bias" {
+    let just_above_one = splat8(1.00000011920928955078125)
+    assert add_product8(splat8(-1.0000002384185791015625), just_above_one, just_above_one).lane(0) == 0.0
+}
+
+test "swash at the origin follows the x86 softplus polynomial" {
+    let zeros = [0.0f32; 8]
+    swash(mut zeros)
+    assert zeros[0].to_bits() == 0xb4700000u32
+}
+
+test "attention adds the short last row to the same eight lanes" {
+    let values = [100000000.0f32, -100000000.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32]
+    assert sum_in_lanes(values) == 0.0
+}
+
+test "normalization accumulates eight separate sums of squares" {
+    let values = [10000.0f32; 17]
+    for i in 1..17 { values[i] = 1.0 }
+    values[1] = 2.0
+    values[9] = 2.0
+    assert sum_of_squares(values) == 100000008.0
+}
+
+test "the mel logarithm rounds like logf before quantization" {
+    assert log_as_x86(1579.0).to_bits() == 0x40ebaa5eu32
+}

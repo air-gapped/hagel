@@ -1,0 +1,7 @@
+namespace tinyasr.zip
+
+test "the first relative position uses single precision sine" {
+    let encoding = [0.0f32; 48]
+    encode_relative_position(1.0, mut encoding)
+    assert encoding[3].to_bits() == 0x3e76ba41u32
+}
