@@ -1,0 +1,43 @@
+namespace tinyasr.model
+
+test "before the first pieces stand a blank and rows of zeros" {
+    provide { std.sys.Host, std.os.Libc } {
+        let file = std.sys.Fs.open("models/tinyasr.gguf", .Read)?
+        defer std.sys.close_quiet(move file)
+        let maps = hagel.open_map_for_each_worker(file, 1)?
+        defer hagel.close_maps(move maps)
+        let archive = maps[0].view_of()
+        let engine = tinyasr.open_engine(archive)?
+        for route in engine.routes {
+            let model = engine.models[route.model]
+            let weights = archive[route.weights_at..]
+            let blank = model.token_vector(weights, 0)
+            assert blank.any({ value => value != 0.0 }) && blank.all({ value => value.abs() < 100.0 })
+            for pieces_written in 0..model.context_length + 2 {
+                let written = Vec.new<u32>()
+                for piece in 0..pieces_written { written.push(10 + piece.to_u32()) }
+                let expected = Vec.filled<f32>(model.context_length * model.decoder_width, 0.0)
+                expected.append_copy(blank)
+                for id in written { expected.append_copy(model.token_vector(weights, id)) }
+                assert model.context_rows(weights, written) == expected[expected.len() - model.context_length * model.decoder_width..].to_vec()
+            }
+        }
+    }
+}
+
+test "one or two words alone are heard" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let file = std.sys.Fs.open("models/tinyasr.gguf", .Read)?
+        defer std.sys.close_quiet(move file)
+        let maps = hagel.open_map_for_each_worker(file, 1)?
+        defer hagel.close_maps(move maps)
+        let archive = maps[0].view_of()
+        let engine = tinyasr.open_engine(archive)?
+        for (code, first_frame, end_frame, text) in [("sv", 193u64, 223u64, "Produktionsdesign."), ("en", 72u64, 87u64, "For you.")] {
+            let recording = hagel.read_sound(std.sys.Fs.read("tinyasr/speech/$code.wav")?, 30, 30)?
+            let sound = recording[first_frame * tinyasr.FRAME_SAMPLES..end_frame * tinyasr.FRAME_SAMPLES]
+            let words = tinyasr.hear(engine, archive, sound, Vec.filled<bool>(end_frame - first_frame, true), code, { => false })
+            assert tinyasr.finished_text(words, tinyasr.writing_rules(engine, code)).0 == text
+        }
+    }
+}

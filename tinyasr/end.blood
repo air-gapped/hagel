@@ -19,13 +19,14 @@ pub fn Model.speaker_finished(model: Model, weights: [u8], encoded: [f32], frame
     let .Some(head) = model.end_head else { return false }
     let tokens = model.greedy_search(weights, should_stop, encoded, frames, lang)
     let width = encoded.len() / frames
-    let context = Vec.filled<u32>(model.context_length, 0)
-    for token in tokens { if token.id != tinyasr.text.END_OF_SPEECH { context.push(token.id) } }
-    let decoded = model.context_vector(weights, context)
+    let written = Vec.new<u32>()
+    for token in tokens { if token.id != tinyasr.text.END_OF_SPEECH { written.push(token.id) } }
+    let decoded = model.context_vector(weights, written)
     if model.lstm is .Some(layer) {
         let hidden = Vec.filled<f32>(layer.hidden, 0.0)
         let cell = Vec.filled<f32>(layer.hidden, 0.0)
-        for i in model.context_length - 1..context.len() { layer.step(weights, model.token_vector(weights, context[i]), mut hidden, mut cell) }
+        layer.step(weights, model.token_vector(weights, 0), mut hidden, mut cell)
+        for id in written { layer.step(weights, model.token_vector(weights, id), mut hidden, mut cell) }
         tinyasr.num.add_scaled(mut decoded, layer.gate, layer.proj.apply_here(weights, hidden, 1))
     }
     let used_frames = if frames < MAX_HEAD_FRAMES { frames } else { MAX_HEAD_FRAMES }

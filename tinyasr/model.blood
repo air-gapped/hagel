@@ -75,7 +75,7 @@ priv const OUTPUTS_AT_ONCE: u64 = 32
 pub const MIN_FEATURE_FRAMES: u64 = 16
 
 priv struct Memory {
-    context: Vec<u32>,
+    last_written: Vec<u32>,
     decoded: Vec<f32>,
     hidden: Vec<f32>,
     cell: Vec<f32>,
@@ -84,10 +84,10 @@ priv struct Memory {
 
 priv fn Model.new_memory(model: Model, weights: [u8], language: u64) -> Memory {
     let width = if model.lstm is .Some(layer) { layer.hidden } else { 0 }
-    let memory = Memory { context: Vec.filled<u32>(model.context_length, 0), decoded: Vec.new(), hidden: Vec.filled<f32>(width, 0.0), cell: Vec.filled<f32>(width, 0.0), language }
+    let memory = Memory { last_written: Vec.new(), decoded: Vec.new(), hidden: Vec.filled<f32>(width, 0.0), cell: Vec.filled<f32>(width, 0.0), language }
     // the LSTM learned to start from a blank
     if model.lstm is .Some(layer) { layer.step(weights, model.token_vector(weights, 0), mut memory.hidden, mut memory.cell) }
-    memory.decoded = model.run_decoder(weights, memory.context, memory.hidden, language)
+    memory.decoded = model.run_decoder(weights, memory.last_written, memory.hidden, language)
     memory
 }
 
@@ -106,11 +106,25 @@ pub fn Lstm.step(layer: Lstm, weights: [u8], input: [f32], mut hidden: Vec<f32>,
     lstm_step(mut gates, mut hidden, mut cell)
 }
 
-pub fn Model.context_vector(model: Model, weights: [u8], context: [u32]) -> Vec<f32> {
+pub fn Model.context_rows(model: Model, weights: [u8], written: [u32]) -> Vec<f32> {
+    let rows = Vec.with_capacity<f32>(model.context_length * model.decoder_width)
+    for place in 0..model.context_length {
+        let places_left = model.context_length - place
+        if places_left <= written.len() {
+            rows.append_copy(model.token_vector(weights, written[written.len() - places_left]))
+        } else if places_left == written.len() + 1 {
+            rows.append_copy(model.token_vector(weights, 0))
+        } else {
+            for _ in 0..model.decoder_width { rows.push(0.0) }
+        }
+    }
+    rows
+}
+
+pub fn Model.context_vector(model: Model, weights: [u8], written: [u32]) -> Vec<f32> {
     let width = model.decoder_width
     let length = model.context_length
-    let rows = Vec.with_capacity<f32>(length * width)
-    for i in 0..length { rows.append_copy(model.token_vector(weights, context[context.len() - length + i])) }
+    let rows = model.context_rows(weights, written)
     let .Some(second) = model.conv2 else { return grouped_conv_relu(model.context_conv.as_bytes(weights), rows, width, length) }
     let first_kernel = length + 1 - second.kernel
     let first = Vec.with_capacity<f32>(second.kernel * width)
@@ -152,22 +166,22 @@ priv fn grouped_conv_relu(weights: [u8], rows: [f32], channels: u64, taps: u64) 
     out
 }
 
-priv fn Model.run_decoder(model: Model, weights: [u8], context: [u32], hidden: [f32], language: u64) -> Vec<f32> {
-    let decoded = model.context_vector(weights, context)
+priv fn Model.run_decoder(model: Model, weights: [u8], written: [u32], hidden: [f32], language: u64) -> Vec<f32> {
+    let decoded = model.context_vector(weights, written)
     if model.lstm is .Some(layer) { tinyasr.num.add_scaled(mut decoded, layer.gate, layer.proj.apply_here(weights, hidden, 1)) }
     if language < model.decoder_language.len() { hagel.add_to(mut decoded, model.decoder_language[language].to_floats(weights)) }
     model.joiner_decoder.apply_here(weights, decoded, 1)
 }
 
 priv fn Model.add_token(model: Model, weights: [u8], mut memory: Memory, id: u32) {
-    memory.slide_context(id)
+    memory.remember(id, model.context_length)
     if model.lstm is .Some(layer) { layer.step(weights, model.token_vector(weights, id), mut memory.hidden, mut memory.cell) }
-    memory.decoded = model.run_decoder(weights, memory.context, memory.hidden, memory.language)
+    memory.decoded = model.run_decoder(weights, memory.last_written, memory.hidden, memory.language)
 }
 
-priv fn Memory.slide_context(mut memory: Memory, id: u32) {
-    memory.context.push(id)
-    memory.context.drop_front(1)
+priv fn Memory.remember(mut memory: Memory, id: u32, context_length: u64) {
+    memory.last_written.push(id)
+    if memory.last_written.len() > context_length { memory.last_written.drop_front(1) }
 }
 
 priv struct TokenProducts {
@@ -184,8 +198,8 @@ priv fn Model.add_waiting_tokens(model: Model, weights: [u8], mut hypotheses: Ve
     for i in waiting {
         let id = hypotheses[i].tokens[hypotheses[i].tokens.len() - 1].id
         hypotheses[i].has_waiting_token = false
-        hypotheses[i].memory.slide_context(id)
-        decoded.append_copy(model.context_vector(weights, hypotheses[i].memory.context))
+        hypotheses[i].memory.remember(id, model.context_length)
+        decoded.append_copy(model.context_vector(weights, hypotheses[i].memory.last_written))
     }
     if model.lstm is .Some(layer) {
         let hidden = Vec.new<f32>()
