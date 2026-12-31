@@ -6,18 +6,18 @@ const PATH: str = "/v1/embeddings"
 
 fn about(media: bool, limits: hagel.Limits, ffmpeg: str = "") -> hagel.About {
     let pictures = if media { embeddinggemma_2.parts.MAX_PICTURES } else { 0 }
-    let extra = hagel.Line { out: "" }
+    let extra = hagel.Line { json: "" }
     if media {
         extra.text("media_file", MEDIA_FILE)
         extra.text("media_sha256", MEDIA_SHA256)
-        extra.out.push(",\"mp4\":${ffmpeg.len() > 0}")
+        extra.json.push(",\"mp4\":${ffmpeg.len() > 0}")
     }
     hagel.About {
-        name: NAME, origin: MODEL_ORIGIN, owner: "google", file: MODEL_FILE, format: MODEL_FORMAT,
-        sha256: MODEL_SHA256, license: MODEL_LICENSE, version: VERSION, paths: [PATH],
-        takes: if media { "text, pictures, sound and video" } else { "text" },
-        start_fields: move extra.out, limit_fields: ",\"pictures\":$pictures", limits: limits.clone(),
-        load: .Some(load(media, limits, ffmpeg.len() > 0)), drain_ms: 20_000, response_bytes: 64_000_000,
+        model_name: NAME, model_origin: MODEL_ORIGIN, model_owner: "google", model_file_name: MODEL_FILE, model_format: MODEL_FORMAT,
+        model_sha256: MODEL_SHA256, model_license: MODEL_LICENSE, program_version: VERSION, call_paths: [PATH],
+        accepted_input: if media { "text, pictures, sound and video" } else { "text" },
+        start_log_fields: move extra.json, limits_log_fields: ",\"pictures\":$pictures", limits: limits.clone(),
+        memory_needs: .Some(load(media, limits, ffmpeg.len() > 0)), drain_ms: 20_000, max_answer_bytes: 64_000_000,
         counters: [("hagel_tokens_total", "Tokens worked on"), ("hagel_texts_total", "Texts worked on"), ("hagel_pictures_total", "Pictures worked on")]
     }
 }
@@ -27,7 +27,7 @@ struct Facts { texts: u64 = 0, pictures: u64 = 0, sounds: u64 = 0, frames: u64 =
 
 fn Facts.fields(f: Facts) -> str {
     if f.wrong.len() > 0 { return f.unknown.clone() }
-    let l = hagel.Line { out: "" }
+    let l = hagel.Line { json: "" }
     l.number("texts", f.texts)
     if f.pictures > 0 { l.number("pictures", f.pictures) }
     if f.sounds > 0 { l.number("sounds", f.sounds) }
@@ -36,6 +36,6 @@ fn Facts.fields(f: Facts) -> str {
     l.number("longest", f.longest)
     l.number("dimensions", f.size)
     l.text("encoding", if f.base64 { "base64" } else { "float" })
-    l.out.push(f.unknown)
-    l.out
+    l.json.push(f.unknown)
+    l.json
 }

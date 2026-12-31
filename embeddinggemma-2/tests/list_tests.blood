@@ -32,7 +32,7 @@ test "film list enforces server dimensions, frames and duration" {
     let row = "0,0,0,1,1, 0x0\n"
     for (list, word) in [("${LIST_HEAD}#dimensions 0: 4097x2304\n$row", "pixels"), ("${LIST_HEAD}0,0,0,36001,1, 0x0\n", "seconds"), ("$LIST_HEAD${row.repeat(MAX_FILM_FRAMES + 1)}", "frames")] {
         let r = try frame_list(list, "url")
-        assert Result.err(move r) is .Some(w) && w.say.contains(word)
+        assert Result.err(move r) is .Some(w) && w.message.contains(word)
     }
 }
 

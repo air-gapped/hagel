@@ -64,22 +64,22 @@ pub fn parallelism(threads: u64) -> u64 {
 
 pub fn about(sum: str, width: u64, codes: Vec<str>, threads: u64 = 1) -> hagel.About {
     hagel.About {
-        name: NAME, origin: "TelegramMessenger/TinyASR", owner: "TelegramMessenger", file: MODEL_FILE,
-        sha256: sum.clone(), format: "GGUF", license: "Apache-2.0", version: "0.1.0",
-        takes: "WAV or FLAC", paths: ["/v1/audio/transcriptions"],
+        model_name: NAME, model_origin: "TelegramMessenger/TinyASR", model_owner: "TelegramMessenger", model_file_name: MODEL_FILE,
+        model_sha256: sum.clone(), model_format: "GGUF", model_license: "Apache-2.0", program_version: "0.1.0",
+        accepted_input: "WAV or FLAC", call_paths: ["/v1/audio/transcriptions"],
         refusal_param: "file", queue_counts_only_waiting: true, max_workers: 2, short_calls_first: true,
-        body_refusal: .Some(("{\"error\":{\"message\":\"a call may hold 25 MB (25,000,000 bytes). Received ", " bytes\",\"type\":\"invalid_request_error\",\"param\":\"file\",\"code\":null}}")),
-        start_fields: ",\"model_revision\":\"$REVISION\",\"languages\":${std.json.encode(codes.clone())}",
-        limit_fields: ",\"seconds\":$MAX_SECONDS,\"short_seconds\":$SHORT_SECONDS,\"flac_expanded_bytes\":$EXPAND,\"workers\":${std.num.min(threads, 2)},\"sustained_connections\":40,\"spare_connections\":5,\"pieces\":$width,\"piece_work_bytes\":${work_bytes(30)},\"short_work_bytes\":${work_bytes(SHORT_SECONDS)},\"answer_bytes\":$ANSWER",
+        body_too_large_json: .Some(("{\"error\":{\"message\":\"a call may hold 25 MB (25,000,000 bytes). Received ", " bytes\",\"type\":\"invalid_request_error\",\"param\":\"file\",\"code\":null}}")),
+        start_log_fields: ",\"model_revision\":\"$REVISION\",\"languages\":${std.json.encode(codes.clone())}",
+        limits_log_fields: ",\"seconds\":$MAX_SECONDS,\"short_seconds\":$SHORT_SECONDS,\"flac_expanded_bytes\":$EXPAND,\"workers\":${std.num.min(threads, 2)},\"sustained_connections\":40,\"spare_connections\":5,\"pieces\":$width,\"piece_work_bytes\":${work_bytes(30)},\"short_work_bytes\":${work_bytes(SHORT_SECONDS)},\"answer_bytes\":$ANSWER",
         limits: hagel.Limits {
-            max_body_bytes: 25_000_000, max_all_calls_bytes: 52_000_000, small_body_extra_bytes: 4_000_000, max_all_answers_bytes: 24_000_000,
+            max_body_bytes: 25_000_000, max_all_calls_bytes: 52_000_000, small_call_extra_bytes: 4_000_000, max_all_answers_bytes: 24_000_000,
             body_stall_timeout_ms: 5_000, body_arrival_timeout_ms: 60_000, answer_read_timeout_ns: 60_000_000_000, answer_stall_timeout_ns: 10_000_000_000,
-            max_short_wait_ns: 30_000_000_000, max_long_wait_ns: LONG_WAIT_NS, max_media_wait_ns: LONG_WAIT_NS,
-            queue_places: 19, short_call_extra_places: 19, max_connections: 45, refused_caller_linger_ns: 3_000_000_000,
+            max_short_call_wait_ns: 30_000_000_000, max_long_call_wait_ns: LONG_WAIT_NS, max_media_call_wait_ns: LONG_WAIT_NS,
+            queue_places: 19, short_call_extra_places: 19, max_connections: 45, refused_caller_keep_open_ns: 3_000_000_000,
             // Five seconds of 16-bit stereo at 48,000 Hz take 960,000 bytes.
             small_body_bytes: 1_000_000, max_work_ns: CALL_SECONDS * 1_000_000_000
         },
-        drain_ms: 45_000, response_bytes: ANSWER,
+        drain_ms: 45_000, max_answer_bytes: ANSWER,
         counters: [("hagel_calls_total", "Recordings transcribed"), ("hagel_seconds_total", "Seconds of sound, rounded up per recording")]
     }
 }
@@ -95,13 +95,13 @@ pub layer SoundKinds: hagel.CallClassifier {
 }
 
 fn rejected(w: hagel.Wrong) -> hagel.Done {
-    hagel.Done { reply: hagel.refuse(400, w), error: w.say.clone() }
+    hagel.Done { response: hagel.refuse(400, w), logged_error: w.message.clone() }
 }
 
 // 400 for one that is late: clients send a call again by themselves after a 5xx.
 fn stopped(call: hagel.Call) -> hagel.Done {
     if call.late() { return rejected(hagel.wrong("the recording took more than $CALL_SECONDS seconds to transcribe here. Split it, or check that the language is the one spoken.", "file")) }
-    hagel.Done { reply: http.Response.status(499), error: hagel.HUNG_UP }
+    hagel.Done { response: http.Response.status(499), logged_error: hagel.CALLER_HUNG_UP }
 }
 
 pub layer Transcriptions(e: Engine, vad: tinyasr.vad.Vad, codes: Vec<str>, width: u64, guess: Guess, ffmpeg: str): hagel.Work needs { std.tasks.Tasks, hagel.Decoder } {
@@ -113,11 +113,11 @@ pub layer Transcriptions(e: Engine, vad: tinyasr.vad.Vad, codes: Vec<str>, width
 fn answer(e: Engine, b: [u8], vad: tinyasr.vad.Vad, codes: Vec<str>, width: u64, call: hagel.Call, kind: str, body: [u8], guess: Guess, ffmpeg: str = "") -> hagel.Done needs { std.tasks.Tasks, hagel.Decoder } {
     let f = hagel.read_form(kind, body) catch { w => return rejected(w) }
     let o = options(f.fields, codes) catch { w => return rejected(w) }
-    if !call.reserve(ANSWER) { return hagel.Done { reply: hagel.overloaded("file") } }
+    if !call.reserve(ANSWER) { return hagel.Done { response: hagel.overloaded("file") } }
     if call.gone() { return stopped(call) }
     let wait_ms = std.u64.saturating_sub(LONG_WAIT_NS, call.waited_ns) / 1_000_000
     let x = hagel.decode_sound(body[f.start..f.end], ffmpeg, MAX_SECONDS, EXPAND, { => call.gone() }, wait_ms) catch {
-        hagel.NoRoom {} => return hagel.Done { reply: hagel.overloaded("file") }
+        hagel.NoRoom {} => return hagel.Done { response: hagel.overloaded("file") }
         hagel.WrongSound { say } => return rejected(hagel.wrong(say, "file"))
     }
     let ps = probabilities(vad, x, call)
@@ -136,21 +136,21 @@ fn answer(e: Engine, b: [u8], vad: tinyasr.vad.Vad, codes: Vec<str>, width: u64,
     let gaps = unheard(words, speech, seconds)
     let reply = render(words, o, seconds, l, gaps)
     if hagel.answer_length(reply) > ANSWER {
-        return hagel.Done { reply: hagel.refuse(413, hagel.wrong("the answer exceeds $ANSWER bytes. Split the recording.", "file")) }
+        return hagel.Done { response: hagel.refuse(413, hagel.wrong("the answer exceeds $ANSWER bytes. Split the recording.", "file")) }
     }
     let fields = ",\"seconds\":$seconds,\"language\":\"${o.lang}\",\"language_source\":\"$source\""
     let lost = 0.0f64
     for (start, end) in gaps { lost += end - start }
     if lost > 0.0 { fields.push(",\"unheard_seconds\":${shown(lost)}") }
     if o.unknown.len() > 0 { fields.push(",\"unknown_fields\":${std.json.encode(o.unknown.clone())}") }
-    hagel.Done { reply: move reply, counts: [1, (x.len() + 15999) / 16000], fields }
+    hagel.Done { response: move reply, counter_increments: [1, (x.len() + 15999) / 16000], log_fields: fields }
 }
 
 fn candidates(setting: str, codes: Vec<str>) -> Vec<str> fails { hagel.Wrong } {
     let list: Vec<str> = []
     if setting == "" { return list }
     for part in std.text.split(setting, ",") {
-        let code = requested_language(part.trim(), codes) catch { w => fail hagel.wrong(w.say, "HAGEL_LANGUAGES") }
+        let code = requested_language(part.trim(), codes) catch { w => fail hagel.wrong(w.message, "HAGEL_LANGUAGES") }
         if !list.any({ c => c == code }) { list.push(code) }
     }
     list

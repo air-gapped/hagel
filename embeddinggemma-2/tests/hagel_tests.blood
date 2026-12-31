@@ -520,8 +520,8 @@ test "the token numbers are counted while they are made, and a caller who is gon
         most += MAX_TOKENS
     }
     assert o.ids.len() == 36 && most == 294_912
-    let said = try { o.add([FIRST_TOKEN, 5u32, LAST_TOKEN], { => true })?; "" } catch { hagel.Wrong { say, .. } => say }
-    assert said == hagel.HUNG_UP
+    let said = try { o.add([FIRST_TOKEN, 5u32, LAST_TOKEN], { => true })?; "" } catch { hagel.Wrong { message, .. } => message }
+    assert said == hagel.CALLER_HUNG_UP
 }
 
 test "opening a GGUF refuses an unsupported kind of number" {

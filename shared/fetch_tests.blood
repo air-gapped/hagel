@@ -48,9 +48,9 @@ fn check_names(n: std.sync.Mutex<u64>) needs { std.test.Asserts } fails { NoMedi
 
 fn fetch_held() -> std.sync.Mutex<Traffic> {
     std.sync.Mutex.new(Traffic { limits: Limits {
-        max_body_bytes: 1, max_all_calls_bytes: 100_000_000, small_body_extra_bytes: 0, max_all_answers_bytes: 1, body_stall_timeout_ms: 1, body_arrival_timeout_ms: 1,
-        answer_read_timeout_ns: 1, answer_stall_timeout_ns: 1, max_short_wait_ns: 1, max_long_wait_ns: 1, max_media_wait_ns: 1,
-        queue_places: 1, short_call_extra_places: 1, max_connections: 1, refused_caller_linger_ns: 1
+        max_body_bytes: 1, max_all_calls_bytes: 100_000_000, small_call_extra_bytes: 0, max_all_answers_bytes: 1, body_stall_timeout_ms: 1, body_arrival_timeout_ms: 1,
+        answer_read_timeout_ns: 1, answer_stall_timeout_ns: 1, max_short_call_wait_ns: 1, max_long_call_wait_ns: 1, max_media_call_wait_ns: 1,
+        queue_places: 1, short_call_extra_places: 1, max_connections: 1, refused_caller_keep_open_ns: 1
     } })
 }
 
@@ -58,10 +58,10 @@ fn rejected(address: str, status: u16) needs { Media, std.test.Asserts } {
     let .Err(e) = try Media.open(address, "film", { => false }) else { assert false; return }
     assert e.status == status
     assert e.param == "film"
-    assert !e.say.contains("secret")
-    if address.starts_with("https://") && address.ends_with("/whole") { assert e.say.contains("certificate") }
-    if address.ends_with("/redirect") { assert e.say.contains("127.0.0.1/redirect") }
-    if address.ends_with("/error?secret") { assert e.say.contains("127.0.0.1/error") }
+    assert !e.message.contains("secret")
+    if address.starts_with("https://") && address.ends_with("/whole") { assert e.message.contains("certificate") }
+    if address.ends_with("/redirect") { assert e.message.contains("127.0.0.1/redirect") }
+    if address.ends_with("/error?secret") { assert e.message.contains("127.0.0.1/error") }
 }
 
 test "fetch HTTP and TLS, redirects, framing, validators, limits and signatures" {
@@ -76,7 +76,7 @@ fn cases(plain: str, secure: str, settings0: FetchSettings, other: FetchSettings
     let settings = settings0.clone()
     provide { Fetch(FetchSettings {}, traffic_lock, slots) } {
         let .Err(e) = try Media.open("$plain/whole", "film", { => false }) else { assert false; return }
-        assert e.status == 400 && e.say.contains("HAGEL_MEDIA_HOSTS")
+        assert e.status == 400 && e.message.contains("HAGEL_MEDIA_HOSTS")
     }
     provide { Fetch(other, traffic_lock, slots) } { rejected("$secure/whole", 502) }
     provide { Fetch(settings, traffic_lock, slots) } {
@@ -118,7 +118,7 @@ fn cases(plain: str, secure: str, settings0: FetchSettings, other: FetchSettings
             let one = Media.open("$plain/$path", "film", { => false })?
             let buf: [u8; 4] = [0; 4]
             let .Err(e) = try Media.read(one, 7, mut buf, { => false }) else { assert false; return }
-            assert e.status == 502 && e.say.contains("changed")
+            assert e.status == 502 && e.message.contains("changed")
             Media.close(one)
         }
     }

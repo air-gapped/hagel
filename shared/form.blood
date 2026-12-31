@@ -99,7 +99,7 @@ test "multipart needs one nonempty file and a closing boundary" {
 fn part(name: str, value: str) -> str { "--abc\r\nContent-Disposition: form-data; name=$name\r\n\r\n$value\r\n" }
 
 fn refusal(parts: str, kind: str = FORM_TYPE) -> str {
-    match try read_form(kind, "$parts--abc--") { .Ok(_) => "", .Err(w) => w.say.clone() }
+    match try read_form(kind, "$parts--abc--") { .Ok(_) => "", .Err(w) => w.message.clone() }
 }
 
 test "a recording in another field is told where it belongs" {

@@ -12,7 +12,7 @@ pub shareable service LocalIO {
 struct LocalEntry { id: u64, file: DiskFile, param: str }
 struct Directory { files: Vec<LocalEntry> = [], used: u64 = 0, local: u64 = 0 }
 
-fn unavailable(param: str) -> NoMedia { NoMedia { status: 400, say: "cannot read this media file", param: param.clone() } }
+fn unavailable(param: str) -> NoMedia { NoMedia { status: 400, message: "cannot read this media file", param: param.clone() } }
 
 fn close_local(move state: std.sync.Mutex<Directory>, traffic_lock: std.sync.Mutex<Traffic>) needs { LocalIO } {
     let dir = std.sync.Mutex.into_inner(move state)
@@ -44,7 +44,7 @@ pub layer Local(root: str, folder: i32, traffic_lock: std.sync.Mutex<Traffic>): 
             if room { s.used += n }
             (room, s.files.find_index({ e => e.id == one.id }).map({ move i => s.files[i].clone() }))
         })
-        if !room { fail NoMedia { status: 400, say: "more than 64 MB of media in one call", param: "input" } }
+        if !room { fail NoMedia { status: 400, message: "more than 64 MB of media in one call", param: "input" } }
         let .Some(entry) = found else { return Media.read(one, from, mut into, gone)? }
         state.with({ mut s => try charge(traffic_lock, mut s.local, n, entry.param) })?
         if gone() || LocalIO.read(entry.file, from, mut into) != 0 { fail unavailable(entry.param) }

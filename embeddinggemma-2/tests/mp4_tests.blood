@@ -42,7 +42,7 @@ fn read_frames(path: str, file: [u8], v: Movie, param: str, gone: || -> bool, ke
     defer hagel.Decoder.stop(mut c)
     if hagel.Decoder.file(mut c, file) != 0 { fail hagel.wrong("cannot open the film", param) }
     let work = v.check_work(param)?
-    let (_, frames) = collect_frames(mut c, v, param, gone, mut work, { move rgb, _, _ => keep(move rgb) }) catch { hagel.NoMedia { say, param: field, .. } => fail hagel.wrong(say, field), _ => ? }
+    let (_, frames) = collect_frames(mut c, v, param, gone, mut work, { move rgb, _, _ => keep(move rgb) }) catch { hagel.NoMedia { message, param: field, .. } => fail hagel.wrong(message, field), _ => ? }
     frames
 }
 
@@ -58,7 +58,7 @@ test "MP4 ffmpeg reads a seekable file and returns exactly the selected frames" 
             return
         }
         assert hagel.probe_ffmpeg(path)?.contains("\"ffmpeg_landlock\":")
-        assert Result.err(try hagel.probe_ffmpeg("/no/such/ffmpeg")) is .Some(err) && err.say.contains("cannot open")
+        assert Result.err(try hagel.probe_ffmpeg("/no/such/ffmpeg")) is .Some(err) && err.message.contains("cannot open")
         let b = std.sys.Fs.read("embeddinggemma-2/tests/video/short.mp4")?
         let v = mp4(b, "url")?
         let frames = decode_mp4(path, b, v, "url", { => false })?
@@ -70,10 +70,10 @@ test "MP4 ffmpeg reads a seekable file and returns exactly the selected frames" 
             v.size = (width, 48u32)
             let r = try decode_mp4(path, b, v, "url", { => false })
             let why = if width > 64 { "too few" } else { "too many" }
-            assert Result.err(move r) is .Some(err) && err.say.contains(why)
+            assert Result.err(move r) is .Some(err) && err.message.contains(why)
         }
         let bad = try decode_mp4(path, b"broken", v, "url", { => false })
-        assert Result.err(move bad) is .Some(err) && err.say.contains("could not decode")
+        assert Result.err(move bad) is .Some(err) && err.message.contains("could not decode")
     }
 }
 
@@ -129,7 +129,7 @@ test "MP4 refuses dimensions, count, duration and other codecs before decoding" 
             let file = b.clone()
             for i in 0..4u64 { file[at + offset + i] = (value >> ((3 - i) * 8).to_u32()).to_u8() }
             let r = try mp4(file, "url")
-            assert Result.err(move r) is .Some(err) && err.say.contains(reason)
+            assert Result.err(move r) is .Some(err) && err.message.contains(reason)
         }
     }
 }
@@ -222,7 +222,7 @@ test "MP4 refuses too few key frames before starting the decoder" {
     provide { std.sys.Host } {
         let v = mp4(std.sys.Fs.read("embeddinggemma-2/tests/video/one-key.mp4")?, "url")?
         let r = try v.check_work("url")
-        assert Result.err(move r) is .Some(err) && err.say.contains("too few key frames")
+        assert Result.err(move r) is .Some(err) && err.message.contains("too few key frames")
     }
 }
 
@@ -379,7 +379,7 @@ test "MP4 takes only a static ffmpeg" {
         }
         let path = temp.join("robot")?
         write_program(path, std.enc.base64_decode_vec(ROBOT, .Standard)?)?
-        assert Result.err(try hagel.probe_ffmpeg(path)) is .Some(err) && err.say.contains("-version")
+        assert Result.err(try hagel.probe_ffmpeg(path)) is .Some(err) && err.message.contains("-version")
     }
 }
 
@@ -416,14 +416,14 @@ test "film listing and decoding timeouts return 504" {
 test "MP4 names the step that stopped ffmpeg at startup and how it is shut in" {
     for (code, word) in [(-4i64, "Containerfile.ffmpeg"), (-121, "oom_score_adj"), (-124, "Landlock"), (-125, "seccomp"), (-126, "execveat"), (-2, "-version")] {
         provide { EndedDecoder(code) } {
-            assert Result.err(try hagel.probe_ffmpeg("/ffmpeg")) is .Some(err) && err.say.contains(word)
+            assert Result.err(try hagel.probe_ffmpeg("/ffmpeg")) is .Some(err) && err.message.contains(word)
         }
     }
     provide { EndedDecoder(-2) } {
         let .Err(w) = try hagel.probe_ffmpeg("/ffmpeg", 1_000_005_000) else { assert false; return }
-        assert w.say.contains("1399996416") && w.say.contains("1400005000")
+        assert w.message.contains("1399996416") && w.message.contains("1400005000")
         // What the kernel makes of 1400M.
-        assert Result.err(try hagel.probe_ffmpeg("/ffmpeg", 1_000_000_000)) is .Some(err) && err.say.contains("-version")
+        assert Result.err(try hagel.probe_ffmpeg("/ffmpeg", 1_000_000_000)) is .Some(err) && err.message.contains("-version")
     }
     let line = hagel.decoder_fields(hagel.Child { landlock: 1 })
     assert line.contains("\"ffmpeg_landlock\":true") && line.contains("no cgroup v2 limit")
@@ -463,7 +463,7 @@ test "MP4 names fragments and several edits, and says what helps" {
         edits.append_move(move grown)
         for (file, what, help) in [(pieces, "fragments", "ffmpeg -i in.mp4 -c copy out.mp4"), (edits, "several edits", "ffmpeg -i in.mp4 out.mp4")] {
             let r = try mp4(file, "url")
-            assert Result.err(move r) is .Some(err) && err.say.contains(what) && err.say.contains(help)
+            assert Result.err(move r) is .Some(err) && err.message.contains(what) && err.message.contains(help)
         }
     }
 }
@@ -484,7 +484,7 @@ test "MP4 ffmpeg reads a phone's MOV like the same film in MP4" {
             for i in 0..got.len() { assert got[i][..] == rgb[i * got[0].len()..(i + 1) * got[0].len()] }
         }
         let r = try mp4(std.sys.Fs.read("known/mov/fragments.mp4")?, "url")
-        assert Result.err(move r) is .Some(err) && err.say.contains("fragments")
+        assert Result.err(move r) is .Some(err) && err.message.contains("fragments")
     }
 }
 
@@ -562,7 +562,7 @@ test "index fallback preserves the native reason and never starts on a frame lim
         let c = hagel.Child {}
         let file = std.sys.Fs.read("embeddinggemma-2/tests/video/short.mp4")?
         let cut = try test_film_index(mut c, file[..40])
-        assert Result.err(move cut) is .Some(e) && e.say == "the MP4 index is broken or cut short"
+        assert Result.err(move cut) is .Some(e) && e.message == "the MP4 index is broken or cut short"
         let at = box_at(file, "stsz") + 16
         add_be32(mut file, at, MAX_FILM_FRAMES)
         let starts = std.sync.Mutex.new(0u64)
@@ -575,7 +575,7 @@ fn no_list_on_limit(starts: std.sync.Mutex<u64>, file: [u8]) needs { std.test.As
     provide { FailedDecoder(starts, 0) } {
         let c = hagel.Child {}
         let over = try test_film_index(mut c, file)
-        assert Result.err(move over) is .Some(e) && e.say.contains("$MAX_FILM_FRAMES frames")
+        assert Result.err(move over) is .Some(e) && e.message.contains("$MAX_FILM_FRAMES frames")
     }
 }
 

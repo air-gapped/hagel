@@ -4,53 +4,53 @@ namespace hagel
 @derive(Copy)
 pub struct Load {
     /// All but the work and the model, with every ceiling reached.
-    pub rest: u64
+    pub fixed_bytes: u64
     /// Working memory of one short call.
-    pub short: u64
+    pub short_call_bytes: u64
     /// The same for a long one.
-    pub long: u64
+    pub long_call_bytes: u64
 }
 
 /// Left free for what nobody has counted.
-const SPARE: u64 = 100_000_000
+const UNCOUNTED_MEMORY_BYTES: u64 = 100_000_000
 
 /// What the work on calls may take together. Without a memory limit there is no end to it.
 @derive(Copy)
-pub struct WorkRoom { pub bytes: u64 = std.u64.MAX, pub short: u64 = 0, pub long: u64 = 0 }
+pub struct WorkRoom { pub total_bytes: u64 = std.u64.MAX, pub short_call_bytes: u64 = 0, pub long_call_bytes: u64 = 0 }
 
-pub fn Load.room(load: Load, limit: u64, model: u64) -> WorkRoom {
-    WorkRoom { bytes: std.u64.saturating_sub(limit, model + load.rest + SPARE), short: load.short, long: load.long }
+pub fn Load.room(needs: Load, limit_bytes: u64, model_bytes: u64) -> WorkRoom {
+    WorkRoom { total_bytes: std.u64.saturating_sub(limit_bytes, model_bytes + needs.fixed_bytes + UNCOUNTED_MEMORY_BYTES), short_call_bytes: needs.short_call_bytes, long_call_bytes: needs.long_call_bytes }
 }
 
 /// May one more call start beside work of so many bytes? A long one leaves room for a short one, and short ones for a
 /// long one, so that neither can lock out the other. One call can always be worked on, however small the limit.
-pub fn WorkRoom.fits(r: WorkRoom, work: u64, longs: u64, long: bool) -> bool {
-    if work == 0 { return true }
-    let more = if long { r.long + if longs > 0 { r.short } else { 0 } } else { r.short + if longs == 0 { r.long } else { 0 } }
-    work + more <= r.bytes
+pub fn WorkRoom.fits(memory: WorkRoom, booked_bytes: u64, long_calls_at_work: u64, is_long: bool) -> bool {
+    if booked_bytes == 0 { return true }
+    let this_call_and_one_of_the_other_kind = if is_long { memory.long_call_bytes + if long_calls_at_work > 0 { memory.short_call_bytes } else { 0 } } else { memory.short_call_bytes + if long_calls_at_work == 0 { memory.long_call_bytes } else { 0 } }
+    booked_bytes + this_call_and_one_of_the_other_kind <= memory.total_bytes
 }
 
 /// The most calls at once, and the most long ones, for the log.
-pub fn WorkRoom.most(r: WorkRoom, workers: u64) -> (u64, u64) {
-    let (calls, work) = (1u64, r.long)
-    while calls < workers && r.fits(work, 1, false) { calls += 1; work += r.short }
-    let (longs, work) = (1u64, r.long)
-    while longs + 1 < workers && r.fits(work, longs, true) { longs += 1; work += r.long }
-    (calls, longs)
+pub fn WorkRoom.most(memory: WorkRoom, workers: u64) -> (u64, u64) {
+    let (calls, booked_bytes) = (1u64, memory.long_call_bytes)
+    while calls < workers && memory.fits(booked_bytes, 1, false) { calls += 1; booked_bytes += memory.short_call_bytes }
+    let (long_calls, booked_bytes) = (1u64, memory.long_call_bytes)
+    while long_calls + 1 < workers && memory.fits(booked_bytes, long_calls, true) { long_calls += 1; booked_bytes += memory.long_call_bytes }
+    (calls, long_calls)
 }
 
 /// All that these limits let in, with answers of so many bytes: bodies, answers, their copies and the connections.
-pub fn Limits.most_bytes(l: Limits, answer: u64) -> u64 {
-    let bodies = l.max_all_calls_bytes + l.small_body_extra_bytes + l.max_connections * PAGE_BYTES
-    let answers = l.max_all_answers_bytes + l.small_body_extra_bytes
+pub fn Limits.most_bytes(limits: Limits, max_answer_bytes: u64) -> u64 {
+    let bodies = limits.max_all_calls_bytes + limits.small_call_extra_bytes + limits.max_connections * PAGE_BYTES
+    let answers = limits.max_all_answers_bytes + limits.small_call_extra_bytes
     // http copies an answer twice when it takes it over, and a body once when its room grows.
-    let copies = 2 * answer + l.max_body_bytes + HEAD_AND_NEXT_CALL_BYTES
+    let copies = 2 * max_answer_bytes + limits.max_body_bytes + HEAD_AND_NEXT_CALL_BYTES
     // The kernel doubles what it is asked for, and goes over by up to a packet of 64 KB.
-    let sockets = l.max_connections * (2 * (SEND_BUFFER_BYTES + RECEIVE_BUFFER_BYTES).to_u64() + 65_536)
+    let sockets = limits.max_connections * (2 * (SEND_BUFFER_BYTES + RECEIVE_BUFFER_BYTES).to_u64() + 65_536)
     // http keeps so much of small answers nobody reads, one answer more, and a block of 16 KB that came in.
-    let unread = l.max_connections * (http.PIPE_CAP + 2 * 16_384)
+    let unread_input_and_output = limits.max_connections * (http.PIPE_CAP + 2 * 16_384)
     // The kernel charges a waiting socket to the container only after accept. It then counts in sockets.
-    bodies + answers + copies + sockets + unread
+    bodies + answers + copies + sockets + unread_input_and_output
 }
 
 /// The kernel keeps a limit in whole pages, so 1400M becomes a little less than it says.
@@ -64,19 +64,19 @@ fn limit_in(path: str) -> Option<u64> needs { std.sys.Fs } {
 
 /// The lowest cgroup v2 memory limit on this process, its own or one above it. None if there is none to read.
 pub fn memory_limit() -> Option<u64> needs { std.sys.Fs } {
-    let groups = (try std.sys.Fs.read_text("/proc/self/cgroup")).ok() ?? ""
-    let dir = ""
-    for line in groups.lines() { if line.starts_with("0::/") { dir = line[3..].trim().clone() } }
-    if dir == "/" { dir = "" }
-    let least: Option<u64> = .None
+    let cgroup_lines = (try std.sys.Fs.read_text("/proc/self/cgroup")).ok() ?? ""
+    let cgroup_dir = ""
+    for line in cgroup_lines.lines() { if line.starts_with("0::/") { cgroup_dir = line[3..].trim().clone() } }
+    if cgroup_dir == "/" { cgroup_dir = "" }
+    let lowest_limit: Option<u64> = .None
     loop {
-        if limit_in("/sys/fs/cgroup$dir/memory.max") is .Some(n) { least = .Some(std.num.min(n, least ?? n)) }
-        let up = 0u64
-        for i in 0..dir.len() { if dir.byte(i) == '/' { up = i } }
-        if dir.len() == 0 { break }
-        dir = dir[..up].clone()
+        if limit_in("/sys/fs/cgroup$cgroup_dir/memory.max") is .Some(limit) { lowest_limit = .Some(std.num.min(limit, lowest_limit ?? limit)) }
+        let last_slash = 0u64
+        for i in 0..cgroup_dir.len() { if cgroup_dir.byte(i) == '/' { last_slash = i } }
+        if cgroup_dir.len() == 0 { break }
+        cgroup_dir = cgroup_dir[..last_slash].clone()
     }
-    least
+    lowest_limit
 }
 
 test "the lowest memory limit counts, its own or one above it" {
@@ -100,36 +100,36 @@ test "the lowest memory limit counts, its own or one above it" {
 }
 
 test "no more calls are worked on than the limit has room for, and always one" {
-    let load = Load { rest: 200_000_000, short: 10_000_000, long: 110_000_000 }
+    let needs = Load { fixed_bytes: 200_000_000, short_call_bytes: 10_000_000, long_call_bytes: 110_000_000 }
     // 400 MB are left for work.
-    let r = load.room(1_000_000_000, 300_000_000)
-    assert r.bytes == 400_000_000
-    assert r.most(4) == (4, 3)
-    assert r.most(16) == (16, 3)
-    assert r.most(1) == (1, 1)
-    assert load.room(100, 300_000_000).most(16) == (1, 1)
+    let memory = needs.room(1_000_000_000, 300_000_000)
+    assert memory.total_bytes == 400_000_000
+    assert memory.most(4) == (4, 3)
+    assert memory.most(16) == (16, 3)
+    assert memory.most(1) == (1, 1)
+    assert needs.room(100, 300_000_000).most(16) == (1, 1)
     // Where a short call takes as much as a long one, there are fewer of both.
-    assert WorkRoom { bytes: 400_000_000, short: 100_000_000, long: 100_000_000 }.most(16) == (4, 3)
+    assert WorkRoom { total_bytes: 400_000_000, short_call_bytes: 100_000_000, long_call_bytes: 100_000_000 }.most(16) == (4, 3)
     assert WorkRoom {}.most(16) == (16, 15)
 }
 
 test "in any order of calls the work stays within its room, and neither kind locks out the other" (seed: u64) {
-    for r in [WorkRoom { bytes: 400, short: 10, long: 110 }, WorkRoom { bytes: 400, short: 100, long: 100 }, WorkRoom { bytes: 230, short: 10, long: 110 }] {
-        let (shorts, longs) = (0u64, 0u64)
-        let turn = seed + 1
+    for memory in [WorkRoom { total_bytes: 400, short_call_bytes: 10, long_call_bytes: 110 }, WorkRoom { total_bytes: 400, short_call_bytes: 100, long_call_bytes: 100 }, WorkRoom { total_bytes: 230, short_call_bytes: 10, long_call_bytes: 110 }] {
+        let (short_calls, long_calls) = (0u64, 0u64)
+        let random = seed + 1
         for _ in 0..2000 {
-            turn = turn * 48_271 % 2_147_483_647
-            let work = shorts * r.short + longs * r.long
-            match turn / 7 % 4 {
-                0 => if shorts > 0 { shorts -= 1 }
-                1 => if longs > 0 { longs -= 1 }
-                2 => if r.fits(work, longs, false) { shorts += 1 }
-                _ => if r.fits(work, longs, true) { longs += 1 }
+            random = random * 48_271 % 2_147_483_647
+            let booked_bytes = short_calls * memory.short_call_bytes + long_calls * memory.long_call_bytes
+            match random / 7 % 4 {
+                0 => if short_calls > 0 { short_calls -= 1 }
+                1 => if long_calls > 0 { long_calls -= 1 }
+                2 => if memory.fits(booked_bytes, long_calls, false) { short_calls += 1 }
+                _ => if memory.fits(booked_bytes, long_calls, true) { long_calls += 1 }
             }
-            let work = shorts * r.short + longs * r.long
-            assert work <= r.bytes
-            assert longs > 0 || r.fits(work, longs, true)
-            assert shorts > 0 || r.fits(work, longs, false)
+            let booked_bytes = short_calls * memory.short_call_bytes + long_calls * memory.long_call_bytes
+            assert booked_bytes <= memory.total_bytes
+            assert long_calls > 0 || memory.fits(booked_bytes, long_calls, true)
+            assert short_calls > 0 || memory.fits(booked_bytes, long_calls, false)
         }
     }
 }

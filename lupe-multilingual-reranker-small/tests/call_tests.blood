@@ -9,8 +9,8 @@ fn call(body: [u8]) -> hagel.Done needs { std.sys.Fs, std.tasks.Tasks } fails { 
 test "rerank echoes text, keeps tied documents in order, and reports paired tokens" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let reply = call(b"{\"query\":\"a\",\"documents\":[{\"text\":\"b\",\"title\":\"ignored\"},\"b\"],\"return_documents\":true}")?
-        assert reply.reply.status == 200
-        let text = match reply.reply.body { .Text(s) => s.clone(), _ => "" }
+        assert reply.response.status == 200
+        let text = match reply.response.body { .Text(s) => s.clone(), _ => "" }
         let c = std.json.Cursor.new(std.bytes.of_str(text))
         let rows = c.field("results")?
         let first = rows.index(0)?
@@ -24,7 +24,7 @@ test "rerank echoes text, keeps tied documents in order, and reports paired toke
         assert first.field("document")?.opt_field("title")? is .None
         assert c.field("usage")?.u64_or("total_tokens", 0)? == 10
         assert c.field("meta")?.field("api_version")?.str_or("version", "")? == "2"
-        assert reply.counts == [2u64, 10u64]
+        assert reply.counter_increments == [2u64, 10u64]
     }
 }
 
@@ -45,8 +45,8 @@ fn repeated_word(n: u64) -> str {
 test "rerank reports passage cuts and returns only the requested results" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let reply = call(std.bytes.of_str("{\"query\":\"a\",\"documents\":[\"${repeated_word(4)}\",\"\"],\"max_tokens_per_doc\":2,\"top_n\":1,\"client_tag\":42}"))?
-        assert reply.reply.status == 200
-        let text = match reply.reply.body { .Text(s) => s.clone(), _ => "" }
+        assert reply.response.status == 200
+        let text = match reply.response.body { .Text(s) => s.clone(), _ => "" }
         let c = std.json.Cursor.new(std.bytes.of_str(text))
         let rows = c.field("results")?
         let .Some(row) = rows.next_elem()? else { assert false; return }
@@ -56,9 +56,9 @@ test "rerank reports passage cuts and returns only the requested results" {
         assert cut.u64_or("documents", 0)? == 1
         assert cut.u64_or("max_tokens_per_doc", 0)? == 2
         assert cut.u64_or("max_pair_tokens", 0)? == 512
-        assert reply.counts == [2u64, 10u64]
-        assert reply.fields.contains("\"truncated_documents\":1")
-        assert reply.fields.contains("\"unknown_fields\":[\"client_tag\"]")
+        assert reply.counter_increments == [2u64, 10u64]
+        assert reply.log_fields.contains("\"truncated_documents\":1")
+        assert reply.log_fields.contains("\"unknown_fields\":[\"client_tag\"]")
     }
 }
 
@@ -88,8 +88,8 @@ test "rerank names rejected fields and enforces token and document ceilings befo
         ]
         for (body, param, status) in examples {
             let r = answer(b, m, t, "/rerank", std.bytes.of_str(body), 1, { _ => false }, { => false })
-            assert r.reply.status == status
-            let text = match r.reply.body { .Text(s) => s.clone(), _ => "" }
+            assert r.response.status == status
+            let text = match r.response.body { .Text(s) => s.clone(), _ => "" }
             let err = std.json.Cursor.new(std.bytes.of_str(text)).field("error")?
             assert err.str_or("param", "")? == param
         }
@@ -151,7 +151,7 @@ test "the default passage allowance leaves room for the query and all three mark
 test "rerank puts Stockholm first for the capital of Sweden" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let reply = call(std.bytes.of_str(r#"{"query":"What is the capital of Sweden?","documents":["Oslo is the capital of Norway.","Stockholm is the capital of Sweden."]}"#))?
-        let http.Body.Text(text) = reply.reply.body else { assert false; return }
+        let http.Body.Text(text) = reply.response.body else { assert false; return }
         let first = std.json.Cursor.new(std.bytes.of_str(text)).field("results")?.index(0)?
         assert first.u64_or("index", 0)? == 1
         let score = first.field("relevance_score")?.as_f64()?
@@ -175,8 +175,8 @@ test "all ceilings and the cached program fit in the container, however many CPU
     provide { std.sys.Host } { assert std.sys.Fs.read_text("$NAME/deploy.yaml")?.contains("memory: ${limit >> 20}Mi }") }
     let l = memory_at_all_ceilings()
     let r = l.room(limit, 165_000_000)
-    assert l.rest + r.bytes + 165_000_000 + 100_000_000 == limit
+    assert l.fixed_bytes + r.total_bytes + 165_000_000 + 100_000_000 == limit
     assert r.most(4) == (4, 3)
     let (calls, _) = r.most(64)
-    assert calls > 4 && calls * l.long <= r.bytes
+    assert calls > 4 && calls * l.long_call_bytes <= r.total_bytes
 }

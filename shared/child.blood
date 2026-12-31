@@ -97,7 +97,7 @@ pub fn probe_ffmpeg(path: str, server_bytes: u64 = 0) -> str needs { Decoder } f
 
 pub fn open_decoder(mut c: Child, path: str, gone: || -> bool) needs { Decoder } fails { Wrong, NoRoom } {
     loop {
-        if gone() { fail wrong(HUNG_UP, "") }
+        if gone() { fail wrong(CALLER_HUNG_UP, "") }
         let code = Decoder.open(mut c, path, false)
         if code == 0 { return }
         if code == -2 || code == -3 { fail NoRoom {} }

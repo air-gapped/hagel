@@ -39,7 +39,7 @@ pub fn main() fails { std.sys.IoError } {
         let codes = languages(engine, true)
         let guess = Guess.new(engine, std.sys.Env.var("HAGEL_LANGUAGES") ?? "", whole[first..last]) catch {
             w => {
-                hagel.log_error("${w.param}: ${w.say}")
+                hagel.log_error("${w.param}: ${w.message}")
                 hagel.close_maps(move maps)
                 return std.sys.Process.exit(2)
             }
@@ -48,12 +48,12 @@ pub fn main() fails { std.sys.IoError } {
         let info = about(sum, width, codes, threads)
         if program is .Some(path) {
             let fields = hagel.probe_ffmpeg(path, 1_000_000_000) catch { w => {
-                hagel.log_error("cannot use HAGEL_FFMPEG=$path: ${w.say}.")
+                hagel.log_error("cannot use HAGEL_FFMPEG=$path: ${w.message}.")
                 hagel.close_maps(move maps)
                 return std.sys.Process.exit(2)
             } }
-            info.start_fields.push(fields)
-            info.takes = "WAV, FLAC or sound through ffmpeg"
+            info.start_log_fields.push(fields)
+            info.accepted_input = "WAV, FLAC or sound through ffmpeg"
         }
         let free = std.sync.Mutex.new(move maps)
         let code = try {

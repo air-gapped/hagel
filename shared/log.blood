@@ -1,116 +1,116 @@
 namespace hagel
 
 /// One line of JSON on standard output. Never put a caller's text in it, nor numbers made from it.
-pub struct Line { pub out: str }
+pub struct Line { pub json: str }
 
 pub fn line(level: str, message: str) -> Line needs { std.sys.Clock } {
-    let l = Line { out: "{" }
-    l.text("time", std.time.format_rfc3339(std.sys.Clock.wall()))
-    l.text("level", level)
-    l.text("msg", message)
-    l
+    let log_line = Line { json: "{" }
+    log_line.text("time", std.time.format_rfc3339(std.sys.Clock.wall()))
+    log_line.text("level", level)
+    log_line.text("msg", message)
+    log_line
 }
 
-pub fn Line.key(mut l: Line, key: str) {
-    if l.out != "{" { l.out.push(",") }
-    l.out.push("\"$key\":")
+pub fn Line.key(mut log_line: Line, key: str) {
+    if log_line.json != "{" { log_line.json.push(",") }
+    log_line.json.push("\"$key\":")
 }
 
-pub fn Line.text(mut l: Line, key: str, value: str) {
-    l.key(key)
-    l.out.push(std.json.encode(value.clone()))
+pub fn Line.text(mut log_line: Line, key: str, value: str) {
+    log_line.key(key)
+    log_line.json.push(std.json.encode(value.clone()))
 }
 
-pub fn Line.number(mut l: Line, key: str, value: u64) {
-    l.key(key)
-    l.out.push("$value")
+pub fn Line.number(mut log_line: Line, key: str, value: u64) {
+    log_line.key(key)
+    log_line.json.push("$value")
 }
 
 /// Nanoseconds, written as milliseconds with one decimal.
-pub fn Line.ms(mut l: Line, key: str, ns: u64) {
-    l.key(key)
-    l.out.push("${ns / 1_000_000}.${ns / 100_000 % 10}")
+pub fn Line.ms(mut log_line: Line, key: str, ns: u64) {
+    log_line.key(key)
+    log_line.json.push("${ns / 1_000_000}.${ns / 100_000 % 10}")
 }
 
 /// The whole line goes out in one piece, so that two threads do not mix theirs.
-pub fn Line.write(mut l: Line) needs { std.sys.Stdio } {
-    l.out.push("}\n")
-    std.sys.Stdio.write_out(l.out) ?? ()
+pub fn Line.write(mut log_line: Line) needs { std.sys.Stdio } {
+    log_line.json.push("}\n")
+    std.sys.Stdio.write_out(log_line.json) ?? ()
 }
 
 pub fn log_error(message: str) needs { std.sys.Clock, std.sys.Stdio } {
-    let l = line("error", message)
-    l.write()
+    let log_line = line("error", message)
+    log_line.write()
 }
 
 /// A setting, and whether it was set or is the default.
-struct Setting { name: str, value: str, set: bool }
+struct Setting { name: str, value: str, is_set: bool }
 
-fn setting(name: str, otherwise: str) -> Setting needs { std.sys.Env } {
+fn setting(name: str, default: str) -> Setting needs { std.sys.Env } {
     match std.sys.Env.var(name) {
-        .Some(value) => Setting { name: name.clone(), value, set: true }
-        .None => Setting { name: name.clone(), value: otherwise.clone(), set: false }
+        .Some(value) => Setting { name: name.clone(), value, is_set: true }
+        .None => Setting { name: name.clone(), value: default.clone(), is_set: false }
     }
 }
 
-fn log_start(settings: [Setting], threads: u64, about: About, most: (u64, u64), memory: Option<u64>) needs { std.sys.Clock, std.sys.Stdio } {
-    let l = hagel.line("info", "start")
-    l.text("version", about.version)
-    l.text("model", about.name)
-    l.text("model_origin", about.origin)
-    l.text("model_file", about.file)
-    l.text("model_format", about.format)
-    l.text("model_sha256", about.sha256)
-    l.text("model_license", about.license)
-    l.text("takes", about.takes)
-    l.out.push(about.start_fields)
-    l.number("threads", threads)
-    l.number("calls_at_once", most.0)
-    l.number("long_calls_at_once", most.1)
-    if memory is .Some(limit) { l.number("memory_limit", limit) }
-    l.key("limits")
-    l.out.push(limits_text(about))
-    l.key("config")
-    l.out.push("{")
+fn log_start(settings: [Setting], threads: u64, facts: About, max_calls_and_long_calls: (u64, u64), memory_limit_bytes: Option<u64>) needs { std.sys.Clock, std.sys.Stdio } {
+    let log_line = hagel.line("info", "start")
+    log_line.text("version", facts.program_version)
+    log_line.text("model", facts.model_name)
+    log_line.text("model_origin", facts.model_origin)
+    log_line.text("model_file", facts.model_file_name)
+    log_line.text("model_format", facts.model_format)
+    log_line.text("model_sha256", facts.model_sha256)
+    log_line.text("model_license", facts.model_license)
+    log_line.text("takes", facts.accepted_input)
+    log_line.json.push(facts.start_log_fields)
+    log_line.number("threads", threads)
+    log_line.number("calls_at_once", max_calls_and_long_calls.0)
+    log_line.number("long_calls_at_once", max_calls_and_long_calls.1)
+    if memory_limit_bytes is .Some(limit) { log_line.number("memory_limit", limit) }
+    log_line.key("limits")
+    log_line.json.push(limits_text(facts))
+    log_line.key("config")
+    log_line.json.push("{")
     for i in 0..settings.len() {
-        if i > 0 { l.out.push(",") }
-        l.out.push("\"${settings[i].name}\":{\"value\":${std.json.encode(settings[i].value.clone())},\"from\":\"${if settings[i].set { "environment" } else { "default" }}\"}")
+        if i > 0 { log_line.json.push(",") }
+        log_line.json.push("\"${settings[i].name}\":{\"value\":${std.json.encode(settings[i].value.clone())},\"from\":\"${if settings[i].is_set { "environment" } else { "default" }}\"}")
     }
-    l.out.push("}")
-    l.write()
+    log_line.json.push("}")
+    log_line.write()
 }
 
-fn log_request(meta: http.RequestMeta, method: str, path: str, status: u16, details: Option<(str, str)>, work_ns: u64) needs { std.sys.Clock, std.sys.Stdio } {
-    let l = hagel.line(if status >= 500 { "error" } else if status >= 400 { "warn" } else { "info" }, "request")
-    l.number("request_id", meta.request_id)
-    if meta.trace is .Some(trace) { l.text("trace_id", trace.trace_id.to_hex()) }
-    l.text("method", method)
-    l.text("path", path)
-    l.number("status", status.to_u64())
-    let whole = std.u64.saturating_sub(std.sys.Clock.now(), meta.start_ns)
-    l.ms("ms", whole)
-    if details is .Some((fields, error)) {
-        l.ms("wait_ms", std.u64.saturating_sub(whole, work_ns))
-        if error.len() > 0 { l.text("error", error) }
-        l.out.push(fields)
+fn log_request(meta: http.RequestMeta, method: str, path: str, status: u16, fields_and_error: Option<(str, str)>, work_ns: u64) needs { std.sys.Clock, std.sys.Stdio } {
+    let log_line = hagel.line(if status >= 500 { "error" } else if status >= 400 { "warn" } else { "info" }, "request")
+    log_line.number("request_id", meta.request_id)
+    if meta.trace is .Some(trace) { log_line.text("trace_id", trace.trace_id.to_hex()) }
+    log_line.text("method", method)
+    log_line.text("path", path)
+    log_line.number("status", status.to_u64())
+    let answer_ns = std.u64.saturating_sub(std.sys.Clock.now(), meta.start_ns)
+    log_line.ms("ms", answer_ns)
+    if fields_and_error is .Some((fields, error)) {
+        log_line.ms("wait_ms", std.u64.saturating_sub(answer_ns, work_ns))
+        if error.len() > 0 { log_line.text("error", error) }
+        log_line.json.push(fields)
     }
-    l.write()
+    log_line.write()
 }
 
-pub fn limits_text(about: About) -> str {
-    let limits = std.json.encode(about.limits.clone())
-    let comma = std.bytes.find(std.bytes.of_str(limits), 0, limits.len(), b",")
-    "${std.text.from_utf8_slice(std.bytes.of_str(limits)[0..comma]) ?? ""}${about.limit_fields}${std.text.from_utf8_slice(std.bytes.of_str(limits)[comma..]) ?? ""}"
+pub fn limits_text(facts: About) -> str {
+    let json = std.json.encode(facts.limits.clone())
+    let first_comma = std.bytes.find(std.bytes.of_str(json), 0, json.len(), b",")
+    "${std.text.from_utf8_slice(std.bytes.of_str(json)[0..first_comma]) ?? ""}${facts.limits_log_fields}${std.text.from_utf8_slice(std.bytes.of_str(json)[first_comma..]) ?? ""}"
 }
 
 /// Names for the log only. A scan that fails leaves the usual answer to the program.
-pub fn unknown_fields(body: [u8], known: |std.json.Field| -> bool) -> str {
-    let c = std.json.Cursor.new(body)
+pub fn unknown_fields(body: [u8], is_known: |std.json.Field| -> bool) -> str {
+    let cursor = std.json.Cursor.new(body)
     let names: Vec<str> = []
     while names.len() < 3 {
-        let .Some(f) = c.next_field() catch { std.json.Bad { .. } => break } else { break }
-        if known(f) { continue }
-        let name = f.key_str() catch { std.json.Bad { .. } => break }
+        let .Some(field) = cursor.next_field() catch { std.json.Bad { .. } => break } else { break }
+        if is_known(field) { continue }
+        let name = field.key_str() catch { std.json.Bad { .. } => break }
         names.push(name[0..name.floor_char_boundary(64)].clone())
     }
     if names.is_empty() { "" } else { ",\"unknown_fields\":${std.json.encode(names)}" }

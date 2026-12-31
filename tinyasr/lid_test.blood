@@ -28,7 +28,7 @@ test "the owner narrows guesses only and an invalid code lists the choices" {
     assert candidates(" sv, en ", codes)? == ["sv", "en"]
     assert candidates("no", codes)? == ["no"]
     let .Err(wrong) = try candidates("sv,xx", codes) else { assert false; return }
-    assert wrong.param == "HAGEL_LANGUAGES" && wrong.say.contains("sv, en, no")
+    assert wrong.param == "HAGEL_LANGUAGES" && wrong.message.contains("sv, en, no")
     assert options([("language", "no")], codes)?.lang == "no"
 }
 
@@ -89,7 +89,7 @@ test "two callers get their own language and silence has a default" {
         let results = std.tasks.par_map_dynamic([1u64, 2], 1) { number =>
             let call = hagel.Call.new(traffic_lock, http.ConnId { slot: number.to_u32(), gen: 1 }, number)
             let done = answer(engine, model, vad, codes, 1, call, kind, if number == 1 { swedish } else { english }, guess)
-            (done.reply.header("Content-Language") ?? "", done.fields)
+            (done.response.header("Content-Language") ?? "", done.log_fields)
         }
         assert results[0].0 == "sv" && results[1].0 == "en"
         for result in results { assert result.1.contains("guessed") }
@@ -99,9 +99,9 @@ test "two callers get their own language and silence has a default" {
             traffic_lock.with({ mut traffic => traffic.answers.clear() })
             let choice = Guess.new(engine, setting, if setting.len() == 2 { finder_file[..0] } else { finder_file[..] })?
             let done = answer(engine, model, vad, codes, 1, call, kind, upload(path, lang)?, choice)
-            assert done.reply.header("Content-Language") == .Some(expected.clone())
-            if lang != "" { assert done.fields.contains("named") }
-            let .Text(text) = done.reply.body else { assert false; return }
+            assert done.response.header("Content-Language") == .Some(expected.clone())
+            if lang != "" { assert done.log_fields.contains("named") }
+            let .Text(text) = done.response.body else { assert false; return }
             assert std.json.Cursor.new(text).field("language")?.as_str()? == expected
             assert std.json.Cursor.new(text).field("text")?.as_str()? == ""
         }

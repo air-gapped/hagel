@@ -29,8 +29,8 @@ pub fn FetchSettings.env() -> FetchSettings needs { std.sys.Env, std.sys.TlsRoot
 
 struct Destination { url: http.Url, addr: std.sys.SocketAddr, name: tls.ServerName }
 
-fn refused(param: str, say: str, status: u16 = 400) -> NoMedia {
-    NoMedia { status, say: say.clone(), param: param.clone() }
+fn refused(param: str, message: str, status: u16 = 400) -> NoMedia {
+    NoMedia { status, message: message.clone(), param: param.clone() }
 }
 
 fn local4(ip: u32) -> bool { ip == 0 || ip == 0x6464_64c8 || ip >> 24 == 127 || ip >> 16 == 0xa9fe }
@@ -166,7 +166,7 @@ pub layer Fetch(settings: FetchSettings, traffic_lock: std.sync.Mutex<Traffic>, 
             ?? fail refused("input", "media file is closed")
         defer state.with({ mut s => s.files.push(move file) })
         if from > file.size || into.len() > file.size - from { fail refused(file.param, "read past end of media") }
-        if gone() { fail refused(file.param, HUNG_UP) }
+        if gone() { fail refused(file.param, CALLER_HUNG_UP) }
         if into.len() == 0 { return }
         let n = into.len()
         state.with({ mut s => try charge(traffic_lock, mut s.used, n, file.param) })?
@@ -199,7 +199,7 @@ fn release_open(state: std.sync.Mutex<Transfers>, slots: std.sync.Mutex<u64>) {
 }
 
 fn deadline(until: u64, ms: u64, param: str, gone: || -> bool) -> u64 needs { std.sys.Clock } fails { NoMedia } {
-    if gone() { fail refused(param, HUNG_UP) }
+    if gone() { fail refused(param, CALLER_HUNG_UP) }
     let now = std.sys.Clock.now()
     if now >= until { fail refused(param, SLOW, 504) }
     std.num.min<u64>(until, now + ms * 1_000_000)
@@ -237,12 +237,12 @@ fn transfer(settings: FetchSettings, traffic_lock: std.sync.Mutex<Traffic>, stat
         std.sys.IoError { .. } => .Some(refused(file.param, "could not reach or read from media host", 502))
         tls.Error.Cert { .. } | tls.Error.Protocol { .. } | tls.Error.Alert { .. } | tls.Error.Disabled =>
             .Some(refused(file.param, "media requires TLS 1.3 and a trusted certificate", 502))
-        NoMedia { status, say, param } => .Some(NoMedia { status, say, param })
+        NoMedia { status, message, param } => .Some(NoMedia { status, message, param })
         tls.Error.Truncated { .. } | tls.Error.Io { .. } | http.BadReply { .. } | std.io.TooLong { .. } =>
             .Some(refused(file.param, BAD_REPLY, 502))
     }
     if move problem is .Some(e) {
-        e.say.push(file.original)
+        e.message.push(file.original)
         fail e
     }
 }

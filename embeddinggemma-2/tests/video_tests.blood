@@ -85,8 +85,8 @@ test "video rows match Google before the model runs" {
         assert order.ids[0] == video_row(cases[0], 32)
         let refusal = try { let _ = read_order(b, m, t, message([long.clone(), long]), { => false }, "", { _ => true })?; "" } catch {
             hagel.NoRoom {} => "no room"
-            hagel.NoMedia { say, .. } => say
-            hagel.Wrong { say, .. } => say
+            hagel.NoMedia { message, .. } => message
+            hagel.Wrong { message, .. } => message
             std.json.Bad { .. } => "bad JSON"
         }
         assert refusal.contains("longer than 8192 tokens")

@@ -196,7 +196,7 @@ fn offset_cases(traffic_lock: std.sync.Mutex<hagel.Traffic>) needs { hagel.Decod
             // Give the sparse reader a range source without a local decoder handle.
             let remote = hagel.Opened { id: one.id, size: one.size }
             let why = try { let _ = sparse_index(mut c, remote, "url", { => false })?; "" } catch {
-                hagel.Wrong { say, .. } => say
+                hagel.Wrong { message, .. } => message
                 _ => ?
             }
             LocalHost.close(c.input)
@@ -262,7 +262,7 @@ fn allowance_case(traffic_lock: std.sync.Mutex<hagel.Traffic>) needs { std.sys.H
         hagel.Media.read(one, 0, mut buf[1..], { => false })?
         assert buf[0] == 17
         hagel.Media.close(one)
-        assert Result.err(try hagel.Media.read(two, 0, mut buf[..1], { => false })) is .Some(e) && e.say.contains("64 MB")
+        assert Result.err(try hagel.Media.read(two, 0, mut buf[..1], { => false })) is .Some(e) && e.message.contains("64 MB")
     }
 }
 

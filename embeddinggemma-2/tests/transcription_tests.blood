@@ -8,18 +8,18 @@ const FILE_REFUSAL: (str, str) = (
     " bytes read)\",\"type\":\"server_error\",\"param\":null,\"code\":null}}"
 )
 const AUDIO_LIMITS: hagel.Limits = hagel.Limits {
-    max_body_bytes: MAX_FILE + 65_536, max_all_calls_bytes: 32_000_000, small_body_extra_bytes: 0, max_all_answers_bytes: 4096,
+    max_body_bytes: MAX_FILE + 65_536, max_all_calls_bytes: 32_000_000, small_call_extra_bytes: 0, max_all_answers_bytes: 4096,
     body_stall_timeout_ms: 3000, body_arrival_timeout_ms: 8000, answer_read_timeout_ns: 2 * SECOND, answer_stall_timeout_ns: SECOND,
-    max_short_wait_ns: SECOND, max_long_wait_ns: 2 * SECOND, max_media_wait_ns: 3 * SECOND,
-    queue_places: 4, short_call_extra_places: 0, max_connections: 16, refused_caller_linger_ns: SECOND
+    max_short_call_wait_ns: SECOND, max_long_call_wait_ns: 2 * SECOND, max_media_call_wait_ns: 3 * SECOND,
+    queue_places: 4, short_call_extra_places: 0, max_connections: 16, refused_caller_keep_open_ns: SECOND
 }
 
 fn transcription_about() -> hagel.About {
     hagel.About {
-        name: "test-transcription", owner: "hagel", origin: "", file: "", format: "", sha256: "", license: "",
-        version: "0", takes: "file", paths: [TRANSCRIBE], limits: AUDIO_LIMITS, drain_ms: 1000, response_bytes: 4096,
+        model_name: "test-transcription", model_owner: "hagel", model_origin: "", model_file_name: "", model_format: "", model_sha256: "", model_license: "",
+        program_version: "0", accepted_input: "file", call_paths: [TRANSCRIBE], limits: AUDIO_LIMITS, drain_ms: 1000, max_answer_bytes: 4096,
         counters: [("hagel_seconds_total", "Seconds worked"), ("hagel_files_total", "Files read")],
-        body_refusal: .Some(FILE_REFUSAL), queue_counts_only_waiting: true
+        body_too_large_json: .Some(FILE_REFUSAL), queue_counts_only_waiting: true
     }
 }
 
@@ -71,20 +71,20 @@ fn file_bounds(req: http.Request) -> Option<(u64, u64)> {
 layer Transcription: hagel.Work needs { std.sys.Clock } {
     fn answer(_model: [u8], _path: str, req: http.Request, call: hagel.Call) -> hagel.Done {
         let .Some((start, end)) = file_bounds(req) else {
-            return hagel.Done { reply: hagel.refuse(400, hagel.wrong("expected a multipart file", "file")) }
+            return hagel.Done { response: hagel.refuse(400, hagel.wrong("expected a multipart file", "file")) }
         }
         let length = end - start
-        if length > MAX_FILE { return hagel.Done { reply: hagel.size_refusal(length, FILE_REFUSAL) } }
-        if !call.reserve(128) { return hagel.Done { reply: hagel.overloaded() } }
+        if length > MAX_FILE { return hagel.Done { response: hagel.size_refusal(length, FILE_REFUSAL) } }
+        if !call.reserve(128) { return hagel.Done { response: hagel.overloaded() } }
         for _ in 0..WORK_SECONDS * 20 {
-            if call.gone() { return hagel.Done { reply: http.Response.status(499), error: hagel.HUNG_UP } }
+            if call.gone() { return hagel.Done { response: http.Response.status(499), logged_error: hagel.CALLER_HUNG_UP } }
             pause(50)
         }
         let sum = 0u64
         for byte in req.body_bytes()[start..end] { sum += byte.to_u64() }
         hagel.Done {
-            reply: http.Response.text(200, "{\"length\":$length,\"sum\":$sum}").with_content_type("application/json"),
-            counts: [WORK_SECONDS, 1], fields: ",\"seconds\":$WORK_SECONDS,\"files\":1"
+            response: http.Response.text(200, "{\"length\":$length,\"sum\":$sum}").with_content_type("application/json"),
+            counter_increments: [WORK_SECONDS, 1], log_fields: ",\"seconds\":$WORK_SECONDS,\"files\":1"
         }
     }
 }

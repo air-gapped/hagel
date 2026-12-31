@@ -13,8 +13,8 @@ fn refused_part(text: str, at: str, advice: str) needs { std.test.Asserts } {
         return
     }
     assert w.param == at
-    assert w.say.contains(advice)
-    assert !w.say.contains("caller-secret")
+    assert w.message.contains(advice)
+    assert !w.message.contains("caller-secret")
     let reply = hagel.refuse(400, w)
     assert reply.status == 400
     assert reply.body is .Text(body) && body.contains("invalid_request_error") && !body.contains("caller-secret")
@@ -344,7 +344,7 @@ test "HTTP logs 499 for a caller who hangs up during sound and serves the next c
             let reply = media_call({ port => hang_up_sound(port, body) ?? "the server cannot be reached" })
             assert is_fine(reply)
             let log = std.sys.Stdio.Capture.stdout_text()?
-            assert log.contains("\"status\":499") && log.contains(hagel.HUNG_UP)
+            assert log.contains("\"status\":499") && log.contains(hagel.CALLER_HUNG_UP)
             assert !log.contains("\"sounds\":") && !log.contains("\"frames\":")
         }
     }
@@ -378,8 +378,8 @@ test "sound slots match Google's row before the model runs" {
         let label = std.bytes.of_str(message([text_part("boat ".repeat(8192)), part]))
         let refusal = try { let _ = read_order(b, m, t, label, { => false }, "", { _ => true })?; "" } catch {
             hagel.NoRoom {} => "no room"
-            hagel.NoMedia { say, .. } => say
-            hagel.Wrong { say, .. } => say
+            hagel.NoMedia { message, .. } => message
+            hagel.Wrong { message, .. } => message
             std.json.Bad { .. } => "bad JSON"
         }
         assert refusal.contains("longer than 8192 tokens")

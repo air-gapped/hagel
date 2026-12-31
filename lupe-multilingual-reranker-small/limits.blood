@@ -34,29 +34,29 @@ layer RerankKinds: hagel.CallClassifier {
 }
 
 const LIMITS: hagel.Limits = hagel.Limits {
-    max_body_bytes: MAX_BODY_BYTES, max_all_calls_bytes: MAX_FULL_BODIES_AT_ONCE * (MAX_BODY_BYTES + hagel.HEAD_AND_NEXT_CALL_BYTES), small_body_extra_bytes: 8_000_000, max_all_answers_bytes: 64_000_000,
+    max_body_bytes: MAX_BODY_BYTES, max_all_calls_bytes: MAX_FULL_BODIES_AT_ONCE * (MAX_BODY_BYTES + hagel.HEAD_AND_NEXT_CALL_BYTES), small_call_extra_bytes: 8_000_000, max_all_answers_bytes: 64_000_000,
     body_stall_timeout_ms: 5_000, body_arrival_timeout_ms: 30_000, answer_read_timeout_ns: 60_000_000_000, answer_stall_timeout_ns: 10_000_000_000,
-    max_short_wait_ns: 30_000_000_000, max_long_wait_ns: 120_000_000_000, max_media_wait_ns: 120_000_000_000,
-    queue_places: 32, short_call_extra_places: 16, max_connections: 256, refused_caller_linger_ns: 3_000_000_000
+    max_short_call_wait_ns: 30_000_000_000, max_long_call_wait_ns: 120_000_000_000, max_media_call_wait_ns: 120_000_000_000,
+    queue_places: 32, short_call_extra_places: 16, max_connections: 256, refused_caller_keep_open_ns: 3_000_000_000
 }
 
 fn memory_at_all_ceilings() -> hagel.Load {
     let token_lists_while_growing = 2 * TOKEN_ID_BYTES * MAX_CALL_TOKENS
     let one_call = scoring_bytes(MAX_PAIR) + token_lists_while_growing
-    hagel.Load { rest: IDLE_PROGRAM_BYTES + LIMITS.most_bytes(MAX_ANSWER_BYTES) + LIMITS.max_all_calls_bytes, short: one_call, long: one_call }
+    hagel.Load { fixed_bytes: IDLE_PROGRAM_BYTES + LIMITS.most_bytes(MAX_ANSWER_BYTES) + LIMITS.max_all_calls_bytes, short_call_bytes: one_call, long_call_bytes: one_call }
 }
 
 fn about() -> hagel.About {
     hagel.About {
-        name: NAME, origin: "syntriq/lupe-multilingual-reranker-small", owner: "syntriq", file: MODEL_FILE,
-        sha256: MODEL_SHA256, format: "GGUF Q8_0", license: "Apache-2.0", version: "0.1.0",
-        takes: "query and documents (text)", paths: ["/v1/rerank", "/rerank", "/v2/rerank"],
+        model_name: NAME, model_origin: "syntriq/lupe-multilingual-reranker-small", model_owner: "syntriq", model_file_name: MODEL_FILE,
+        model_sha256: MODEL_SHA256, model_format: "GGUF Q8_0", model_license: "Apache-2.0", program_version: "0.1.0",
+        accepted_input: "query and documents (text)", call_paths: ["/v1/rerank", "/rerank", "/v2/rerank"],
         refusal_param: "documents", queue_counts_only_waiting: true,
-        body_refusal: .Some(("{\"error\":{\"message\":\"a call may hold 20 MB (20,000,000 bytes). Send less in one call. Received ", " bytes\",\"type\":\"invalid_request_error\",\"param\":\"documents\",\"code\":null}}")),
-        start_fields: ",\"model_revision\":\"$REVISION\"",
-        limit_fields: ",\"documents\":$MAX_DOCUMENTS,\"tokens\":$MAX_CALL_TOKENS,\"query_tokens\":$MAX_QUERY,\"pair_tokens\":$MAX_PAIR,\"short_work\":$SHORT_CALL_MAX_WORK,\"short_documents\":$SHORT_CALL_MAX_DOCUMENTS,\"short_scan_bytes\":$SHORT_CALL_MAX_BODY_BYTES,\"work_bytes_per_worker\":${scoring_bytes(MAX_PAIR)}",
-        limits: LIMITS, load: .Some(memory_at_all_ceilings()),
-        drain_ms: 20_000, response_bytes: MAX_ANSWER_BYTES,
+        body_too_large_json: .Some(("{\"error\":{\"message\":\"a call may hold 20 MB (20,000,000 bytes). Send less in one call. Received ", " bytes\",\"type\":\"invalid_request_error\",\"param\":\"documents\",\"code\":null}}")),
+        start_log_fields: ",\"model_revision\":\"$REVISION\"",
+        limits_log_fields: ",\"documents\":$MAX_DOCUMENTS,\"tokens\":$MAX_CALL_TOKENS,\"query_tokens\":$MAX_QUERY,\"pair_tokens\":$MAX_PAIR,\"short_work\":$SHORT_CALL_MAX_WORK,\"short_documents\":$SHORT_CALL_MAX_DOCUMENTS,\"short_scan_bytes\":$SHORT_CALL_MAX_BODY_BYTES,\"work_bytes_per_worker\":${scoring_bytes(MAX_PAIR)}",
+        limits: LIMITS, memory_needs: .Some(memory_at_all_ceilings()),
+        drain_ms: 20_000, max_answer_bytes: MAX_ANSWER_BYTES,
         counters: [("hagel_documents_total", "Documents scored"), ("hagel_tokens_total", "Tokens worked on")]
     }
 }

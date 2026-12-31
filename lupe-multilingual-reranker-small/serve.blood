@@ -78,7 +78,7 @@ fn read_order(b: [u8], m: hagel.Model, t: Tokens, body: [u8], gone: || -> bool) 
     let question = q.as_str()?
     if question.len() == 0 { fail hagel.wrong("query is empty", "query") }
     check_picture(question, "query")?
-    if gone() { fail hagel.wrong(hagel.HUNG_UP, "") }
+    if gone() { fail hagel.wrong(hagel.CALLER_HUNG_UP, "") }
     if question.len() > MAX_QUERY * t.longest { fail long_query() }
     let query = numbers(b, t, m, std.bytes.of_str(question), MAX_QUERY)
     if query.len() > MAX_QUERY { fail long_query() }
@@ -87,7 +87,7 @@ fn read_order(b: [u8], m: hagel.Model, t: Tokens, body: [u8], gone: || -> bool) 
     let limit = std.num.min(MAX_PAIR - query.len() - MARKS, cap)
     let o = Order { pairs: [], top, echo, passage_limit: limit }
     while docs.next_elem()? is .Some(doc) {
-        if gone() { fail hagel.wrong(hagel.HUNG_UP, "") }
+        if gone() { fail hagel.wrong(hagel.CALLER_HUNG_UP, "") }
         if o.pairs.len() == MAX_DOCUMENTS {
             fail hagel.wrong("a call may hold 1,000 documents. Split documents across several calls.", "documents")
         }
@@ -138,22 +138,22 @@ fn ranked(logits: [f32]) -> Vec<(u64, f64)> {
 fn answer(b: [u8], m: hagel.Model, t: Tokens, path: str, body: [u8], id: u64, room: |u64| -> bool, gone: || -> bool) -> hagel.Done needs { std.tasks.Tasks } {
     let unknown = hagel.unknown_fields(body, { f => known_field(f) })
     let o = try { read_order(b, m, t, body, gone)? } catch {
-        hagel.Wrong { say, param } => {
+        hagel.Wrong { message, param } => {
             let status = if param == "model" { 404u16 } else if param == "" { 499u16 } else { 400u16 }
-            let reply = hagel.refuse(status, hagel.wrong(say, if param == "" { "documents" } else { param }))
-            return hagel.Done { reply: move reply, fields: move unknown, error: move say }
+            let reply = hagel.refuse(status, hagel.wrong(message, if param == "" { "documents" } else { param }))
+            return hagel.Done { response: move reply, log_fields: move unknown, logged_error: move message }
         }
         std.json.Bad { .. } => {
-            let say = "the body is not the JSON this call takes"
-            return hagel.Done { reply: hagel.refuse(400, hagel.wrong(say, "body")), fields: move unknown, error: move say }
+            let message = "the body is not the JSON this call takes"
+            return hagel.Done { response: hagel.refuse(400, hagel.wrong(message, "body")), log_fields: move unknown, logged_error: move message }
         }
     }
     let bytes = 512 + o.top * 128 + o.bytes
-    if !room(bytes) { return hagel.Done { reply: hagel.overloaded("documents") } }
+    if !room(bytes) { return hagel.Done { response: hagel.overloaded("documents") } }
     let logits = score(b, m, o.pairs, gone)
     let docs = o.pairs.len()
     if gone() || logits.len() != docs {
-        return hagel.Done { reply: hagel.refuse(499, hagel.wrong(hagel.HUNG_UP, "documents")), fields: move unknown, error: hagel.HUNG_UP }
+        return hagel.Done { response: hagel.refuse(499, hagel.wrong(hagel.CALLER_HUNG_UP, "documents")), log_fields: move unknown, logged_error: hagel.CALLER_HUNG_UP }
     }
     let rows = ranked(logits)
     let out = std.text.Builder.with_capacity(bytes)
@@ -173,7 +173,7 @@ fn answer(b: [u8], m: hagel.Model, t: Tokens, path: str, body: [u8], id: u64, ro
     out.push_str("],\"usage\":{\"prompt_tokens\":${o.tokens},\"total_tokens\":${o.tokens}},\"meta\":{\"api_version\":{\"version\":\"$version\"},\"billed_units\":{\"search_units\":1}}")
     if o.cut > 0 { out.push_str(",\"truncation\":{\"documents\":${o.cut},\"max_tokens_per_doc\":${o.passage_limit},\"max_pair_tokens\":$MAX_PAIR}") }
     out.push_str("}")
-    let fields = hagel.Line { out: "" }
+    let fields = hagel.Line { json: "" }
     fields.number("documents", docs)
     fields.number("tokens", o.tokens)
     fields.number("longest", o.longest)
@@ -181,8 +181,8 @@ fn answer(b: [u8], m: hagel.Model, t: Tokens, path: str, body: [u8], id: u64, ro
         fields.number("truncated_documents", o.cut)
         fields.number("max_tokens_per_doc", o.passage_limit)
     }
-    fields.out.push(unknown)
-    hagel.Done { reply: http.Response.text(200, out.finish()).with_content_type("application/json"), counts: [docs, o.tokens], fields: move fields.out }
+    fields.json.push(unknown)
+    hagel.Done { response: http.Response.text(200, out.finish()).with_content_type("application/json"), counter_increments: [docs, o.tokens], log_fields: move fields.json }
 }
 
 layer Rerank(m: hagel.Model, t: Tokens): hagel.Work needs { std.tasks.Tasks } {

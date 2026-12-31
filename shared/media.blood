@@ -1,7 +1,7 @@
 namespace hagel
 
 /// Why an address gave nothing. status is what the caller gets.
-pub struct NoMedia { pub status: u16, pub say: str, pub param: str }
+pub struct NoMedia { pub status: u16, pub message: str, pub param: str }
 /// One open file, wherever it lies.
 @derive(Copy)
 pub struct Opened { pub id: u64, pub size: u64, pub disk: DiskFile = DiskFile {} }

@@ -44,7 +44,7 @@ fn has_media(body: [u8]) -> bool fails { std.json.Bad } {
 
 /// Checks one input as soon as its numbers are made, so that a call holds little more than MAX_CALL_TOKENS of them.
 fn Order.add(mut o: Order, move list: Vec<u32>, gone: || -> bool) fails { hagel.Wrong } {
-    if gone() { fail hagel.wrong(hagel.HUNG_UP, "") }
+    if gone() { fail hagel.wrong(hagel.CALLER_HUNG_UP, "") }
     o.tokens += list.len()
     if o.tokens > MAX_CALL_TOKENS { fail hagel.wrong("all inputs of a call together are longer than 300,000 tokens: send them in several calls", "input") }
     if list.len() == 0 { fail hagel.wrong("an input is empty", "input") }
@@ -160,7 +160,7 @@ fn read_message(b: [u8], m: hagel.Model, t: Tokens, c: std.json.Cursor, mut orde
     let words = ""
     let i = 0u64
     for part in move parts {
-        if gone() { fail hagel.wrong(hagel.HUNG_UP, "") }
+        if gone() { fail hagel.wrong(hagel.CALLER_HUNG_UP, "") }
         i += 1
         if part is .Text(text) {
             check_text(m, text)?
@@ -222,7 +222,7 @@ fn read_message(b: [u8], m: hagel.Model, t: Tokens, c: std.json.Cursor, mut orde
                 let param = "input[0].content[${i - 1}].video_url.url"
                 let size: Option<(u32, u32)> = .None
                 for frame in move frames {
-                    if gone() { fail hagel.wrong(hagel.HUNG_UP, "") }
+                    if gone() { fail hagel.wrong(hagel.CALLER_HUNG_UP, "") }
                     let picture = picture_file(move frame, ids.len() + 1, FRAME_BUDGET, param)?
                     if size is .Some(want) && want != picture.size {
                         fail hagel.wrong("send JPEG frames of the same size after turning them upright", param)
@@ -349,13 +349,13 @@ fn answer(b: [u8], m: hagel.Model, t: Tokens, body: [u8], mut facts: Facts, room
     facts.unknown = hagel.unknown_fields(body, { f => f.key_eq("input") || f.key_eq("model") || f.key_eq("dimensions") || f.key_eq("encoding_format") || f.key_eq("user") || f.key_eq("messages") })
     let order = try { read_order(b, m, t, body, gone, ffmpeg, room, addresses)? } catch {
         hagel.NoRoom {} => return hagel.overloaded()
-        hagel.NoMedia { status, say, param } => {
-            facts.wrong = say.clone()
-            return hagel.refuse(status, hagel.wrong(say, param))
+        hagel.NoMedia { status, message, param } => {
+            facts.wrong = message.clone()
+            return hagel.refuse(status, hagel.wrong(message, param))
         }
-        hagel.Wrong { say, param } => {
-            facts.wrong = say.clone()
-            return hagel.refuse(if param == "model" { 404 } else if param == "" { 499 } else { 400 }, hagel.wrong(say, param))
+        hagel.Wrong { message, param } => {
+            facts.wrong = message.clone()
+            return hagel.refuse(if param == "model" { 404 } else if param == "" { 499 } else { 400 }, hagel.wrong(message, param))
         }
         std.json.Bad { .. } => {
             facts.wrong = "the body is not the JSON this call takes"
@@ -381,14 +381,14 @@ fn answer(b: [u8], m: hagel.Model, t: Tokens, body: [u8], mut facts: Facts, room
     for i in 0..order.ids.len() {
         let made = if order.pictures.len() == 0 && order.sound is .None { embed_for(b, m, order.ids[i], gone) } else {
             embed_mixed(b, m, order.ids[i], std.mem.replace(mut order.pictures, []), std.mem.replace(mut order.sound, .None), gone) catch {
-                hagel.Wrong { say, param } => {
-                    facts = Facts { wrong: say.clone(), unknown: facts.unknown.clone() }
-                    return hagel.refuse(if param == "" { 499 } else { 400 }, hagel.wrong(say, param))
+                hagel.Wrong { message, param } => {
+                    facts = Facts { wrong: message.clone(), unknown: facts.unknown.clone() }
+                    return hagel.refuse(if param == "" { 499 } else { 400 }, hagel.wrong(message, param))
                 }
             }
         }
         let .Some(v) = made else {
-            facts.wrong = hagel.HUNG_UP
+            facts.wrong = hagel.CALLER_HUNG_UP
             return hagel.refuse(499, hagel.wrong(facts.wrong, "input"))
         }
         used = used + order.ids[i].len()
@@ -441,7 +441,7 @@ layer Embeddings(m: hagel.Model, t: Tokens, ffmpeg: str, root: str, folder: i32,
         } else {
             routed(b, m, t, req, call, mut facts, ffmpeg, settings, root, folder, call.media_budget(), slots)
         }
-        hagel.Done { reply: move reply, counts: [facts.tokens, facts.texts, facts.pictures], fields: facts.fields(), error: facts.wrong.clone() }
+        hagel.Done { response: move reply, counter_increments: [facts.tokens, facts.texts, facts.pictures], log_fields: facts.fields(), logged_error: facts.wrong.clone() }
     }
 }
 
@@ -451,15 +451,15 @@ fn serve(free: std.sync.Mutex<Vec<std.ReadMap>>, place: Place, m: hagel.Model, t
     let shut_in = ""
     if program is .Some(path) {
         shut_in = hagel.probe_ffmpeg(path, 2300 << 20) catch {
-            hagel.Wrong { say, .. } => {
-                hagel.log_error("cannot use HAGEL_FFMPEG=$path: $say.")
+            hagel.Wrong { message, .. } => {
+                hagel.log_error("cannot use HAGEL_FFMPEG=$path: $message.")
                 return 2
             }
         }
     }
     let ffmpeg = program ?? ""
     let info = about(media, limits_for(media), ffmpeg)
-    info.start_fields.push(shut_in)
+    info.start_log_fields.push(shut_in)
     let root = if media { std.sys.Env.var("HAGEL_MEDIA_PATH") ?? "" } else { "" }
     let folder = if root.len() > 0 { LocalHost.folder(root) } else { -1i32 }
     if root.len() > 0 && folder < 0 {

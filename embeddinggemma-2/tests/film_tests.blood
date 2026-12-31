@@ -78,14 +78,14 @@ test "the small ffmpeg refuses AVI and names the unsupported MP4 codec" {
             let file = std.sys.Fs.read(name)?
             assert hagel.Decoder.file(mut c, file) == 0
             let r = try test_film_index(mut c, file)
-            assert Result.err(move r) is .Some(err) && err.say.contains(word)
+            assert Result.err(move r) is .Some(err) && err.message.contains(word)
         }
     }
 }
 
 fn test_film_index(mut c: hagel.Child, file: [u8]) -> Movie needs { hagel.Decoder } fails { hagel.Wrong } {
     film_index(mut c, file, "url", { => false }) catch {
-        hagel.NoMedia { say, param, .. } => fail hagel.wrong(say, param)
+        hagel.NoMedia { message, param, .. } => fail hagel.wrong(message, param)
         _ => ?
     }
 }
@@ -122,7 +122,7 @@ fn film_bounds(path: str) needs { std.sys.Fs, hagel.Decoder, std.test.Asserts } 
         // Hide the index from the native reader only. ffmpeg has the whole file.
         let r = if path == "" { try mp4(file, "url") } else { try test_film_index(mut c, []) }
         if error != "" {
-            assert Result.err(move r) is .Some(w) && w.say.contains(error)
+            assert Result.err(move r) is .Some(w) && w.message.contains(error)
         } else {
             let .Ok(v) = move r else { assert false; return }
             assert v.frames == n && v.seconds == 7200.0 && v.picks.len() == 32
@@ -191,6 +191,6 @@ test "a marked cover alone is not a video track" {
         file[box_at(file, "trak") + 4] = 'X'
         assert hagel.Decoder.file(mut c, file) == 0
         let r = try test_film_index(mut c, file)
-        assert Result.err(move r) is .Some(w) && w.say.contains("video track") && w.say.contains("cover")
+        assert Result.err(move r) is .Some(w) && w.message.contains("video track") && w.message.contains("cover")
     }
 }

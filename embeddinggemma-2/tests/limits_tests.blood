@@ -156,7 +156,7 @@ fn begin_many(port: u16) -> str needs { std.sys.Net, std.sys.Clock } fails { std
 
 test "many small beginnings count too, and /health is never refused for memory" {
     provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
-        let limits = hagel.Limits { max_all_calls_bytes: 40_000, small_body_extra_bytes: 40_000, body_stall_timeout_ms: 20_000, ..LIMITS }
+        let limits = hagel.Limits { max_all_calls_bytes: 40_000, small_call_extra_bytes: 40_000, body_stall_timeout_ms: 20_000, ..LIMITS }
         let started = std.sync.Channel.new<http.ServerHandle>(1)
         defer started.close_drain({ move handle => handle.release() })
         scope {
@@ -214,7 +214,7 @@ fn call_slowly(port: u16) -> str needs { std.sys.Net, std.sys.Clock } fails { st
 
 test "the time a call takes to come is not waiting" {
     provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
-        let limits = hagel.Limits { max_short_wait_ns: 400_000_000, ..LIMITS }
+        let limits = hagel.Limits { max_short_call_wait_ns: 400_000_000, ..LIMITS }
         let started = std.sync.Channel.new<http.ServerHandle>(1)
         defer started.close_drain({ move handle => handle.release() })
         scope {
@@ -259,7 +259,7 @@ fn wait_in_vain(port: u16) -> str needs { std.sys.Net, std.sys.Clock } fails { s
 
 test "a call that has waited too long is refused while the workers are busy" {
     provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
-        let limits = hagel.Limits { max_short_wait_ns: 200_000_000, ..LIMITS }
+        let limits = hagel.Limits { max_short_call_wait_ns: 200_000_000, ..LIMITS }
         let started = std.sync.Channel.new<http.ServerHandle>(1)
         defer started.close_drain({ move handle => handle.release() })
         scope {
@@ -346,7 +346,7 @@ fn send_many_long(port: u16) -> str needs { std.sys.Net, std.sys.Clock } fails {
 
 test "long calls never hold all workers" {
     provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
-        let limits = hagel.Limits { max_short_wait_ns: 200_000_000, queue_places: 3, short_call_extra_places: 1, ..LIMITS }
+        let limits = hagel.Limits { max_short_call_wait_ns: 200_000_000, queue_places: 3, short_call_extra_places: 1, ..LIMITS }
         let started = std.sync.Channel.new<http.ServerHandle>(1)
         defer started.close_drain({ move handle => handle.release() })
         scope {
@@ -429,7 +429,7 @@ fn leave_unread(port: u16) -> str needs { std.sys.Net, std.sys.Clock } fails { s
 
 test "answers nobody reads are cut off, and lock nobody out" {
     provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
-        let limits = hagel.Limits { max_all_calls_bytes: 300_000, small_body_extra_bytes: 100_000, max_all_answers_bytes: 1_100_000, answer_stall_timeout_ns: 1_000_000_000, ..LIMITS }
+        let limits = hagel.Limits { max_all_calls_bytes: 300_000, small_call_extra_bytes: 100_000, max_all_answers_bytes: 1_100_000, answer_stall_timeout_ns: 1_000_000_000, ..LIMITS }
         let started = std.sync.Channel.new<http.ServerHandle>(1)
         defer started.close_drain({ move handle => handle.release() })
         scope {
@@ -715,12 +715,12 @@ test "by default 80 MB of bodies fit, and 16 MB more for short calls" {
 
 test "with pictures a body may hold 20 MB, four of them fit, and nothing else is different" {
     let l = limits_for(true)
-    assert l.max_body_bytes == 20_000_000 && about(true, l).limit_fields == ",\"pictures\":8"
+    assert l.max_body_bytes == 20_000_000 && about(true, l).limits_log_fields == ",\"pictures\":8"
     let traffic = hagel.Traffic { limits: l.clone() }
     for fd in 0..4i32 { assert traffic.try_hold_received_bytes(fd, 20_000_000) }
     assert !traffic.try_hold_received_bytes(4, 65_537)
     let text = LIMITS
-    assert about(false, text).limit_fields == ",\"pictures\":0"
+    assert about(false, text).limits_log_fields == ",\"pictures\":0"
     assert std.json.encode(hagel.Limits { max_body_bytes: text.max_body_bytes, ..l }) == std.json.encode(text)
 }
 
@@ -1016,7 +1016,7 @@ fn through_the_layers(traffic_lock: std.sync.Mutex<hagel.Traffic>, meters: hagel
 
 test "each connection has small buffers, shows signs of life, and ends in time when the server is done with it" {
     provide { std.sys.Host, std.os.Libc, hagel.Sockets } {
-        let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: hagel.Limits { max_all_calls_bytes: 10_000, small_body_extra_bytes: 0, answer_read_timeout_ns: 300_000_000, refused_caller_linger_ns: 300_000_000, ..LIMITS } })
+        let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: hagel.Limits { max_all_calls_bytes: 10_000, small_call_extra_bytes: 0, answer_read_timeout_ns: 300_000_000, refused_caller_keep_open_ns: 300_000_000, ..LIMITS } })
         defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
         let meters = hagel.Meters.new(1, about(false, LIMITS))?
         defer hagel.Meters.close(move meters)
@@ -1057,21 +1057,21 @@ test "all ceilings and the cached program leave at least 100 MB in the container
         let l = load(media, limits_for(media))
         // On 4 CPUs three long calls work, and one short one. More CPUs do not take more than the limit.
         let r = l.room(limit, 867_000_000)
-        assert l.rest + r.bytes + 867_000_000 + 100_000_000 == limit
-        assert l.rest + 3 * l.long + l.short <= 1_400_000_000
+        assert l.fixed_bytes + r.total_bytes + 867_000_000 + 100_000_000 == limit
+        assert l.fixed_bytes + 3 * l.long_call_bytes + l.short_call_bytes <= 1_400_000_000
         assert r.most(4) == (4, 3)
         assert r.most(16) == (16, 3)
         // With ffmpeg the limit is 2700 MiB.
         let f = load(media, limits_for(media), true)
         let r = f.room(2700 << 20, 867_000_000)
-        assert f.rest == l.rest + 400_000_000
+        assert f.fixed_bytes == l.fixed_bytes + 400_000_000
         assert r.most(1) == (1, 1)
         // Three long calls and as many short ones as are let in, on any number of CPUs, and its 400 MB stay free.
         let work = 0u64
-        for n in 0..3u64 { assert r.fits(work, n, true); work += f.long }
+        for n in 0..3u64 { assert r.fits(work, n, true); work += f.long_call_bytes }
         assert !r.fits(work, 3, true) && r.fits(work, 3, false)
-        while r.fits(work, 3, false) { work += f.short }
-        assert work + l.rest + 867_000_000 + 100_000_000 + 400_000_000 <= 2700 << 20
+        while r.fits(work, 3, false) { work += f.short_call_bytes }
+        assert work + l.fixed_bytes + 867_000_000 + 100_000_000 + 400_000_000 <= 2700 << 20
     }
 }
 
