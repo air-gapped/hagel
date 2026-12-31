@@ -9,7 +9,7 @@ const FRAMES_AFTER: u64 = 38
 const SKIPPED_FRAMES: u64 = 35
 const OVERLAP_FRAMES: u64 = 10
 
-// Fixed windows, including 2 seconds of warm-up, whatever the number of threads.
+// Fixed, so that the number of threads never changes a chance.
 const STRETCH_CHUNKS: u64 = 625
 const WARM_UP_CHUNKS: u64 = 62
 const CHUNKS_AT_ONCE: u64 = 16
@@ -47,7 +47,6 @@ fn speech_frames(chances: [f32], voice_on: f32, voice_off: f32, samples: u64) ->
     speech
 }
 
-/// How likely each step from `a` to `b` is to hold a voice.
 fn chances_of_stretch(vad: tinyasr.vad.Vad, samples: [f32], first: u64, end: u64, call: hagel.Call) -> Vec<f32> {
     let state = tinyasr.vad.State.new()
     let chances: Vec<f32> = []
@@ -67,7 +66,6 @@ fn cut_at_pauses(speech: [bool], first: u64, end: u64) -> Vec<(u64, u64)> {
     let pieces: Vec<(u64, u64)> = []
     let at = first
     while at < end {
-        // The previous cut is the border, even when voice resumes later.
         let start = at
         while at < end && !speech[at] { at += 1 }
         if at == end {
@@ -135,7 +133,6 @@ test "own long pauses without decoding them" {
     assert frames_to_hear(speech, 990, 1110, 1) == (990, 1110)
 }
 
-/// Where voice went unheard, with the index of the following word.
 fn skipped(words: [Word], speech: [bool], start: u64, end: u64, pass: u64 = 0) -> Vec<(u64, u64, u64)> {
     let gaps: Vec<(u64, u64, u64)> = []
     let from = start
@@ -182,7 +179,6 @@ fn words_owned_by(engine: Engine, model: [u8], samples: [f32], speech: [bool], c
         words[i].start += offset
         words[i].end += offset
     }
-    // Only the piece containing the middle of a word owns it.
     words.retain({ word =>
         let middle = (word.start + word.end) / 2.0 * FRAMES_PER_SECOND
         middle >= start.to_f64() && (middle < end.to_f64() || end == speech.len())
@@ -228,7 +224,6 @@ fn words_with_retries(engine: Engine, model: [u8], vad: tinyasr.vad.Vad, samples
     all
 }
 
-// Deliver finished pieces in recording order, including their retries.
 fn transcribe(engine: Engine, model: [u8], vad: tinyasr.vad.Vad, samples: [f32], chances: [f32], code: str, width: u64, call: hagel.Call, give: |u64, u64, [Word]| -> ()) -> Vec<bool> needs { std.tasks.Tasks } {
     let (voice_on, voice_off) = voice_limits(engine, code)
     let speech = speech_frames(chances, voice_on, voice_off, samples.len())

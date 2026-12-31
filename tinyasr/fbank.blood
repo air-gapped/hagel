@@ -1,7 +1,4 @@
 // Changed from blood-stt, ears/fbank.blood (Apache-2.0).
-//! What the recognizer hears: 80 mel bands every 10 ms, as Kaldi computes them (25 ms povey window,
-//! mean removed, pre-emphasis 0.97, 512 point power spectrum, 20 to 7600 Hz). Frame i is centred on
-//! sample 160 i + 80; samples past either end are mirrored.
 namespace tinyasr.fbank
 
 pub const BANDS: u64 = 80
@@ -22,7 +19,6 @@ struct MelBand {
 pub struct Fbank {
     window: Vec<f32>,
     bands: Vec<MelBand>,
-    /// cos and sin of -2 pi k / 512, one after the other.
     twiddles: Vec<f32>,
 }
 
@@ -56,7 +52,6 @@ pub fn Fbank.new() -> Fbank {
     Fbank { window, bands, twiddles: fft_twiddles() }
 }
 
-/// cos and sin of -2 pi k / 512, for `fft`.
 pub fn fft_twiddles() -> Vec<f32> {
     let twiddles = Vec.new<f32>()
     for bin in 0..FFT_SIZE / 2 {
@@ -67,10 +62,8 @@ pub fn fft_twiddles() -> Vec<f32> {
     twiddles
 }
 
-/// How many frames `n` samples make once the sound is complete.
 pub fn frame_count(samples: u64) -> u64 { (samples + HOP_SAMPLES / 2) / HOP_SAMPLES }
 
-/// Frame `i` of the sound whose samples from `off` on are `x`.
 fn Fbank.write_frame(fbank: Fbank, samples: [f32], offset: u64, frame: u64, mut out: [f32]) {
     let end = (offset + samples.len()).to_i64()
     let start = (frame * HOP_SAMPLES + HOP_SAMPLES / 2).to_i64() - (WINDOW_SAMPLES / 2).to_i64()
@@ -104,7 +97,6 @@ fn Fbank.write_frame(fbank: Fbank, samples: [f32], offset: u64, frame: u64, mut 
     }
 }
 
-/// Frames lo..hi, `BINS` values each.
 pub fn Fbank.frames(fbank: Fbank, samples: [f32], offset: u64, first: u64, end: u64) -> Vec<f32> needs { std.tasks.Tasks } {
     let count = end - first
     let out = Vec.filled<f32>(count * BANDS, 0.0)
@@ -155,7 +147,6 @@ fn power_spectrum_512(twiddles: [f32], mut re: [f32; 256], mut im: [f32; 256]) {
         }
         size = size * 2
     }
-    // Recover both halves of the real spectrum in pairs.
     re[0] = (re[0] + im[0]) * (re[0] + im[0])
     for k in 1..half / 2 {
         let mirror = half - k

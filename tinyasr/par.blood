@@ -1,13 +1,9 @@
 // Changed from blood-stt, ears/par.blood (Apache-2.0).
-//! Splitting a step over threads: blocks of rows, each written by one thread. The size of the
-//! blocks never changes a result, only who computes what.
 namespace tinyasr.par
 
 /// Below this many multiply-adds a step stays on its thread: waking the others would cost more.
 const LEAST_WORK_TO_SPLIT: u64 = 1 << 20
 
-/// How many of `m` rows go into one block, when the whole step takes `work` multiply-adds: about
-/// four blocks a thread, or a single one when the step is small.
 pub fn rows_per_block(rows: u64, work: u64) -> u64 needs { std.tasks.Tasks } {
     let threads = std.tasks.Tasks.width()
     if threads <= 1 || work < LEAST_WORK_TO_SPLIT || rows < 2 { return if rows > 0 { rows } else { 1 } }

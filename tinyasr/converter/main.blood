@@ -1,8 +1,6 @@
 // Changed from blood-stt, ears/tensors.blood and ears/model.blood (Apache-2.0).
 namespace tinyasr_converter
 
-/// A recognizer has three flat GGUF tensors. The index gives offsets in bytes
-/// into the other two. Integers and their scales have the same panel order.
 struct Banks { index: Vec<u8>, values: Vec<u8>, panels: Vec<u8> }
 
 fn put_text(mut out: Vec<u8>, text: str) {
@@ -203,8 +201,6 @@ pub fn main() fails { std.sys.IoError, tinyasr.tensors.Wrong } {
     }
 }
 
-/// Chunk length and left context are retained for incremental decoding.
-/// Vocabulary partitioning and letter restrictions have already selected the output rows.
 fn is_used(name: str) -> bool {
     if name == "n_langs" || name == "context" || name == "dec_conv2_k" || name == "arch" || name == "n_stacks" || name == "pos_dim" || name == "output_downsampling_factor" || name == "chunk" || name == "left_context" { return true }
     for prefix in ["lang.", "encoder_dim.", "num_encoder_layers.", "downsampling_factor.", "num_heads.", "query_head_dim.", "value_head_dim.", "pos_head_dim.", "cnn_module_kernel."] {

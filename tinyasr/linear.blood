@@ -1,14 +1,9 @@
 // Changed from blood-stt, ears/linear.blood (Apache-2.0).
-//! y = x W^T + b, for the three ways the model files store W: floats, integers with one scale per
-//! group of weights, and bytes with one scale per output.
 namespace tinyasr.linear
 
-/// Outputs a panel holds side by side.
 const PANEL_WIDTH: u64 = 16
-/// Rows of activations turned into integers at a time.
 const ROWS_AT_ONCE: u64 = 32
 
-/// Float weights in panels of 16 outputs, one input after the other.
 pub struct FloatMatrix {
     pub outputs: u64
     pub inputs: u64
@@ -16,10 +11,8 @@ pub struct FloatMatrix {
     pub mapped_at: u64 = 0
 }
 
-/// `b` holds n rows of k weights: row j makes output j.
 pub fn FloatMatrix.from_rows(values: [f32], outputs: u64, inputs: u64) -> FloatMatrix { FloatMatrix.from_rows_at(values, inputs, 0, outputs, inputs) }
 
-/// The rows start every `step` values, from `from` on.
 pub fn FloatMatrix.from_rows_at(values: [f32], stride: u64, offset: u64, outputs: u64, inputs: u64) -> FloatMatrix {
     let panels = Vec.filled<u8>(4 * ((outputs + PANEL_WIDTH - 1) / PANEL_WIDTH * inputs * PANEL_WIDTH), 0)
     for output in 0..outputs {
@@ -30,7 +23,6 @@ pub fn FloatMatrix.from_rows_at(values: [f32], stride: u64, offset: u64, outputs
     FloatMatrix { outputs, inputs, panels }
 }
 
-/// `b` holds k rows of n weights, one every `step` values from `from` on: column j makes output j.
 pub fn FloatMatrix.from_cols_at(values: [f32], stride: u64, offset: u64, inputs: u64, outputs: u64) -> FloatMatrix {
     let panels = Vec.filled<u8>(4 * ((outputs + PANEL_WIDTH - 1) / PANEL_WIDTH * inputs * PANEL_WIDTH), 0)
     for input in 0..inputs {
@@ -46,7 +38,6 @@ fn load8(values: [f32], at: u64) -> simd<f32, 8> { std.simd.f32x8.load_slice(val
 @inline(always)
 fn splat8(value: f32) -> simd<f32, 8> { std.simd.f32x8.splat(value) }
 
-/// Four rows of `a` times one panel; `o` gets 4 x 16 values.
 fn four_rows_by_panel(rows: [f32], inputs: u64, panel: [u8], panel_bias: [f32], mut tile: [f32]) {
     let row0 = rows[0..inputs]
     let row1 = rows[inputs..2 * inputs]
@@ -102,14 +93,12 @@ fn row_by_panel(row: [f32], inputs: u64, panel: [u8], panel_bias: [f32], mut til
     sums_high.store_slice(mut tile, 8)
 }
 
-/// The bias of a panel's 16 outputs (zeros where there is none).
 @inline(always)
 fn load_panel_bias(bias: [u8], first_output: u64, panel_outputs: u64, mut panel_bias: [f32]) {
     panel_bias.fill(0.0)
     if bias.len() > 0 { for column in 0..panel_outputs { panel_bias[column] = hagel.read_f32(bias, 4 * (first_output + column)) } }
 }
 
-/// Copies `rows` rows of a 16 wide tile to columns j0.. of `out` (rows of n).
 @inline(always)
 fn copy_tile_to_output(tile: [f32], rows: u64, panel_outputs: u64, mut out: [f32], first_row: u64, first_output: u64, outputs: u64) {
     for row in 0..rows {
@@ -122,7 +111,6 @@ fn copy_tile_to_output(tile: [f32], rows: u64, panel_outputs: u64, mut out: [f32
     }
 }
 
-/// Rows of `a` times one panel.
 fn rows_by_panel(input: [f32], rows: u64, inputs: u64, panel: [u8], panel_bias: [f32], mut out: [f32], first_output: u64, panel_outputs: u64, outputs: u64) {
     let tile: [f32; 64] = [0.0f32; 64]
     let row: u64 = 0
@@ -138,7 +126,6 @@ fn rows_by_panel(input: [f32], rows: u64, inputs: u64, panel: [u8], panel_bias: 
     }
 }
 
-/// out (m x n) = a (m x k) times the weights, plus the bias (empty: none).
 pub fn FloatMatrix.apply_into(matrix: FloatMatrix, weights: [u8], input: [f32], rows: u64, bias: [u8], mut out: [f32]) {
     let panels = if matrix.panels.len() == 0 { weights[matrix.mapped_at..] } else { matrix.panels[0..] }
     let outputs = matrix.outputs
@@ -157,23 +144,19 @@ pub fn FloatMatrix.apply_into(matrix: FloatMatrix, weights: [u8], input: [f32], 
     }
 }
 
-/// `run` into a new vector.
 pub fn FloatMatrix.apply_here(matrix: FloatMatrix, weights: [u8], input: [f32], rows: u64, bias: [u8]) -> Vec<f32> {
     let out = Vec.filled<f32>(rows * matrix.outputs, 0.0)
     matrix.apply_into(weights, input, rows, bias, mut out)
     out
 }
 
-/// Rows of activations as bytes in -127..=127, four to a word, with each group's scale and sum.
 struct QuantizedRows {
     words: Vec<i32>
-    /// Bytes 0 and 2 of each word as two int16, then bytes 1 and 3.
     int16_pairs: Vec<i32>
     scales: Vec<f32>
     sums: Vec<i32>
 }
 
-/// Eight floats times `inv`, rounded to the nearest integer, halves away from zero.
 @inline(always)
 @overflow(wrap)
 fn scale_and_round8(values: simd<f32, 8>, scale: simd<f32, 8>) -> simd<i32, 8> {
@@ -186,7 +169,6 @@ fn scale_and_round8(values: simd<f32, 8>, scale: simd<f32, 8>) -> simd<i32, 8> {
     (integer ^ sign) - sign
 }
 
-/// The activations of one group.
 @inline(always)
 @overflow(wrap)
 fn quantize_group(values: [f32], mut words: [i32]) -> (f32, i32) {
@@ -242,7 +224,6 @@ fn QuantizedRows.quantize(mut activations: QuantizedRows, input: [f32], rows: u6
     split_into_int16_pairs(activations.words[0..rows * inputs / 4], mut activations.int16_pairs)
 }
 
-/// The bytes of each word as four int16: 0 and 2, then 1 and 3.
 @inline(never)
 @overflow(wrap)
 fn split_into_int16_pairs(words: [i32], mut pairs: [i32]) {
@@ -260,7 +241,6 @@ fn splat_int16_pair(pair: i32) -> simd<i16, 16> {
     std.simd.i16x16.load(bytes, 0)
 }
 
-/// Four rows x 8 outputs (half `h` of each step) over one group, with AVX2.
 @inline(always)
 @overflow(wrap)
 fn group_dot_products(panel: [u8], half: u64, row0: [i32], row1: [i32], row2: [i32], row3: [i32], four_bit: bool) -> [simd<i32, 8>; 4] {
@@ -309,7 +289,6 @@ fn add_scaled_dots(mut tile: [f32], at: u64, dots: simd<i32, 8>, offset: i32, ac
     tinyasr.num.add_product8(load8(tile, at), products, splat8(activation_scale) * weight_scales).store_slice(mut tile, at)
 }
 
-/// Four rows x one panel into `t` (4 x 16 values, no bias yet). `r`: the four rows' places in `act`.
 @inline(never)
 @overflow(wrap)
 fn IntMatrix.four_rows_by_panel(matrix: IntMatrix, weights: [u8], activations: QuantizedRows, rows: [u64; 4], panel_index: u64, mut tile: [f32]) {
@@ -322,7 +301,6 @@ fn IntMatrix.four_rows_by_panel(matrix: IntMatrix, weights: [u8], activations: Q
     let panel = weights[matrix.weights_at..][panel_index * (inputs / weights_per_step) * 64..(panel_index + 1) * (inputs / weights_per_step) * 64]
     let scales = weights[matrix.scales_at..][panel_index * groups * 64..(panel_index + 1) * groups * 64]
     tile.fill(0.0)
-    // the words of `act.q`, or their two halves
     let group_pairs = group / 2
     let pairs = activations.int16_pairs[0..]
     let row_pairs = groups * group_pairs
@@ -383,14 +361,12 @@ pub fn IntMatrix.apply_into(matrix: IntMatrix, weights: [u8], input: [f32], rows
     }
 }
 
-/// t += init, for 16 outputs.
 @inline(always)
 fn add_panel_bias(mut sums: [f32], panel_bias: [f32]) {
     (load8(sums, 0) + load8(panel_bias, 0)).store_slice(mut sums, 0)
     (load8(sums, 8) + load8(panel_bias, 8)).store_slice(mut sums, 8)
 }
 
-/// The 16 weights from `at` on, as floats.
 @inline(always)
 fn load_bytes_as_floats(weights: [u8], at: u64) -> (simd<f32, 8>, simd<f32, 8>) {
     let wide: [u8; 32] = [0u8; 32]
@@ -398,7 +374,6 @@ fn load_bytes_as_floats(weights: [u8], at: u64) -> (simd<f32, 8>, simd<f32, 8>) 
     (std.simd.i32x8.widen_i16(std.simd.i16x8.load(wide, 0)).to_f32(), std.simd.i32x8.widen_i16(std.simd.i16x8.load(wide, 16)).to_f32())
 }
 
-/// Four rows of `a` times one panel; `t` gets 4 x 16 sums.
 @inline(never)
 fn four_rows_by_byte_panel(rows: [f32], inputs: u64, panel: [u8], mut tile: [f32]) {
     let row0 = rows[0..inputs]
@@ -439,7 +414,7 @@ fn four_rows_by_byte_panel(rows: [f32], inputs: u64, panel: [u8], mut tile: [f32
     sums3_high.store_slice(mut tile, 56)
 }
 
-/// One row times four panels, so that no sum waits for the one before; `t` gets 64 sums.
+/// Four panels at once, so that no sum waits for the one before.
 @inline(never)
 fn row_by_four_byte_panels(row: [f32], inputs: u64, panels: [u8], mut sums: [f32]) {
     let values = row[0..inputs]
@@ -480,14 +455,12 @@ fn row_by_four_byte_panels(row: [f32], inputs: u64, panels: [u8], mut sums: [f32
     sums3_high.store_slice(mut sums, 56)
 }
 
-/// The sums `t` of one row for 16 outputs, times their scales, plus the bias.
 @inline(always)
 fn scale_and_add_bias(mut sums: [f32], panel_bias: [f32], scales: [u8]) {
     (load8(panel_bias, 0) + load8(sums, 0) * std.simd.f32x8.load(scales, 0)).store_slice(mut sums, 0)
     (load8(panel_bias, 8) + load8(sums, 8) * std.simd.f32x8.load(scales, 32)).store_slice(mut sums, 8)
 }
 
-/// `many`: more than 8 rows in the whole product, of which `a` may be a part.
 pub fn ByteMatrix.apply_into(matrix: ByteMatrix, weights: [u8], input: [f32], rows: u64, many: bool, bias: [u8], mut out: [f32]) {
     if many { matrix.apply_to_many(weights, input, rows, bias, mut out) } else { matrix.apply_to_few(weights, input, rows, bias, mut out) }
 }
@@ -533,7 +506,7 @@ fn ByteMatrix.apply_to_few(matrix: ByteMatrix, weights: [u8], input: [f32], rows
         }
     }
     if tiled_rows == rows { return }
-    // rows by themselves, four panels at a time: at the end, some panels again; zeros after a short matrix
+    // four panels at a time: the last ones are done again, and a short matrix gets zeros after it
     let padded_panels: Vec<u8> = if panels < 4 { weights[matrix.weights_at..matrix.weights_at + panels * inputs * PANEL_WIDTH].to_vec() } else { Vec.new() }
     if panels < 4 { padded_panels.append_copy(Vec.filled<u8>((4 - panels) * inputs * PANEL_WIDTH, 0)) }
     for row in tiled_rows..rows {
@@ -571,7 +544,6 @@ pub fn Linear.inputs(linear: Linear) -> u64 {
     }
 }
 
-/// `x`: m rows of k values; `out`: m rows of n.
 pub fn Linear.apply_into(linear: Linear, weights: [u8], input: [f32], rows: u64, mut out: [f32]) {
     match linear.weight {
         .F32(matrix) => matrix.apply_into(weights, input, rows, linear.bias.bytes(weights), mut out)
@@ -580,14 +552,12 @@ pub fn Linear.apply_into(linear: Linear, weights: [u8], input: [f32], rows: u64,
     }
 }
 
-/// `run` into a new vector, on this thread.
 pub fn Linear.apply_here(linear: Linear, weights: [u8], input: [f32], rows: u64) -> Vec<f32> {
     let out = Vec.filled<f32>(rows * linear.outputs(), 0.0)
     linear.apply_into(weights, input, rows, mut out)
     out
 }
 
-/// `run` into a new vector, over the threads.
 pub fn Linear.apply_parallel(linear: Linear, weights: [u8], input: [f32], rows: u64) -> Vec<f32> needs { std.tasks.Tasks } {
     let outputs = linear.outputs()
     let inputs = linear.inputs()

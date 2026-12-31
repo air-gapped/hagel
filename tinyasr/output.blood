@@ -32,7 +32,6 @@ fn formatted(words: [Word], options: Options, duration: f64, lang: tinyasr.langs
     let out = if verbose {
         "{\"task\":\"transcribe\",\"language\":${std.json.encode(options.lang.clone())},\"duration\":${shown(duration)},\"text\":${std.json.encode(text)},\"segments\":["
     } else if srt { "" } else { "WEBVTT\n\n" }
-    // One segment per cue. Break on a pause or after six seconds.
     let (first, id) = (0u64, 0u64)
     while first < words.len() {
         let start = words[first].start

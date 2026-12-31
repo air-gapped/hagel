@@ -1,31 +1,21 @@
 // Changed from blood-stt, ears/langs.blood (Apache-2.0).
-//! The languages of a recognizer, and how each one is written: all from its file, or for the oldest
-//! files from a short list.
 namespace tinyasr.langs
 
 @derive(Copy)
 pub enum Units {
-    /// Whole words, spaces between them.
     Word
-    /// One a character (Chinese).
     Char
-    /// Khmer syllables.
     Khmer
 }
 
 pub struct Lang {
     pub code: str,
-    /// What closes a sentence when the model wrote nothing.
     pub full_stop: str,
-    /// What the model's « and » are shown as; both empty: as they are.
     pub open_quote: str,
     pub close_quote: str,
-    /// Letters only this language may write.
     pub own_letters: str,
     pub units: Units,
-    /// Marks that end a sentence besides the usual ones.
     pub sentence_ends: str,
-    /// Marks dropped before an added full stop besides the usual ones.
     pub trailing_marks: str,
 }
 
@@ -39,7 +29,6 @@ pub fn load(tensors: tinyasr.tensors.Tensors, count: u64) -> Vec<Lang> fails { t
     langs
 }
 
-/// A text of the file; empty: not there.
 fn rule_text(tensors: tinyasr.tensors.Tensors, key: str) -> str { tensors.texts.lookup_str(key) ?? "" }
 
 fn from_file(tensors: tinyasr.tensors.Tensors, index: u64) -> Lang fails { tinyasr.tensors.Wrong } {
@@ -93,7 +82,6 @@ fn from_built_in_list(tensors: tinyasr.tensors.Tensors, index: u64, count: u64) 
     lang
 }
 
-/// Character i of `s`, alone; nothing past the end.
 pub fn character_at(text: str, index: u64) -> str {
     let at: u64 = 0
     for scalar in text.chars() {

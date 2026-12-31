@@ -57,7 +57,6 @@ pub fn open_engine(file: [u8]) -> Engine fails { tinyasr.tensors.Wrong } {
     Engine { fbank: tinyasr.fbank.Fbank.new(), models, routes, model_bytes: file.len() }
 }
 
-/// The server accepts both the route and the original spelling in the recognizer.
 pub fn languages(engine: Engine, variants: bool = false) -> Vec<str> {
     let codes: Vec<str> = []
     for route in engine.routes {
@@ -111,7 +110,6 @@ fn rules(engine: Engine, code: str) -> tinyasr.langs.Lang {
     tinyasr.langs.Lang.new(code)
 }
 
-/// Byte offsets in the finished text let subtitles share its punctuation and quotes.
 pub fn write_out(words: [Word], lang: tinyasr.langs.Lang) -> (str, Vec<u64>) {
     let offsets: Vec<u64> = [0]
     if words.len() == 0 { return ("", offsets) }
@@ -140,8 +138,6 @@ fn language(code: str) -> str {
     code.clone()
 }
 
-/// Keep a second before the first voice and 800 ms on each side of a long pause.
-/// Frame numbers map the search back to the original recording.
 fn frames_to_decode(count: u64, speech: [bool]) -> Vec<u64> {
     let frames: Vec<u64> = []
     let start = 0u64
@@ -157,7 +153,6 @@ fn frames_to_decode(count: u64, speech: [bool]) -> Vec<u64> {
     frames
 }
 
-/// Complete the final 40 ms frame and add the decoder's quiet tail.
 fn join_frames_and_quiet(sound: [f32], frames: [u64]) -> Vec<f32> {
     let audio = Vec.filled<f32>(frames.len() * FRAME_SAMPLES + QUIET_TAIL_SAMPLES, 0.0)
     for i in 0..frames.len() {
@@ -168,8 +163,6 @@ fn join_frames_and_quiet(sound: [f32], frames: [u64]) -> Vec<f32> {
     audio
 }
 
-/// Frame after the first 240 ms of quiet in a pause of at least 480 ms,
-/// or in the last pause of a recording. Zero if there is no such pause.
 fn frame_after_pause(speech: [bool], first: u64) -> u64 {
     let at = first
     while at < speech.len() {
@@ -182,7 +175,6 @@ fn frame_after_pause(speech: [bool], first: u64) -> u64 {
     0
 }
 
-/// Stop after three silent seconds or twenty seconds from the first speech.
 /// An absent mask means the caller supplied a whole piece.
 fn piece_end(speech: [bool], frames: u64) -> (u64, bool) {
     if speech.len() < frames { return (frames, false) }
@@ -199,8 +191,6 @@ fn piece_end(speech: [bool], frames: u64) -> (u64, bool) {
     (end, false)
 }
 
-/// At the time limit, keep through the last sentence or the longest gap.
-/// Return the word count, next frame and frames of left context to replay.
 fn split_at_sentence_or_gap(words: [tinyasr.text.Word], lang: tinyasr.langs.Lang) -> (u64, u64, u64) {
     let count = words.len() - 1
     let longest_gap = 0.0f64

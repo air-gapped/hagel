@@ -1,13 +1,10 @@
 // Changed from blood-stt, ears/num.blood (Apache-2.0).
-//! The few functions a layer applies to every value, eight values at a time: exp and what is
-//! made of them. Each lane does the same steps as the scalar form, so both give the same bits.
 namespace tinyasr.num
 
 const LOG2_E: f32 = 1.4426950408889634
 /// 1.5 * 2^23: adding it leaves a small number's nearest integer in the low bits.
 pub const ROUNDING_OFFSET: f32 = 12582912.0
 
-/// The bits of eight floats.
 @inline(always)
 pub fn bits_of_floats8(values: simd<f32, 8>) -> simd<i32, 8> {
     let bytes: [u8; 32] = [0u8; 32]
@@ -15,7 +12,6 @@ pub fn bits_of_floats8(values: simd<f32, 8>) -> simd<i32, 8> {
     std.simd.i32x8.load(bytes, 0)
 }
 
-/// Eight floats from their bits.
 @inline(always)
 pub fn floats_of_bits8(bits: simd<i32, 8>) -> simd<f32, 8> {
     let bytes: [u8; 32] = [0u8; 32]
@@ -41,7 +37,6 @@ pub fn max8(a: simd<f32, 8>, b: simd<f32, 8>) -> simd<f32, 8> { std.simd.f32x8.s
 @inline(always)
 pub fn min8(a: simd<f32, 8>, b: simd<f32, 8>) -> simd<f32, 8> { std.simd.f32x8.select(a < b, a, b) }
 
-/// e^x for x up to about 88: 2^x = 2^i * 2^f, 2^f by a polynomial of degree 5.
 @inline(always)
 @overflow(wrap)
 pub fn exp8(x: simd<f32, 8>) -> simd<f32, 8> {
@@ -79,7 +74,6 @@ pub fn softplus8(x: simd<f32, 8>) -> simd<f32, 8> {
 pub fn exp(x: f32) -> f32 { exp8(splat8(x)).lane(0) }
 pub fn sigmoid(x: f32) -> f32 { sigmoid8(splat8(x)).lane(0) }
 
-/// Every value of `x` through `f`, eight at a time (the last ones padded with zeros).
 @inline(always)
 pub fn map_each(mut values: [f32], curve: simd<f32, 8> -> simd<f32, 8>) {
     let count = values.len()
@@ -99,7 +93,6 @@ pub fn map_each(mut values: [f32], curve: simd<f32, 8> -> simd<f32, 8>) {
     }
 }
 
-/// softplus(v - shift) - 0.08 v - c, in place.
 @inline(never)
 pub fn swoosh(mut values: [f32], shift: f32, offset: f32) {
     let shift8 = splat8(shift)
@@ -110,13 +103,11 @@ pub fn swoosh(mut values: [f32], shift: f32, offset: f32) {
 pub fn swoosh_l(mut values: [f32]) { swoosh(mut values, 4.0, 0.035) }
 pub fn swoosh_r(mut values: [f32]) { swoosh(mut values, 1.0, 0.3132617) }
 
-/// 0.25 softplus(4 v - 1) - 0.08 v - 0.07831542, in place.
 @inline(never)
 pub fn swash(mut values: [f32]) {
     map_each(mut values, { v => splat8(0.25) * softplus8(splat8(4.0) * v - splat8(1.0)) - splat8(0.08) * v - splat8(0.07831542) })
 }
 
-/// v sigmoid(v), in place.
 @inline(never)
 pub fn silu(mut values: [f32]) { map_each(mut values, { v => v * sigmoid8(v) }) }
 
@@ -126,21 +117,18 @@ pub fn sigmoid_each(mut values: [f32]) { map_each(mut values, { v => sigmoid8(v)
 @inline(never)
 pub fn tanh_each(mut values: [f32]) { map_each(mut values, { v => tanh8(v) }) }
 
-/// e^(v - m), in place.
 @inline(never)
 pub fn exp_shifted_each(mut values: [f32], shift: f32) {
     let shift8 = splat8(shift)
     map_each(mut values, { v => exp8(v - shift8) })
 }
 
-/// x *= s.
 @inline(never)
 pub fn scale(mut values: [f32], factor: f32) {
     let factor8 = splat8(factor)
     map_each(mut values, { value => value * factor8 })
 }
 
-/// y += a * x.
 @inline(always)
 pub fn add_scaled(mut sums: [f32], factor: f32, values: [f32]) {
     let count = if values.len() < sums.len() { values.len() } else { sums.len() }
@@ -156,7 +144,6 @@ pub fn add_scaled(mut sums: [f32], factor: f32, values: [f32]) {
     }
 }
 
-/// The largest value (the lowest float for nothing).
 @inline(never)
 pub fn largest(values: [f32]) -> f32 {
     let count = values.len()
@@ -176,7 +163,7 @@ pub fn largest(values: [f32]) -> f32 {
     best
 }
 
-/// The sum of the values, eight sums side by side (the order decides the last bits).
+/// The order decides the last bits.
 @inline(never)
 pub fn sum_in_lanes(values: [f32]) -> f32 {
     let whole = values.len() / 8 * 8
@@ -216,7 +203,6 @@ pub fn squared_distance(values: [f32], bias: [f32]) -> f32 {
 
 /// Match the x86 logf rounding on positive normal inputs. An ulp in a
 /// mel band can change an integer activation and the rest of the search.
-/// Reduce to 16 intervals around 1, then approximate ln(1 + r) to degree 4.
 pub fn log_as_x86(x: f32) -> f32 {
     let bits = x.to_bits().to_i64()
     let exponent = (bits - 0x3f330000) >> 23
@@ -230,21 +216,18 @@ pub fn log_as_x86(x: f32) -> f32 {
     (polynomial * offset * offset + (center.ln() + exponent.to_f64() * 0.6931471805599453 + offset)).to_f32()
 }
 
-/// ln(sum of e^v), with the largest v.
 pub fn log_sum_exp(values: [f32], peak: f32) -> f32 {
     let powers: Vec<f32> = values.to_vec()
     exp_shifted_each(mut powers, peak)
     peak + log_as_x86(sum_in_order(powers))
 }
 
-/// Turns the values into e^v / sum of e^v.
 @inline(never)
 pub fn softmax(mut values: [f32]) {
     exp_shifted_each(mut values, largest(values))
     scale(mut values, 1.0 / sum_in_lanes(values))
 }
 
-/// x (rows x cols) turned over: cols x rows.
 pub fn transpose(values: [f32], rows: u64, cols: u64) -> Vec<f32> {
     let turned = Vec.filled<f32>(rows * cols, 0.0)
     for row_index in 0..rows {
@@ -264,10 +247,8 @@ test "exp stays close to the exact value" {
     assert worst < 0.0001
 }
 
-/// `x` at the end of `v`.
 pub fn append(mut target: Vec<f32>, values: [f32]) { target.append_copy(values.to_vec()) }
 
-/// x *= y, value by value.
 pub fn multiply_each(mut values: [f32], factors: [f32]) {
     let count = if factors.len() < values.len() { factors.len() } else { values.len() }
     let at: u64 = 0

@@ -1,11 +1,7 @@
 // Changed from blood-stt, ears/linear.blood (Apache-2.0).
-//! The converter packs one panel of sixteen outputs at a time.
 namespace tinyasr_converter
 
 const PANEL_WIDTH: u64 = 16
-/// Integer weights with one scale per `group` weights of a row, in panels of 16 outputs. A 64 byte
-/// step holds 16 outputs x 4 weights (bytes, plus 128), or 16 outputs x 8 weights (4 bits each,
-/// plus 8: the first four in the low halves, the others in the high ones).
 struct IntMatrix {
     outputs: u64
     inputs: u64
@@ -15,16 +11,14 @@ struct IntMatrix {
     scales: Vec<f32>
 }
 
-/// Which weight of a group is byte `c` of its word `w`. Activations are packed eight floats at a
-/// time, so inside each whole run of 32 the bytes of a word are 8 apart.
+/// Activations are packed eight floats at a time, so inside each whole run of 32
+/// the bytes of a word are 8 apart.
 @inline(always)
 fn weight_in_group(word: u64, byte: u64, group: u64) -> u64 {
     let run = word / 8 * 32
     if run + 32 <= group { run + byte * 8 + word % 8 } else { word * 4 + byte }
 }
 
-/// `code(j, p)`: the weight of input p for output j, in -8..8 or -128..128; `scale(j, g)`: of its
-/// group g.
 fn IntMatrix.new(outputs: u64, inputs: u64, group: u64, four_bit: bool, code: (u64, u64) -> i32, scale: (u64, u64) -> f32) -> IntMatrix {
     let panels = (outputs + PANEL_WIDTH - 1) / PANEL_WIDTH
     let groups = inputs / group
@@ -55,12 +49,9 @@ fn IntMatrix.new(outputs: u64, inputs: u64, group: u64, four_bit: bool, code: (u
     IntMatrix { outputs, inputs, group, four_bit, weights, scales }
 }
 
-/// The same from the bytes of a file, row after row, when every group is whole runs of 32: there the
-/// four weights of a word are 4 bytes apart (4 bits) or 8 (bytes), and only change places.
 fn IntMatrix.from_rows(outputs: u64, inputs: u64, group: u64, four_bit: bool, rows: [u8], row_scales: [f32]) -> IntMatrix {
     let panels = (outputs + PANEL_WIDTH - 1) / PANEL_WIDTH
     let groups = inputs / group
-    // bytes of a row, and of a run
     let row_bytes = if four_bit { inputs / 2 } else { inputs }
     let run_bytes = if four_bit { 16u64 } else { 32 }
     let weights = Vec.filled<u8>(panels * row_bytes * PANEL_WIDTH, if four_bit { 0x88 } else { 0x80 })
@@ -77,7 +68,6 @@ fn IntMatrix.from_rows(outputs: u64, inputs: u64, group: u64, four_bit: bool, ro
     IntMatrix { outputs, inputs, group, four_bit, weights, scales }
 }
 
-/// 16 bytes of `x`, those 4 apart side by side, to four steps of `w`.
 @inline(always)
 fn transpose_16_bytes(row: [u8], at: u64, mut weights: [u8], step_at: u64) {
     let order = std.simd.u8x16.from_array([0u8, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15])
@@ -86,7 +76,6 @@ fn transpose_16_bytes(row: [u8], at: u64, mut weights: [u8], step_at: u64) {
     for step in 0..4 { std.bytes.store_u32_le_slice(mut weights, step_at + step * 64, std.bytes.load_u32_le(turned, step * 4)) }
 }
 
-/// 32 bytes, those 8 apart side by side, plus 128, to eight steps.
 @inline(always)
 fn transpose_32_bytes(row: [u8], at: u64, mut weights: [u8], step_at: u64) {
     let order = std.simd.u8x16.from_array([0u8, 8, 1, 9, 2, 10, 3, 11, 4, 12, 5, 13, 6, 14, 7, 15])
@@ -98,8 +87,6 @@ fn transpose_32_bytes(row: [u8], at: u64, mut weights: [u8], step_at: u64) {
     for step in 0..8 { std.bytes.store_u32_le_slice(mut weights, step_at + step * 64, std.bytes.load_u16_le(first, step * 2).to_u32() | (std.bytes.load_u16_le(second, step * 2).to_u32() << 16)) }
 }
 
-/// Byte weights with one scale per output, in panels of 16 outputs. The scale is applied to the
-/// sum for a few rows (decoding), to the weights for many.
 struct ByteMatrix {
     outputs: u64
     inputs: u64
@@ -107,8 +94,6 @@ struct ByteMatrix {
     scales: Vec<f32>
 }
 
-/// The same from the bytes of a file, row after row: output j is its row `rows[j]`, input p its column
-/// `cols[p]`.
 fn ByteMatrix.from_rows(file: [u8], rows: [u32], cols: [u64], scale: u64 -> f32) -> ByteMatrix {
     let outputs = rows.len()
     let inputs = cols.len()
@@ -131,6 +116,5 @@ enum Weight {
 
 struct Linear {
     weights: Weight
-    /// Empty: no bias.
     bias: Vec<f32>
 }

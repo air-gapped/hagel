@@ -1,6 +1,4 @@
 // Changed from blood-stt, ears/zap.blood (Apache-2.0).
-//! The Zapformer encoder (`zapformer_v10`, causal): the same work as the Zipformer2, with the same
-//! convolutions in front.
 namespace tinyasr.zap
 
 @derive(Copy)
@@ -9,7 +7,6 @@ struct RmsNorm {
     epsilon_squared: f32,
 }
 
-/// Loudness over all the frames so far, the first ones being held by a ballast.
 @derive(Copy)
 struct SeqNorm {
     scale: f32,
@@ -25,7 +22,6 @@ struct FeedForward {
 
 struct Conv {
     input: tinyasr.linear.Linear,
-    /// Tap by tap, a row of `dim` channels each.
     depthwise_weights: tinyasr.tensors.Vector,
     mean_weights: tinyasr.tensors.Vector,
     output: tinyasr.linear.Linear,
@@ -36,13 +32,11 @@ struct Conv {
 struct Attention {
     norm: RmsNorm,
     queries_keys_positions: tinyasr.linear.Linear,
-    /// heads * pd rows of 128: how each head weighs the positions' frequencies.
     relative_positions: tinyasr.tensors.Vector,
     values_and_gates: tinyasr.linear.Linear,
     mean_weights: tinyasr.tensors.Vector,
     output: tinyasr.linear.Linear,
     heads: u64,
-    /// Widths of a head's queries and keys, position queries, values.
     query_width: u64,
     position_width: u64,
     value_width: u64,
@@ -59,7 +53,6 @@ struct Layer {
 struct Stack {
     downsampling: u64,
     channels: u64,
-    /// To the stack's width and back.
     proj: tinyasr.linear.Linear,
     back: tinyasr.linear.Linear,
     input_scale: f32,
@@ -76,7 +69,6 @@ pub struct Zapformer {
     output_downsampling: u64,
 }
 
-/// Frequencies in the encoding of a relative position.
 const FREQS: u64 = 64
 
 fn RmsNorm.apply(norm: RmsNorm, mut rows: [f32], width: u64) {
@@ -97,8 +89,6 @@ fn SeqNorm.apply(norm: SeqNorm, mut rows: [f32], width: u64) {
     }
 }
 
-/// The encodings of the relative positions -(t - 1) ..= t - 1: triangles of frequencies, 64 real
-/// parts then 64 imaginary ones.
 fn encode_relative_positions(frames: u64) -> Vec<f32> needs { std.tasks.Tasks } {
     let low: f64 = 0.001
     let log_low = low.ln()
@@ -136,7 +126,6 @@ fn encode_relative_positions(frames: u64) -> Vec<f32> needs { std.tasks.Tasks } 
     out
 }
 
-/// x += FF(x).
 fn FeedForward.add_to(feed_forward: FeedForward, weights: [u8], mut rows: [f32], frames: u64) needs { std.tasks.Tasks } {
     let width = rows.len() / frames
     let block_frames = tinyasr.par.rows_per_block(frames, 2 * frames * width * feed_forward.input.outputs())
@@ -148,7 +137,6 @@ fn FeedForward.add_to(feed_forward: FeedForward, weights: [u8], mut rows: [f32],
     } })
 }
 
-/// Row r of the running mean of `x` (rows of d), each channel times its weight, added to row r of `y`.
 fn add_running_mean(mut target: [f32], rows: [f32], mean_weights: [f32]) {
     let width = mean_weights.len()
     let running_sum = Vec.filled<f32>(width, 0.0)
@@ -159,14 +147,12 @@ fn add_running_mean(mut target: [f32], rows: [f32], mean_weights: [f32]) {
     }
 }
 
-/// x += Conv(x).
 fn Conv.add_to(conv: Conv, weights: [u8], mut rows: [f32], frames: u64) needs { std.tasks.Tasks } {
     let channels = conv.channels
     let kernel = conv.kernel
     let louder = rows.to_vec()
     tinyasr.num.scale(mut louder, 3.0)
     let projected = conv.input.apply_parallel(weights, louder, frames)
-    // half of it goes on, after k - 1 empty rows; the other half is a gate
     let padded = Vec.with_capacity<f32>((kernel - 1 + frames) * channels)
     padded.append_copy(Vec.filled<f32>((kernel - 1) * channels, 0.0))
     for frame in 0..frames { tinyasr.num.append(mut padded, projected[2 * frame * channels..(2 * frame + 1) * channels]) }
@@ -193,7 +179,6 @@ fn Conv.add_to(conv: Conv, weights: [u8], mut rows: [f32], frames: u64) needs { 
     } })
 }
 
-/// x += Attention: `before` (x before the last block) asks and answers, x gives the values.
 fn Attention.add_to(attention: Attention, weights: [u8], before: [f32], mut rows: [f32], frames: u64, basis: [f32]) needs { std.tasks.Tasks } {
     let width = rows.len() / frames
     let heads = attention.heads
@@ -227,7 +212,6 @@ fn Attention.add_to(attention: Attention, weights: [u8], before: [f32], mut rows
     hagel.add_to(mut rows, attention.output.apply_parallel(weights, mixed, frames))
 }
 
-/// What head `hh` takes from the values: t x vd.
 fn Attention.write_head(attention: Attention, head: u64, queries_keys_positions: [f32], relative_scores: [f32], values: [f32], frames: u64, mut out: [f32]) {
     let query_width = attention.query_width
     let position_width = attention.position_width
@@ -238,7 +222,6 @@ fn Attention.write_head(attention: Attention, head: u64, queries_keys_positions:
     let head_positions = relative_scores[head * position_width * distances..(head + 1) * position_width * distances]
     let position_scores = Vec.filled<f32>(frames, 0.0)
     for query in 0..frames {
-        // query i sees key j at relative position row t - 1 - i + j
         for key in 0..frames { position_scores[key] = 0.0 }
         for channel in 0..position_width {
             let first_distance = channel * distances + frames - 1 - query
@@ -262,7 +245,6 @@ fn Layer.forward(layer: Layer, weights: [u8], mut rows: [f32], frames: u64, basi
     for i in 0..rows.len() { rows[i] = rows[i].clamp(-5.0, 5.0) }
 }
 
-/// `x`: t rows at the encoder's rate; the stack sees `ds` of them as one.
 fn Stack.forward(stack: Stack, weights: [u8], mut rows: [f32], frames: u64, should_stop: || -> bool) -> bool needs { std.tasks.Tasks } {
     let inner_frames = frames / stack.downsampling
     let inside = stack.proj.apply_parallel(weights, rows, inner_frames)
@@ -289,7 +271,6 @@ pub fn Zapformer.encode(zap: Zapformer, weights: [u8], should_stop: || -> bool, 
     if front_rows == 0 { return (Vec.new(), 0) }
     tinyasr.num.scale(mut rows, 0.15)
     tinyasr.model.add_to_each_row(mut rows, language)
-    // whole steps of the slowest stack: the last frame again
     let padded_rows = (front_rows + zap.largest_downsampling - 1) / zap.largest_downsampling * zap.largest_downsampling
     let last = rows[(front_rows - 1) * width..front_rows * width].to_vec()
     for _ in front_rows..padded_rows { rows.append_copy(last) }
@@ -299,8 +280,6 @@ pub fn Zapformer.encode(zap: Zapformer, weights: [u8], should_stop: || -> bool, 
     zap.norm.apply(mut rows, zap.output_width())
     (rows, count)
 }
-
-// ---- reading it from the file
 
 fn RmsNorm.load(tensors: tinyasr.tensors.Tensors, name: str) -> RmsNorm fails { tinyasr.tensors.Wrong } {
     let epsilon = tensors.scalar("$name.eps")?

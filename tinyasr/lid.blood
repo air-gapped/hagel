@@ -40,7 +40,7 @@ fn ModelReader.norm(mut loader: ModelReader, file: [u8]) -> LayerNorm fails { ti
     LayerNorm { scale: loader.vector(file, WIDTH)?, bias: loader.vector(file, WIDTH)? }
 }
 
-// Reorder groups of 32 for Quant.tile. Four successive pairs of nibbles
+// Reorder groups of 32 for four_rows_by_panel. Four successive pairs of nibbles
 // go in separate panels, with four bytes per output in each panel.
 fn ModelReader.linear(mut loader: ModelReader, file: [u8], outputs: u64, inputs: u64, bias: bool = true, scale: f32 = 1.0) -> tinyasr.linear.Linear fails { tinyasr.tensors.Wrong } {
     let group = if inputs == 240 { 240u64 } else { 32u64 }

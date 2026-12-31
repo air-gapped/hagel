@@ -3,7 +3,6 @@
 // and reuse those encoder rows for search if the speaker has finished.
 namespace tinyasr.model
 
-/// Says whether the speaker has finished, from the last `HEAD` frames and the text.
 struct SentenceEndHead {
     encoder: tinyasr.linear.Linear,
     positions: tinyasr.tensors.Vector,
@@ -16,7 +15,6 @@ struct SentenceEndHead {
 
 const MOST_HEAD_FRAMES: u64 = 50
 
-/// Run greedy search on the same encoder rows that beam search can reuse.
 pub fn Model.speaker_finished(model: Model, weights: [u8], encoded: [f32], frames: u64, lang: u64, should_stop: || -> bool) -> bool needs { std.tasks.Tasks } {
     let .Some(head) = model.end_head else { return false }
     let tokens = model.greedy_search(weights, should_stop, encoded, frames, lang)
@@ -34,7 +32,6 @@ pub fn Model.speaker_finished(model: Model, weights: [u8], encoded: [f32], frame
     head.chance(weights, encoded[(frames - used_frames) * width..frames * width], used_frames, decoded) > 0.5
 }
 
-/// `enc`: the last n frames; `dec`: the decoder's output after the text.
 fn SentenceEndHead.chance(head: SentenceEndHead, weights: [u8], encoded: [f32], frames: u64, decoded: [f32]) -> f32 {
     let rows = head.encoder.apply_here(weights, encoded, frames)
     gelu(mut rows)
@@ -75,7 +72,6 @@ fn SentenceEndHead.load(tensors: tinyasr.tensors.Tensors, encoder_width: u64, de
 
 pub fn Model.has_end_head(model: Model) -> bool { model.end_head is .Some(_) }
 
-/// Gaussian error linear unit using the Abramowitz and Stegun 7.1.26 approximation.
 pub fn gelu(mut values: [f32], coefficient: f32 = 1.4531521) {
     for i in 0..values.len() {
         let x = values[i] * 0.70710678

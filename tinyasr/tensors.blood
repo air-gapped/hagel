@@ -1,26 +1,20 @@
 // Changed from blood-stt, ears/tensors.blood (Apache-2.0).
-//! Reads a recognizer index and checks its offsets in the GGUF weight banks.
 namespace tinyasr.tensors
 
-/// What is wrong with a file.
 pub struct Wrong { pub why: str }
 
 pub struct Tensors {
     values: [u8],
     integers: Map<str, i32>,
-    /// Language codes and writing rules (TZF3 on).
     pub texts: Map<str, str>,
     records: Map<str, Tensor>,
     pub pieces: Vec<str>,
     pub output_ids: Vec<Vec<u32>>,
 }
 
-/// Where a weight's numbers are in the file.
 struct Tensor {
     rows: u64,
-    /// Weights in a row.
     cols: u64,
-    /// See bank_record for the on-disk tags.
     bits: u64,
     panels_at: u64,
     values_at: u64 = 0,
@@ -47,7 +41,6 @@ pub struct Reader {
     pub at: u64
 }
 
-/// Where the next `n` bytes start, once checked.
 pub fn Reader.take(mut reader: Reader, bytes: [u8], count: u64) -> u64 fails { Wrong } {
     if count > bytes.len() - reader.at { fail Wrong { why: TRUNCATED } }
     let start = reader.at
@@ -71,7 +64,6 @@ pub fn Reader.text(mut reader: Reader, bytes: [u8]) -> str fails { Wrong } {
     std.text.from_utf8_slice(bytes[start..start + length]) catch { _ => fail Wrong { why: "model file: bad utf-8" } }
 }
 
-/// The converter also needs the language rules before packing the weights.
 pub fn Tensors.from_settings(move integers: Map<str, i32>, move texts: Map<str, str>) -> Tensors {
     Tensors { integers, texts, records: Map.new(), pieces: [], output_ids: [], values: b"" }
 }
@@ -119,39 +111,33 @@ pub fn Tensors.parse(index: [u8], panels: [u8], values: [u8]) -> Tensors fails {
     Tensors { integers, texts, records, pieces, output_ids, values }
 }
 
-/// A setting, which must be in lo..=hi.
 pub fn Tensors.setting(tensors: Tensors, name: str, lowest: u64, highest: u64) -> u64 fails { Wrong } {
     let value = tensors.integers.lookup_str(name) ?? -1
     if value < 0 || value.to_u64() < lowest || value.to_u64() > highest { fail Wrong { why: BAD_SETTING } }
     value.to_u64()
 }
 
-/// A setting that may be left out.
 pub fn Tensors.optional_setting(tensors: Tensors, name: str) -> Option<i32> { tensors.integers.lookup_str(name) }
 
 pub fn Tensors.has(tensors: Tensors, name: str) -> bool { tensors.records.contains_str(name) }
 
-/// A weight's rows and values in a row.
 pub fn Tensors.rows_and_cols(tensors: Tensors, name: str) -> (u64, u64) fails { Wrong } {
     let .Some(record) = tensors.records.get_view_str(name) else { fail Wrong { why: MISSING_TENSOR } }
     (record.rows, record.cols)
 }
 
-/// Only small inline weights are copied from the index.
 fn Tensors.inline_floats(tensors: Tensors, name: str) -> Vec<f32> fails { Wrong } {
     let .Some(record) = tensors.records.get_view_str(name) else { fail Wrong { why: MISSING_TENSOR } }
     if record.bits != INLINE_FLOATS { fail wrong_shape() }
     record.inline_values.clone()
 }
 
-/// A weight of exactly n values.
 pub fn Tensors.inline_floats_of_length(tensors: Tensors, name: str, length: u64) -> Vec<f32> fails { Wrong } {
     let values = tensors.inline_floats(name)?
     if values.len() != length { fail Wrong { why: WRONG_SHAPE } }
     values
 }
 
-/// A weight of lo..=hi values.
 pub fn Tensors.inline_floats_between(tensors: Tensors, name: str, shortest: u64, longest: u64) -> Vec<f32> fails { Wrong } {
     let values = tensors.inline_floats(name)?
     if values.len() < shortest || values.len() > longest { fail Wrong { why: WRONG_SHAPE } }
@@ -160,11 +146,8 @@ pub fn Tensors.inline_floats_between(tensors: Tensors, name: str, shortest: u64,
 
 pub fn Tensors.scalar(tensors: Tensors, name: str) -> f32 fails { Wrong } { tensors.inline_floats_of_length(name, 1)?[0] }
 
-/// 32 bits read as a signed number.
 fn as_signed_32(word: u64) -> i32 { (if word >= 0x8000_0000 { word.to_i64() - 0x1_0000_0000 } else { word.to_i64() }).to_i32() }
 
-/// 0 = vector, 1 = inline scalar or short list, 32 = float panel, 4/8 = integer panel. Group 0 means
-/// one scale per output with float activations, 1 means token rows.
 fn read_record(index: [u8], mut reader: Reader, panel_bytes: u64, value_bytes: u64) -> Tensor fails { Wrong } {
     let rows = reader.word(index)?
     let cols = reader.word(index)?
@@ -223,7 +206,6 @@ pub fn Tensors.linear_named(tensors: Tensors, name: str, bias_name: str, expecte
 
 fn Tensors.panels_at(tensors: Tensors) -> u64 { (tensors.values.len() + 31) / 32 * 32 }
 
-/// A float vector in the values bank. Only offsets survive opening the file.
 @derive(Copy)
 pub struct Vector { pub at: u64 = 0, pub length: u64 = 0 }
 

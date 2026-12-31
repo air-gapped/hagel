@@ -1,6 +1,4 @@
 // Changed from blood-stt, ears/tensors.blood (Apache-2.0).
-//! Reads a recognizer's file (`.tzf`, TZF1 to TZF7): settings, texts, weights and pieces of words.
-//! Every size is checked against the file, so a damaged one is an error, never a crash.
 namespace tinyasr_converter
 
 struct Tensors {
@@ -12,15 +10,11 @@ struct Tensors {
     pieces: Vec<str>,
 }
 
-/// Where a weight's numbers are in the file.
 struct Tensor {
     rows: u64,
-    /// Weights in a row.
     cols: u64,
-    /// 0: floats; 8 or 4: integers of that many bits.
     bits: u64,
     at: u64,
-    /// One scale per `group` weights of a row, rows filled up to `row` weights.
     group: u64,
     padded_cols: u64,
     scales: Vec<f32>,
@@ -122,7 +116,6 @@ fn read_tensor(file: [u8], mut reader: tinyasr.tensors.Reader, may_be_quantized:
     Tensor { rows, cols, bits, at, group, padded_cols, scales }
 }
 
-/// Weight (r, c) as an integer, before its scale.
 @inline(always)
 fn integer_weight(tensor: Tensor, file: [u8], row: u64, col: u64) -> i32 {
     let index = row * tensor.padded_cols + col
@@ -135,19 +128,16 @@ fn integer_weight(tensor: Tensor, file: [u8], row: u64, col: u64) -> i32 {
     }
 }
 
-/// Weight (r, c).
 fn float_weight(tensor: Tensor, file: [u8], row: u64, col: u64) -> f32 {
     if tensor.bits == 0 { return hagel.read_f32(file, tensor.at + (row * tensor.cols + col) * 4) }
     integer_weight(tensor, file, row, col).to_f32() * tensor.scales[row * (tensor.padded_cols / tensor.group) + col / tensor.group]
 }
 
-/// A weight's rows and values in a row.
 fn Tensors.rows_and_cols(model: Tensors, name: str) -> (u64, u64) fails { tinyasr.tensors.Wrong } {
     let .Some(tensor) = model.tensors.get_view_str(name) else { fail tinyasr.tensors.Wrong { why: MISSING_TENSOR } }
     (tensor.rows, tensor.cols)
 }
 
-/// A weight's values as floats, row after row.
 fn Tensors.float_values(model: Tensors, name: str) -> Vec<f32> fails { tinyasr.tensors.Wrong } {
     let .Some(tensor) = model.tensors.get_view_str(name) else { fail tinyasr.tensors.Wrong { why: MISSING_TENSOR } }
     let values = Vec.with_capacity<f32>(tensor.rows * tensor.cols)
@@ -155,7 +145,6 @@ fn Tensors.float_values(model: Tensors, name: str) -> Vec<f32> fails { tinyasr.t
         let bytes = model.file[tensor.at..tensor.at + tensor.rows * tensor.cols * 4]
         for i in 0..tensor.rows * tensor.cols { values.push(std.f32.from_bits(std.bytes.load_u32_le(bytes, i * 4))) }
     } else if tensor.bits == 4 && tensor.padded_cols % 2 == 1 {
-        // rows that begin in the middle of a byte
         for line in 0..tensor.rows { for col in 0..tensor.cols { values.push(float_weight(tensor, model.file, line, col)) } }
     } else {
         let row_bytes = tensor.padded_cols * tensor.bits / 8
@@ -175,14 +164,12 @@ fn Tensors.float_values(model: Tensors, name: str) -> Vec<f32> fails { tinyasr.t
     values
 }
 
-/// A weight of exactly n values.
 fn Tensors.floats_of_length(model: Tensors, name: str, length: u64) -> Vec<f32> fails { tinyasr.tensors.Wrong } {
     let values = model.float_values(name)?
     if values.len() != length { fail tinyasr.tensors.Wrong { why: WRONG_SHAPE } }
     values
 }
 
-/// Pack all the rows in order.
 fn Tensors.pack_rows(model: Tensors, name: str, outputs: u64, inputs: u64) -> Linear fails { tinyasr.tensors.Wrong } {
     let .Some(tensor) = model.tensors.get_view_str(name) else { fail tinyasr.tensors.Wrong { why: MISSING_TENSOR } }
     if tensor.rows == 0 || (outputs > 0 && outputs != tensor.rows) || tensor.cols != inputs || inputs == 0 { fail tinyasr.tensors.Wrong { why: WRONG_SHAPE } }
@@ -200,8 +187,6 @@ fn Tensors.pack_rows(model: Tensors, name: str, outputs: u64, inputs: u64) -> Li
     Linear { weights: .F32(tinyasr.linear.FloatMatrix.from_rows(model.float_values(name)?, tensor.rows, inputs)), bias }
 }
 
-/// Some rows of `k`.weight and `k`.bias, column p of a row being the file's column `col(p)`. Byte
-/// weights with one scale a row stay bytes.
 fn Tensors.pack_picked(model: Tensors, name: str, rows: [u32], inputs: u64, column_of: u64 -> u64) -> Linear fails { tinyasr.tensors.Wrong } {
     let .Some(tensor) = model.tensors.get_view_str("$name.weight") else { fail tinyasr.tensors.Wrong { why: MISSING_TENSOR } }
     if tensor.cols != inputs || inputs == 0 { fail tinyasr.tensors.Wrong { why: WRONG_SHAPE } }
@@ -224,8 +209,6 @@ fn Tensors.pack_picked(model: Tensors, name: str, rows: [u32], inputs: u64, colu
     Linear { weights: .F32(tinyasr.linear.FloatMatrix.from_rows(values, outputs, inputs)), bias: picked_bias }
 }
 
-/// A 3x3 convolution `k` (cout x cin x 3 x 3) over rows laid out tap by tap: column
-/// (a * 3 + b) * cin + ci is weight ci * 9 + a * 3 + b of the file.
 fn Tensors.pack_conv(model: Tensors, name: str, channels_out: u64, channels_in: u64) -> Linear fails { tinyasr.tensors.Wrong } {
     let .Some(tensor) = model.tensors.get_view_str("$name.weight") else { fail tinyasr.tensors.Wrong { why: MISSING_TENSOR } }
     let inputs = 9 * channels_in
@@ -241,5 +224,4 @@ fn Tensors.pack_conv(model: Tensors, name: str, channels_out: u64, channels_in: 
     Linear { weights: .F32(tinyasr.linear.FloatMatrix.from_rows(values, channels_out, inputs)), bias }
 }
 
-/// 32 bits read as a signed number.
 fn as_signed_32(word: u64) -> i32 { (if word >= 0x8000_0000 { word.to_i64() - 0x1_0000_0000 } else { word.to_i64() }).to_i32() }

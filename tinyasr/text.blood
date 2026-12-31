@@ -1,43 +1,34 @@
 // Changed from blood-stt, ears/text.blood (Apache-2.0).
-//! Tokens to words, and what makes them read well: ends of sentences, capitals, quotes that pair up.
 namespace tinyasr.text
 
-/// The token that says the speaker has finished: not text.
 pub const END_OF_SPEECH: u32 = 12
 
-/// How late the model writes a word after its sound (seconds), as the authors measured it.
+/// As the authors measured it.
 const WRITING_DELAY_SECONDS: f64 = 0.32
 const FRAME_SECONDS: f64 = 0.04
 const CLOSED_GAP_FRAMES: i64 = 3
 const KHMER_SHORT_VOWEL_SIGN: u32 = 0x17CB
 const KHMER_SUBSCRIPT_SIGN: u32 = 0x17D2
 
-/// A word, or a part of one.
 pub struct Word {
     pub text: str,
-    /// When its first token was written (seconds), and the last one with a letter or a
-    /// digit: a mark after a word often comes only once the pause is heard.
+    /// A mark after a word often comes only once the pause is heard.
     pub first_at: f64,
     pub last_sound_at: f64,
-    /// Where each token begins in `w` (bytes), and when it was written.
     pub token_times: Vec<(u64, f64)>,
-    /// No space before it.
     pub joins_previous: bool,
 }
 
 fn is_letter(scalar: u32) -> bool { std.text.is_alphabetic(std.text.Char(scalar)) }
 pub fn is_letter_or_digit(scalar: u32) -> bool { std.text.is_alphanumeric(std.text.Char(scalar)) }
 
-/// Any character of `s` that `f` accepts?
 pub fn any_scalar(text: str, accepts: u32 -> bool) -> bool {
     for scalar: u32 in text.chars() { if accepts(scalar) { return true } }
     false
 }
 
-/// Is `c` one of the characters of `s`?
 fn contains_scalar(marks: str, scalar: u32) -> bool { any_scalar(marks, { mark => mark == scalar }) }
 
-/// Words out of pieces: "▁" starts one. `t0`: when frame 0 was (seconds).
 pub fn join_pieces(pieces: [str], tokens: [tinyasr.model.Token], start: f64) -> Vec<Word> {
     let words = Vec.new<Word>()
     for token in tokens {
@@ -56,14 +47,12 @@ pub fn join_pieces(pieces: [str], tokens: [tinyasr.model.Token], start: f64) -> 
     without_empty(words)
 }
 
-/// Those with something in them.
 fn without_empty(words: [Word]) -> Vec<Word> {
     let spoken = Vec.new<Word>()
     for word in words { if word.text.len() > 0 { spoken.push(word.clone()) } }
     spoken
 }
 
-/// The words cut into what the language counts: whole words, Chinese characters or Khmer syllables.
 pub fn split_into_units(words: [Word], units: tinyasr.langs.Units) -> Vec<Word> {
     let out = Vec.new<Word>()
     for word in words {
@@ -82,14 +71,12 @@ pub fn scalars(text: str) -> Vec<u32> {
     out
 }
 
-/// When byte `b` of the word was written.
 fn Word.time_of_byte(word: Word, byte_at: u64) -> f64 {
     let at = word.first_at
     for (token_byte, token_at) in word.token_times { if token_byte <= byte_at { at = token_at } }
     at
 }
 
-/// The parts of `w` between the characters `cuts` (from, to), each timed by the tokens it falls in.
 fn cut_and_time(word: Word, scalars: [u32], cuts: [(u64, u64)], mut out: Vec<Word>) {
     let byte_offsets = Vec.new<u64>()
     let offset: u64 = 0
@@ -107,13 +94,10 @@ fn cut_and_time(word: Word, scalars: [u32], cuts: [(u64, u64)], mut out: Vec<Wor
     }
 }
 
-/// A letter of a script without spaces, one unit each (Chinese characters, kana and later blocks).
 fn is_unspaced_script(scalar: u32) -> bool { scalar >= 0x2E80 && is_letter(scalar) }
 
 fn is_spaced_letter_or_digit(scalar: u32) -> bool { is_letter_or_digit(scalar) && !is_unspaced_script(scalar) }
 
-/// Each character alone; other letters and digits by runs; marks stay with what is before them,
-/// opening ones go with what follows.
 fn split_characters(word: Word, mut out: Vec<Word>) {
     let letters = scalars(word.text)
     let cuts = Vec.new<(u64, u64)>()
@@ -134,7 +118,6 @@ fn is_khmer(scalar: u32) -> bool { scalar >= 0x1780 && scalar <= 0x17FF }
 
 fn is_non_khmer_letter(scalar: u32) -> bool { is_letter_or_digit(scalar) && !is_khmer(scalar) && (scalar < 128 || is_letter(scalar)) }
 
-/// One consonant, and only signs that are not vowels.
 fn is_bare_consonant(cluster: [u32]) -> bool {
     if cluster[0] < 0x1780 || cluster[0] > 0x17A2 { return false }
     for sign in cluster[1..] { if !((sign >= 0x17C9 && sign <= 0x17D1) || sign == 0x17D3 || sign == 0x17DD) { return false } }
@@ -146,8 +129,6 @@ fn contains(cluster: [u32], wanted: u32) -> bool {
     false
 }
 
-/// Khmer syllables: first clusters (a consonant or an independent vowel, with its signs and what is
-/// written under it), then, from the right, a bare consonant closes the syllable before it.
 fn split_khmer_syllables(word: Word, mut out: Vec<Word>) {
     let letters = scalars(word.text)
     let clusters = Vec.new<(u64, u64)>()
@@ -192,9 +173,6 @@ fn split_khmer_syllables(word: Word, mut out: Vec<Word>) {
     cut_and_time(word, letters, cuts, mut out)
 }
 
-/// When each word is said (seconds): from where the one before ended to its own end, moved back by
-/// the model's delay, without the silence at both ends. `voiced`: is there speech on a 40 ms frame?
-/// None when nobody knows.
 pub fn spoken_spans(words: [Word], start: f64, voiced: i64 -> Option<bool>) -> Vec<(f64, f64)> {
     let previous_end = start
     let frames = Vec.new<(i64, i64)>()
@@ -209,7 +187,6 @@ pub fn spoken_spans(words: [Word], start: f64, voiced: i64 -> Option<bool>) -> V
         frames.push((first, end))
         previous_end = end.to_f64() * 0.04
     }
-    // a short gap between two words is closed
     for i in 1..frames.len() {
         let (first, end) = frames[i - 1]
         let (next_first, _) = frames[i]
@@ -220,7 +197,6 @@ pub fn spoken_spans(words: [Word], start: f64, voiced: i64 -> Option<bool>) -> V
     seconds
 }
 
-/// `s` without its last characters that `f` accepts.
 fn without_last(text: str, drop: u32 -> bool) -> str {
     let kept_to: u64 = 0
     let at: u64 = 0
@@ -231,7 +207,6 @@ fn without_last(text: str, drop: u32 -> bool) -> str {
     text[..kept_to]
 }
 
-/// Does this word end a sentence? . ? ! … or a mark of the language, and maybe a quote after it.
 pub fn is_end(word: str, lang: tinyasr.langs.Lang) -> bool {
     let letters = scalars(word)
     let count = letters.len()
@@ -239,16 +214,13 @@ pub fn is_end(word: str, lang: tinyasr.langs.Lang) -> bool {
     count > 0 && (contains_scalar(".?!…។؟", letters[count - 1]) || contains_scalar(lang.sentence_ends, letters[count - 1]))
 }
 
-/// The quotes as the language writes them: the model only knows « and ».
 pub fn with_language_quotes(word: str, lang: tinyasr.langs.Lang) -> str {
     if lang.open_quote == "" { return word.clone() }
     word.replace("«", lang.open_quote).replace("»", lang.close_quote)
 }
 
-/// Without the commas and dashes at its end.
 pub fn without_trailing_marks(word: str, lang: tinyasr.langs.Lang) -> str { without_last(word, { scalar => contains_scalar(",;:—–-،؛", scalar) || contains_scalar(lang.trailing_marks, scalar) }) }
 
-/// Its first letter in upper case (not after a digit: "20th").
 pub fn cap(word: str) -> str {
     let at: u64 = 0
     for scalar: u32 in word.chars() {
@@ -276,7 +248,6 @@ pub fn with_paired_quotes(words: [tinyasr.Word]) -> Vec<tinyasr.Word> {
         for i in letters_end..marks.len() { if marks[i] == 0xAB { marks[i] = 0xBB } }
         letters.push(marks)
     }
-    // quotes still open: which word; closing ones with nothing to close become 0, and go
     let open_in = Vec.new<u64>()
     for i in 0..letters.len() {
         for j in 0..letters[i].len() {
