@@ -2,6 +2,9 @@
 # Sourced from the workspace root with program set to this folder's name.
 binary=hagel
 media_binary=$binary-media
+library=dist/awslc-musl
+
+take_program_texts() { take_texts aws-lc "$library/licenses/NOTICE.aws-lc" "$library/licenses/LICENSE.aws-lc"; }
 
 # shellcheck source=shared/build-model.sh
 . ./shared/build-model.sh
@@ -20,7 +23,6 @@ check() {
 # So lay out a workspace where a copy of the locked package, called tls_awslc, uses the one from scripts/awslc.sh.
 # The rest is the code the tests run.
 lay_out() {
-    library=dist/awslc-musl
     [ -f "$library/lib/libanomaly_awslc_ssl.a" ] || {
         echo "build.sh: no AWS-LC in $library; run scripts/awslc.sh once to make it" >&2
         exit 1

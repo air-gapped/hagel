@@ -40,7 +40,7 @@ Wrong parts get status 400 with `error.type` set to `invalid_request_error`. The
 | | Why |
 |---|---|
 | More than one input with media in a call | vLLM makes one vector of two, llama.cpp makes two |
-| Web addresses for media | hagel never calls out |
+| Web addresses for media, by default | hagel calls out only to hosts its owner has named; see [media by address](../docs/media.md) |
 | vLLM's `messages` without `input` | LiteLLM stops it on the way |
 | Bare `{"text", "image"}` as SGLang and Ollama take it | those two do not agree with each other either |
 | Sound over 30 seconds | Shorten the sound |

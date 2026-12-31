@@ -28,6 +28,7 @@
    Set `binary` to the default file name in `dist/`. Set `test_model` if tests need a model file to run.
    Write `build_program` to take the build mode (empty or `media`), check the sums, call `build_bare`
    with the output path for the bare program, and add the selected model files in the order `main` expects.
+   If it links in more than Blood and musl, write `take_program_texts` to bring those licence texts to the image.
    Keep the file names and sums with the program. See [the EmbeddingGemma 2 build](../embeddinggemma-2/build.sh).
 
 6. Put `deploy.yaml`, `LICENSE`, `MODEL` and `README.md` in the program folder. Put the media image name and tag

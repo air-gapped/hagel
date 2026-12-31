@@ -75,7 +75,7 @@ All pods pass the Pod Security level `restricted`. They run without root, extra 
 
 ## Build
 
-Use Blood 0.0.28, clang and a folder with musl's headers and libraries. To make that folder on Linux x86-64, unpack [musl](https://musl.libc.org/) and run `./configure --prefix=/path/to/musl --disable-shared && make && make install` in its source tree. Set `BLOOD_MUSL_SYSROOT` to that prefix, which now holds `include/` and `lib/`.
+Use Blood 0.0.28, clang and a folder with musl's headers and libraries. To make that folder on Linux x86-64, unpack [musl](https://musl.libc.org/) and run `./configure --prefix=/path/to/musl --disable-shared && make && make install` in its source tree. Copy its `COPYRIGHT` to the same prefix. Set `BLOOD_MUSL_SYSROOT` to that prefix, which now holds `include/` and `lib/`.
 
 For EmbeddingGemma 2, run `scripts/awslc.sh` once. It needs Podman and the internet, and makes the [AWS-LC](https://github.com/aws/aws-lc) library in `dist/awslc-musl`. The other programs do without it.
 
@@ -86,6 +86,8 @@ Get the model files listed on the program's page. Run from the workspace root an
     BLOOD_JOBS=3 blood test --release
 
 The build checks the model files' sums. The image build needs Podman and a clean commit. It pushes nothing.
+Every image holds the licence texts of all that is in it under `/licenses`: the program and its model, Blood, musl, and AWS-LC or FFmpeg where they are used.
+The build takes them from the versions it links in, and stops if one is missing.
 The name on the `image:` line of the program's `deploy.yaml` goes with the media image or the only image.
 For a program with both builds, omit `media` to build the text image with `-text` at the end of its name.
 REGISTRY goes in front of the last two parts of the name. Use `localhost` or a name with a dot, colon or slash.
