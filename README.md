@@ -77,6 +77,8 @@ All pods pass the Pod Security level `restricted`. They run without root, extra 
 
 Use Blood 0.0.28, clang and a folder with musl's headers and libraries. To make that folder on Linux x86-64, unpack [musl](https://musl.libc.org/) and run `./configure --prefix=/path/to/musl --disable-shared && make && make install` in its source tree. Set `BLOOD_MUSL_SYSROOT` to that prefix, which now holds `include/` and `lib/`.
 
+For EmbeddingGemma 2, run `scripts/awslc.sh` once. It needs Podman and the internet, and makes the [AWS-LC](https://github.com/aws/aws-lc) library in `dist/awslc-musl`. The other programs do without it.
+
 Get the model files listed on the program's page. Run from the workspace root and use its folder name as PROGRAM.
 
     BLOOD_MUSL_SYSROOT=/path/to/musl ./build.sh PROGRAM [media]
@@ -99,6 +101,7 @@ Before committing, run `sh scripts/hooks.sh install LIST`. LIST is your own file
 | `shared/gguf.blood` | finding the tensors in a GGUF file |
 | `shared/maths.blood` | the sums |
 | `shared/sound.blood` | reading WAV, FLAC and [optional FFmpeg sound](docs/ffmpeg.md) into mono samples at 16 kHz |
+| `shared/fetch.blood` | fetching [media by address](docs/media.md) |
 | `shared/form.blood` | reading multipart fields and locating the file in the request |
 | `shared/log.blood` | JSON log lines |
 | `shared/program.blood`, `shared/server.blood` | model mappings, HTTP and the JSON form of refusals |
@@ -106,5 +109,6 @@ Before committing, run `sh scripts/hooks.sh install LIST`. LIST is your own file
 | `shared/cpu.c` | stops the program at start, with one line in the log, if the CPU lacks AVX2 |
 | `shared/limits.blood` | how much comes in at a time, and the queue |
 | `shared/meters.blood` | the metrics |
+| `scripts/awslc.sh` | makes AWS-LC for musl by its packagers' own recipe |
 
 See [how to add a program](docs/many-models.md).

@@ -8,11 +8,12 @@ program=${1:-}
 choose_program "$program"
 [ "$#" -le 2 ] || { echo "usage: build.sh PROGRAM [media]" >&2; exit 2; }
 
+# build_bare OUT [WORKSPACE]
 build_bare() {
     entry=$(sed -n 's/^ *entry: "\([^"]*\)".*/\1/p' "$program/package.blood")
     [ -n "$entry" ] || { echo "build.sh: no entry in $program/package.blood" >&2; exit 1; }
     mkdir -p dist
-    blood build "$entry" --release --target x86_64-linux-musl -o "$1"
+    (out=$PWD/$1 && cd "${2:-.}" && blood build "$entry" --release --target x86_64-linux-musl -o "$out")
     grep -aq "this CPU lacks AVX2" "$1" || {
         echo "build.sh: cpu.c is not in the program; see allow_ffi in $program/package.blood" >&2
         exit 1

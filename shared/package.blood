@@ -9,4 +9,5 @@ Package {
         Dep { name: "tls", source: .Blood, caps: [.Fs] }
         Dep { name: "tls.io", source: .Blood, caps: [.Fs, .Net] }
     ]
+    test_deps: [Dep { name: "tls.awslc", source: .Blood, allow_ffi: true, caps: [.Fs, .Random] }]
 }

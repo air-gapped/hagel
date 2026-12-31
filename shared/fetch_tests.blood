@@ -65,10 +65,14 @@ fn rejected(address: str, status: u16) needs { Media, std.test.Asserts } {
 }
 
 test "fetch HTTP and TLS, redirects, framing, validators, limits and signatures" {
-    provide { std.sys.Host, std.tasks.PoolTasks, MediaTLS } { with_origins(.Cases)? }
+    provide { std.sys.Host, std.tasks.PoolTasks, tls.awslc.Sys, tls.awslc.Live } { with_origins(.Cases)? }
 }
 
-fn cases(plain: str, secure: str, settings0: FetchSettings, other: FetchSettings, held: std.sync.Mutex<Held>, slots: std.sync.Mutex<u64>) needs { std.sys.Host, std.test.Asserts } fails { NoMedia } {
+test "fetch refuses a trusted certificate made out to another address" {
+    provide { std.sys.Host, std.tasks.PoolTasks, tls.awslc.Sys, tls.awslc.Live } { with_origins(.WrongName)? }
+}
+
+fn cases(plain: str, secure: str, settings0: FetchSettings, other: FetchSettings, held: std.sync.Mutex<Held>, slots: std.sync.Mutex<u64>) needs { std.sys.Host, tls.Tls, std.test.Asserts } fails { NoMedia } {
     let settings = settings0.clone()
     provide { Fetch(FetchSettings {}, held, slots) } {
         let .Err(e) = try Media.open("$plain/whole", "film", { => false }) else { assert false; return }
@@ -130,11 +134,15 @@ fn cases(plain: str, secure: str, settings0: FetchSettings, other: FetchSettings
     provide { Fetch(settings, held, slots) } { rejected("$plain/drip", 504) }
 }
 
-test "fetch admits a few of forty concurrent calls and returns the slots" {
-    provide { std.sys.Host, std.tasks.PoolTasks, MediaTLS } { with_origins(.Forty)? }
+fn wrong_name(address: str, settings: FetchSettings, held: std.sync.Mutex<Held>, slots: std.sync.Mutex<u64>) needs { std.sys.Host, tls.Tls, std.test.Asserts } {
+    provide { Fetch(settings, held, slots) } { rejected(address, 502) }
 }
 
-fn forty(plain: str, settings: FetchSettings, held: std.sync.Mutex<Held>, slots: std.sync.Mutex<u64>) needs { std.sys.Host, std.test.Asserts, std.tasks.Tasks } {
+test "fetch admits a few of forty concurrent calls and returns the slots" {
+    provide { std.sys.Host, std.tasks.PoolTasks, tls.awslc.Sys, tls.awslc.Live } { with_origins(.Forty)? }
+}
+
+fn forty(plain: str, settings: FetchSettings, held: std.sync.Mutex<Held>, slots: std.sync.Mutex<u64>) needs { std.sys.Host, tls.Tls, std.test.Asserts, std.tasks.Tasks } {
     let statuses = std.tasks.for_n_bounded(40, 40, { _ =>
         busy_call(plain, settings, held, slots)
     })
@@ -144,7 +152,7 @@ fn forty(plain: str, settings: FetchSettings, held: std.sync.Mutex<Held>, slots:
     assert slots.with({ mut n => n }) == 0
 }
 
-fn busy_call(plain: str, settings: FetchSettings, held: std.sync.Mutex<Held>, slots: std.sync.Mutex<u64>) -> u16 needs { std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+fn busy_call(plain: str, settings: FetchSettings, held: std.sync.Mutex<Held>, slots: std.sync.Mutex<u64>) -> u16 needs { std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
     provide { Fetch(settings, held, slots) } {
         match try Media.open("$plain/busy", "film", { => false }) {
             .Ok(one) => { Media.close(one); 200u16 }
@@ -176,11 +184,11 @@ test "fetch requires roots at startup only for HTTPS, even in a scratch image" {
 
 @tag("slow")
 test "fetch walks a 2 GiB object with one reusable MiB" {
-    provide { std.sys.Host, std.tasks.PoolTasks, MediaTLS } { with_origins(.Walk)? }
+    provide { std.sys.Host, std.tasks.PoolTasks, tls.awslc.Sys, tls.awslc.Live } { with_origins(.Walk)? }
 }
 
 fn walk_object(plain: str, settings: FetchSettings, held: std.sync.Mutex<Held>, slots: std.sync.Mutex<u64>)
-    needs { std.sys.Host, std.test.Asserts } fails { NoMedia, std.sys.IoError, std.Malformed } {
+    needs { std.sys.Host, tls.Tls, std.test.Asserts } fails { NoMedia, std.sys.IoError, std.Malformed } {
     let len = 1_048_576u64
     let part = std.bytes.Bytes.zeroed(len)
     // Each call can fetch at most 64 MiB. Walk all bytes across 32 calls.

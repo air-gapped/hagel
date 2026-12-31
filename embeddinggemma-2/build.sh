@@ -16,6 +16,38 @@ check() {
     printf '%s  %s\n' "$(blood_string "$1" serve.blood)" "$2" | sha256sum -c --quiet
 }
 
+# Blood's tls.awslc has no library for musl, refuses to build without one, and may not be replaced under its own name.
+# So lay out a workspace where a copy of the locked package, called tls_awslc, uses the one from scripts/awslc.sh.
+# The rest is the code the tests run.
+lay_out() {
+    library=dist/awslc-musl
+    [ -f "$library/lib/libanomaly_awslc_ssl.a" ] || {
+        echo "build.sh: no AWS-LC in $library; run scripts/awslc.sh once to make it" >&2
+        exit 1
+    }
+    hash=$(awk -F'"' '/name:/ { found = $2 == "tls.awslc" } found && /hash:/ { sub("blake3:", "", $2); print $2; exit }' package.lock)
+    package=${BLOOD_PKG_CACHE:-$HOME/.cache/blood/v1/pkgs}/$hash
+    [ -n "$hash" ] && { [ -d "$package" ] || blood pkg fetch; } && [ -d "$package" ] || {
+        echo "build.sh: tls.awslc of package.lock is not in Blood's package cache" >&2
+        exit 1
+    }
+    rm -rf "$1"
+    mkdir -p "$1/tls_awslc/vendor"
+    cp -R shared "$program" workspace.blood package.lock "$1/"
+    cp "$package"/*.blood "$package"/*.c "$1/tls_awslc/"
+    cp -R "$library/include" "$library/lib" "$1/tls_awslc/vendor/"
+    chmod -R u+w "$1"
+    rm -rf "$1/$program/tests" "$1"/shared/*_tests.blood "$1"/tls_awslc/*_tests.blood
+    sed -i "s/members: .*/members: [\"shared\", \"$program\", \"tls_awslc\"]/" "$1/workspace.blood"
+    sed -i '/test_deps:/d; s/name: "tls.awslc", source: .Blood/name: "tls_awslc", source: .Path { path: "..\/tls_awslc" }/' \
+        "$1/shared/package.blood" "$1/$program/package.blood"
+    sed -i 's/tls\.awslc/tls_awslc/g' "$1/$program/main.blood" "$1"/tls_awslc/*.blood
+    sed -i -e '/^        archives: \[/,/^        \]/d' -e 's/name: "tls",/name: "tls", source: .Blood,/' \
+        -e '/common: Link {/a\            include_dirs: ["vendor/include"]\n            lib_dirs: ["vendor/lib"]' \
+        "$1/tls_awslc/package.blood"
+    (cd "$1" && blood pkg lock --offline)
+}
+
 build_program() {
     out=dist/$binary
     media=
@@ -28,7 +60,8 @@ build_program() {
     check MODEL_SHA256 "$test_model"
     [ -z "$media" ] || check MEDIA_SHA256 "$media"
     bare=dist/$binary-bare
-    build_bare "$bare"
+    lay_out dist/musl
+    build_bare "$bare" dist/musl
     cat "$bare" "$test_model" > "$out.new"
     [ -z "$media" ] || cat "$media" >> "$out.new"
     length "$test_model" >> "$out.new"

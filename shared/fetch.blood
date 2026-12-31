@@ -131,7 +131,8 @@ fn charge(held: std.sync.Mutex<Held>, mut used: u64, n: u64, param: str) fails {
 
 /// Provide once per call inside the worker. No lock spans I/O.
 /// Pieces can outlive close in the caller's file, so keep their charge until the scope ends.
-pub layer Fetch(settings: FetchSettings, held: std.sync.Mutex<Held>, slots: std.sync.Mutex<u64>): Media needs { std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+/// The program chooses who does the encryption by the tls.Tls it provides.
+pub layer Fetch(settings: FetchSettings, held: std.sync.Mutex<Held>, slots: std.sync.Mutex<u64>): Media needs { std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
     let state: std.sync.Mutex<Transfers> = start_fetch(settings)
     defer finish_fetch(move state, held, slots)
 
@@ -224,25 +225,21 @@ fn connect_media(d: Destination, roots: tls.TrustStore, end: u64, param: str) ->
     http.Socket.handshake(move hs, end)?
 }
 
-layer MediaTLS = { tls.Unaudited }
-
 fn transfer(settings: FetchSettings, held: std.sync.Mutex<Held>, state: std.sync.Mutex<Transfers>,
     mut file: Remote, from: u64, mut into: [u8], gone: || -> bool)
-    needs { std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    needs { std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { NoMedia } {
-    let problem: Option<NoMedia> = provide { MediaTLS } {
-        try {
-            get_piece(settings, held, state, mut file, from, mut into, gone)?
-            Option.None
-        } catch {
-            std.sys.IoError { kind: .TimedOut, .. } => .Some(refused(file.param, SLOW, 504))
-            std.sys.IoError { .. } => .Some(refused(file.param, "could not reach or read from media host", 502))
-            tls.Error.Cert { .. } | tls.Error.Protocol { .. } | tls.Error.Alert { .. } | tls.Error.Disabled =>
-                .Some(refused(file.param, "media requires TLS 1.3 and a trusted certificate", 502))
-            NoMedia { status, say, param } => .Some(NoMedia { status, say, param })
-            tls.Error.Truncated { .. } | tls.Error.Io { .. } | http.BadReply { .. } | std.io.TooLong { .. } =>
-                .Some(refused(file.param, BAD_REPLY, 502))
-        }
+    let problem: Option<NoMedia> = try {
+        get_piece(settings, held, state, mut file, from, mut into, gone)?
+        Option.None
+    } catch {
+        std.sys.IoError { kind: .TimedOut, .. } => .Some(refused(file.param, SLOW, 504))
+        std.sys.IoError { .. } => .Some(refused(file.param, "could not reach or read from media host", 502))
+        tls.Error.Cert { .. } | tls.Error.Protocol { .. } | tls.Error.Alert { .. } | tls.Error.Disabled =>
+            .Some(refused(file.param, "media requires TLS 1.3 and a trusted certificate", 502))
+        NoMedia { status, say, param } => .Some(NoMedia { status, say, param })
+        tls.Error.Truncated { .. } | tls.Error.Io { .. } | http.BadReply { .. } | std.io.TooLong { .. } =>
+            .Some(refused(file.param, BAD_REPLY, 502))
     }
     if move problem is .Some(e) {
         e.say.push(file.original)

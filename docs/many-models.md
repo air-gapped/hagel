@@ -3,6 +3,8 @@
 1. Make a folder named for the program. Add its `package.blood` with a version and an entry, and add the folder to `workspace.blood`.
    Pass through the capabilities needed by `hagel`, with `allow_ffi: true` so Blood keeps `cpu.c`.
    Provide `std.os.Libc` and `hagel.Sockets` at the entry point.
+   A program that fetches media with `hagel.Fetch` also provides `tls.awslc.Sys` and `tls.awslc.Live`, and lays out its
+   musl build as [EmbeddingGemma 2](../embeddinggemma-2/build.sh) does.
 
 2. Write the model reader and the work it does. The shared GGUF reader takes F32, Q8_0 and BF16.
    It names an unsupported kind when opening the file. The shared sums take row widths in steps of 16.

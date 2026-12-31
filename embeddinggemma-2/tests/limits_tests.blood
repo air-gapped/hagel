@@ -27,7 +27,7 @@ fn host(limits: hagel.Limits, started: std.sync.Channel<http.ServerHandle>) need
         .Err(.Full { item }) => item.release()
         .Err(.Closed { item }) => item.release()
     }
-    provide { http.SseHub.None, http.PipeLane.None, Embeddings(m, t, "", "", -1, hagel.FetchSettings {}), EmbeddingKinds(false) } { hagel.answer_calls(move server, signals, pool, free, 0, size, info, meters, held, 2)? }
+    provide { http.SseHub.None, http.PipeLane.None, tls.Disabled, Embeddings(m, t, "", "", -1, hagel.FetchSettings {}), EmbeddingKinds(false) } { hagel.answer_calls(move server, signals, pool, free, 0, size, info, meters, held, 2)? }
 }
 
 /// Runs the caller's part once the server stands, and stops the server after it.
@@ -910,7 +910,7 @@ fn started_line(media: bool) -> str needs { hagel.Decoder, LocalHost, hagel.Loca
     let free = std.sync.Mutex.new(move maps)
     defer hagel.close_maps(std.sync.Mutex.into_inner(move free))
     let env = std.sys.EnvMap.from([("HAGEL_LISTEN_PORT", "$port")])?
-    provide { std.sys.Env.Fixed(move env), std.sys.Signals.Test, std.sys.Stdio.Capture, http.SseHub.None, http.PipeLane.None } {
+    provide { std.sys.Env.Fixed(move env), std.sys.Signals.Test, std.sys.Stdio.Capture, http.SseHub.None, http.PipeLane.None, tls.Disabled } {
         scope {
             let stop = fork {
                 for _ in 0..1000 { if std.sys.Signals.Test.is_watching(.Term) { break }; pause(10) }

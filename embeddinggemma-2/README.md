@@ -51,7 +51,8 @@ Above 224 open connections, a proxy has to reconnect now and then. Some 250 call
 ## Media addresses
 
 Set `HAGEL_MEDIA_HOSTS` to allow exact network hosts. For example, `store.example` allows HTTPS,
-while `http://store.example` allows HTTP. **TLS is unaudited.** See [media by address](../docs/media.md)
+while `http://store.example` allows HTTP. AWS-LC does the encryption.
+**Blood's binding to it is unaudited.** See [media by address](../docs/media.md)
 for certificates, signed URLs and limits.
 
 Addresses are off by default. To allow local files, start the media server with
@@ -141,8 +142,11 @@ Prometheus metrics include the numbers of tokens, texts and pictures.
 
 Get `embeddinggemma-2-Q8_0.gguf` (309,855,456 bytes) from [ggml-org/embeddinggemma-2-GGUF](https://huggingface.co/ggml-org/embeddinggemma-2-GGUF). Put it in `models/` at the workspace root. For the media build, also put `mmproj-embeddinggemma-2-Q8_0.gguf` (554,821,056 bytes) from the same place there. `blood test` needs both.
 
+    scripts/awslc.sh                                                    # once, dist/awslc-musl
     BLOOD_MUSL_SYSROOT=/path/to/musl ./build.sh embeddinggemma-2        # dist/hagel
     BLOOD_MUSL_SYSROOT=/path/to/musl ./build.sh embeddinggemma-2 media  # dist/hagel-media
+
+`scripts/awslc.sh` makes AWS-LC, which fetches media over HTTPS, with Podman and the internet in about a minute.
 
 Use `./image.sh embeddinggemma-2` for the text image or `./image.sh embeddinggemma-2 media` for the image with both model files.
 Apply [deploy.yaml](deploy.yaml) to run the media image with a Deployment, a Service and a NetworkPolicy that lets nothing out.

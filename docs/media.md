@@ -21,10 +21,10 @@ Network access is off until you set `HAGEL_MEDIA_HOSTS`, for example
 A bare name allows HTTPS on port 443. Include other ports. An `http://`
 entry allows cleartext HTTP only. Anyone on that path can read a signed URL.
 
-**The TLS implementation is unaudited.** It requires TLS 1.3 and verifies
-certificates. Hagel uses `HAGEL_MEDIA_CA`, then `SSL_CERT_FILE` if unset, then
-the system roots. A mounted PEM bundle **replaces** the system roots. HTTPS
-startup fails if the selected trust store is empty or invalid. There is no
+[AWS-LC](https://github.com/aws/aws-lc) does the encryption and checks the
+certificates. **Blood's binding to it is unaudited.** TLS 1.3 is required.
+Hagel uses `HAGEL_MEDIA_CA`, then `SSL_CERT_FILE` if unset, then the system
+roots. A mounted PEM bundle **replaces** the system roots. HTTPS startup fails if the selected trust store is empty or invalid. There is no
 switch to disable verification.
 
 Hagel refuses user names, unlisted hosts and redirects from HTTPS to HTTP.
