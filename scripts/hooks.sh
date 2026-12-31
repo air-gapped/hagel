@@ -7,7 +7,9 @@
 # Any remark of lint stops them, and so do more lines with comments in Blood and C than before (for "check": than on main).
 # Your own name may stand as author and in LICENSE.
 # Every worktree runs them, on any branch. LIST is your own file, never committed (git config hagel.names): one name
-# a line, any case, "#" begins a remark. A rule is a line of it.
+# a line, any case, "#" begins a remark. If there is a list shared by several repositories, in
+# ~/.config/air-gapped/blocklist, it is read too: one literal a line, any case, only a whole line can be a remark.
+# "own rule 2" is line 2 of LIST, "shared rule 2" line 2 of the shared one.
 # Not caught: UTF-16, base64, split names, å typed as two signs, a written "gitleaks:allow", core.hooksPath set later.
 export LC_ALL=C.UTF-8 GIT_NO_REPLACE_OBJECTS=1
 common=$(cd "$(git rev-parse --git-common-dir)" && pwd) || exit 2
@@ -15,12 +17,21 @@ hooks="pre-commit pre-merge-commit commit-msg pre-push reference-transaction"
 passed=$common/hagel-passed
 die() { echo "hooks: $*" >&2; exit 1; }
 may_replace() { [ ! -e "$common/hooks/$1" ] || grep -q '^# leak-hooks' "$common/hooks/$1"; }
-print_numbered_names() { # fails if there are none, or if the file is not plain UTF-8 without a BOM
-    list_file=$1
-    [ -f "$list_file" ] && iconv -f UTF-8 -t UTF-8 "$list_file" >/dev/null 2>&1 && [ "$(tr -d '\000' <"$list_file" | wc -c)" = "$(wc -c <"$list_file")" ] &&
-        ! head -n1 "$list_file" | grep -q "^$(printf '\357\273\277')" || return 1
-    grep -n '' "$list_file" | tr -d '\r' | sed 's/^\([0-9]*:\)[[:space:]]*/\1/; s/^\([0-9]*:\)#.*/\1/; s/[[:space:]]#.*//; s/[[:space:]]*$//' |
-        grep -v '^[0-9]*:$'
+is_plain_text() { # UTF-8 without a BOM or a NUL
+    [ -f "$1" ] && iconv -f UTF-8 -t UTF-8 "$1" >/dev/null 2>&1 && [ "$(tr -d '\000' <"$1" | wc -c)" = "$(wc -c <"$1")" ] &&
+        ! head -n1 "$1" | grep -q "^$(printf '\357\273\277')"
+}
+# These two print "own rule 2:name" or "shared rule 2:name", a line for each rule.
+print_own_rules() { # fails if the file $1 has none
+    is_plain_text "$1" || return 1
+    grep -n '' "$1" | tr -d '\r' | sed 's/^\([0-9]*:\)[[:space:]]*/\1/; s/^\([0-9]*:\)#.*/\1/; s/[[:space:]]#.*//; s/[[:space:]]*$//; s/^/own rule /' |
+        grep -v '^own rule [0-9]*:$'
+}
+print_shared_rules() { # none without a file; fails if something is there that cannot be read
+    shared_list=$HOME/.config/air-gapped/blocklist
+    why=$(ls -d -- "$shared_list" 2>&1 >/dev/null) || case $why in *"No such file or directory") return 0 ;; *) return 1 ;; esac
+    is_plain_text "$shared_list" || return 1
+    grep -n '' "$shared_list" | tr -d '\r' | sed 's/^/shared rule /' | grep -vE '^shared rule [0-9]+:[[:space:]]*(#|$)' || [ $? = 1 ]
 }
 # The pages are left out, for no build or test reads them.
 pass_file_of() { echo "$passed/$(git ls-tree -r --full-tree "$1" | grep -v '\.md$' | git hash-object --stdin)"; }
@@ -90,7 +101,7 @@ case ${0##*/}:${1:-} in
 hooks.sh:install)
     list=$(git config --path hagel.names)
     [ -z "${2:-}" ] || list=$(realpath -- "$2")
-    print_numbered_names "$list" >/dev/null || die "nothing changed: the list must be a UTF-8 file without a BOM, with a name in it"
+    print_own_rules "$list" >/dev/null || die "nothing changed: the list must be a UTF-8 file without a BOM, with a name in it"
     ! git config core.hooksPath >/dev/null || die "nothing changed: core.hooksPath is set, so git would not run these hooks"
     for hook in $hooks; do may_replace $hook || die "nothing changed: $common/hooks/$hook is not from here"; done
     git config hagel.names "$list" && mkdir -p "$common/hooks" || die "could not set up"
@@ -123,7 +134,8 @@ reference-transaction:*) exit 0 ;;
 esac
 
 scratch=$(mktemp -d) && trap 'rm -rf "$scratch"' EXIT || exit 2
-print_numbered_names "$(git config --path hagel.names)" >"$scratch/rules" || die "stopped: no usable list of names. Set: git config hagel.names FILE"
+print_own_rules "$(git config --path hagel.names)" >"$scratch/rules" || die "stopped: no usable list of names. Set: git config hagel.names FILE"
+print_shared_rules >>"$scratch/rules" || die "stopped: the shared list of names is there but cannot be read as UTF-8 text without a BOM"
 command -v gitleaks >/dev/null || die "stopped: gitleaks is not installed (github.com/gitleaks/gitleaks)"
 # All that is read goes into "text", one line each; the same line of "places" says what it is.
 : >"$scratch/text"
@@ -151,7 +163,7 @@ collect_diff() {
             if (gsub(/\+/, "", signs) == parents) put("file", file_line, words) }'
 }
 
-# Ask gitleaks and the list about the text, and say where without showing a listed word.
+# Ask gitleaks and the lists about the text, and say where without showing a listed word.
 refuse_secrets_and_listed_names() {
     : >"$scratch/hits"
     # the first line is ours: gitleaks skips input that begins like a program or an archive
@@ -165,9 +177,9 @@ refuse_secrets_and_listed_names() {
     awk -F'\t' '
         function hit(line, rule,  place) { hit_line[++hits] = line; hit_rule[hits] = rule; split(places[line], place, "\t"); if (place[1] == "path") listed_path[place[4]] = 1 }
         function listed(words,  i) { words = tolower(words); for (i = 1; i <= names; i++) if (index(words, name[i])) return i }
-        FILENAME == ARGV[1] { name[++names] = tolower(substr($0, index($0, ":") + 1)); number[names] = $0 + 0; next }
+        FILENAME == ARGV[1] { name[++names] = tolower(substr($0, index($0, ":") + 1)); label[names] = substr($0, 1, index($0, ":") - 1); next }
         FILENAME == ARGV[2] { places[FNR] = $0; next }
-        FILENAME == ARGV[3] { words = tolower($0); for (i = 1; i <= names; i++) if (index(words, name[i])) hit(FNR, "rule " number[i]); next }
+        FILENAME == ARGV[3] { words = tolower($0); for (i = 1; i <= names; i++) if (index(words, name[i])) hit(FNR, label[i]); next }
         { line = $0 + 0; sub(/^[0-9]+ /, ""); hit(line, $0) }
         END { for (h = 1; h <= hits; h++) {
             split(places[hit_line[h]], place, "\t")
