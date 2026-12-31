@@ -1,24 +1,32 @@
 # FFmpeg for EmbeddingGemma 2 and TinyASR
 
 Ordinary hagel images contain no
-FFmpeg. Start with a local x86-64 **media** image that supports video files.
-Use its tag in place of the example below. Run rootless Podman from the
-project root. Only the build stage needs a compiler and Internet access.
+FFmpeg. You need this for whole films, and for MP3, M4A, Ogg and WebM sound.
+Run rootless Podman from the project root. Only the build stage needs a
+compiler and Internet access.
+
+## For EmbeddingGemma 2, films and sound
 
 ```sh
-podman build -f Containerfile.ffmpeg --build-arg HAGEL_IMAGE=ghcr.io/air-gapped/hagel/embeddinggemma-2:0.1 -t localhost/hagel-mp4 .
-podman run --rm --read-only --read-only-tmpfs=false -p 127.0.0.1:8080:8080 localhost/hagel-mp4
+podman build -f Containerfile.ffmpeg --build-arg KINDS=mp4+sound --build-arg HAGEL_IMAGE=ghcr.io/air-gapped/hagel/embeddinggemma-2:0.1 -t localhost/hagel-films .
+podman run --rm --read-only --read-only-tmpfs=false --memory 2700m -p 127.0.0.1:8080:8080 localhost/hagel-films
 ```
 
-The default `--build-arg KINDS=mp4` reads H.264 and H.265 in MP4.
-For films from older cameras, add `--build-arg KINDS=all` to the build command
-and use a different local tag. This adds MJPEG in AVI or MOV, H.264 in
+## For TinyASR
+
+```sh
+podman build -f Containerfile.ffmpeg --build-arg KINDS=sound --build-arg HAGEL_IMAGE=ghcr.io/air-gapped/hagel/tinyasr:0.1 -t localhost/hagel-speech .
+podman run --rm --read-only --read-only-tmpfs=false --memory 1400m -p 127.0.0.1:8080:8080 localhost/hagel-speech
+```
+
+## What each build reads
+
+`KINDS=mp4`, the default, reads H.264 and H.265 in MP4, without sound.
+For films from older cameras use `KINDS=all`. This adds MJPEG in AVI or MOV, H.264 in
 MTS or MKV, MPEG-4 Part 2 and H.263 in the MP4 family, DV and SVQ3 in MOV,
 WMV3 in ASF, and MPEG-2 video in MKV or VOB. Neither build decodes audio.
 
-For TinyASR use its image as `HAGEL_IMAGE` and add `--build-arg KINDS=sound`.
-For the media server use `KINDS=mp4+sound` or `KINDS=all+sound` to keep film support.
-These builds decode MP3, AAC in M4A/MP4/MOV and Opus or Vorbis in Ogg and WebM.
+`KINDS=sound`, `mp4+sound` and `all+sound` decode MP3, AAC in M4A/MP4/MOV and Opus or Vorbis in Ogg and WebM.
 Hagel reads WAV and FLAC itself. For other files it counts 16 kHz mono samples
 from the first audio track and stops the child at the first excess byte.
 

@@ -47,7 +47,7 @@ spec:
             periodSeconds: 10
             failureThreshold: 6
           lifecycle:
-            # Time for the cluster to stop sending before hagel stops listening. Needs Kubernetes 1.30.
+            # Time for the cluster to stop sending before hagel stops listening. Needs Kubernetes 1.30; on an older one take away "lifecycle".
             preStop:
               sleep: { seconds: 5 }
           securityContext:
