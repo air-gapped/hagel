@@ -114,9 +114,11 @@ run_checks() {
         done
         skip_options=
         for tag in $left_out; do skip_options="$skip_options --skip-tag $tag"; done
-        # Sound and video tests can starve the slow-reader tests past their 30 seconds.
+        # The slow tests of sound and video can starve those of slow readers past their 30 seconds.
+        test_jobs=6
+        [ -n "$left_out" ] || test_jobs=3
         # shellcheck disable=SC2086 # two words a tag, or none
-        BLOOD_JOBS=${BLOOD_JOBS-3} blood test --release $skip_options $test_folders >"$scratch/out" 2>&1 || { cat "$scratch/out" >&2; die "not passed: blood test"; }
+        BLOOD_JOBS=${BLOOD_JOBS-$test_jobs} blood test --release $skip_options $test_folders >"$scratch/out" 2>&1 || { cat "$scratch/out" >&2; die "not passed: blood test"; }
         [ -z "$left_out$test_folders" ] || echo "hooks: ran $(sed -n 's/.* picked=\([0-9]*\).*/\1/p' "$scratch/out") of $(blood test --list 2>/dev/null | sed -n 's/^ok listed=\([0-9]*\).*/\1/p') tests${test_folders:+, those of $test_folders}${left_out:+, without those tagged: $left_out}" >&2
     )
     case $? in 0) ;; 3) return ;; *) exit 1 ;; esac
