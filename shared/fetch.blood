@@ -101,7 +101,7 @@ priv const MAX_CLAIMED_FILE_BYTES: u64 = 1 << 50
 priv const TOOK_TOO_LONG: str = "media host took too long"
 priv const FILE_CHANGED: str = "media file changed or the server cannot send pieces"
 priv const BAD_REPLY: str = "invalid or incomplete response from media host"
-priv const WHOLE_FILE_TOO_LARGE: str = "media host sent a whole file larger than 20 MB"
+priv const WHOLE_FILE_TOO_LARGE: str = "media host sent a whole file larger than 20 MiB"
 priv const NO_ROOM_TO_FETCH: str = "no room to fetch media, try again later"
 
 priv struct RemoteFile {
@@ -126,7 +126,7 @@ priv fn give_back_everything(move state: std.sync.Mutex<CallTransfers>, traffic_
 }
 
 priv fn charge_bytes(traffic_lock: std.sync.Mutex<Traffic>, mut charged_bytes: u64, bytes: u64, param: str) fails { MediaError } {
-    if bytes > MAX_CALL_MEDIA_BYTES - charged_bytes { fail media_error(param, "more than 64 MB of media in one call") }
+    if bytes > MAX_CALL_MEDIA_BYTES - charged_bytes { fail media_error(param, "more than 64 MiB of media in one call") }
     if !traffic_lock.with({ mut traffic =>
         if bytes > std.u64.saturating_sub(traffic.limits.max_all_calls_bytes, traffic.all_calls_bytes) { return false }
         traffic.all_calls_bytes += bytes

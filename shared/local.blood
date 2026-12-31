@@ -45,7 +45,7 @@ pub layer MediaSource.Local(root: str, root_fd: i32, traffic_lock: std.sync.Mute
             if has_room { local_files.read_bytes += byte_count }
             (has_room, local_files.files.find_index({ file => file.id == media.id }).map({ move position => local_files.files[position].clone() }))
         })
-        if !has_room { fail MediaError { status: 400, message: "more than 64 MB of media in one call", param: "input" } }
+        if !has_room { fail MediaError { status: 400, message: "more than 64 MiB of media in one call", param: "input" } }
         let .Some(file) = found else { return MediaSource.read(media, offset, mut into, should_stop)? }
         state.with({ mut local_files => try charge_bytes(traffic_lock, mut local_files.charged_bytes, byte_count, file.param) })?
         if should_stop() { fail media_error(file.param, CALLER_HUNG_UP, CALLER_HUNG_UP_STATUS) }

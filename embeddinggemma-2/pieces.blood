@@ -149,7 +149,7 @@ priv fn read_index_box(film: hagel.OpenMedia, memory_file: i32, head: [u8], para
         if box_bytes < header_bytes || box_bytes > bytes_left { fail unsupported_mp4(advice) }
         if box_name == b"mdat" { plan.data_spans.push(ByteSpan { start: box_start + header_bytes, end: box_start + box_bytes }) }
         if box_name == b"moov" {
-            if !index_box.is_empty() || box_bytes > MAX_INDEX_BYTES { fail hagel.Refusal.new("send one MP4 index of at most 32 MB", param) }
+            if !index_box.is_empty() || box_bytes > MAX_INDEX_BYTES { fail hagel.Refusal.new("send one MP4 index of at most 32 MiB", param) }
             index_box = Vec.filled(box_bytes, 0u8)
             let bytes_in_head = std.num.min(box_bytes, std.u64.saturating_sub(head.len(), box_start))
             for i in 0..bytes_in_head { index_box[i] = head[box_start + i] }

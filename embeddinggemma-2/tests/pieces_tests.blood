@@ -265,7 +265,7 @@ fn check_shared_allowance(traffic_lock: std.sync.Mutex<hagel.Traffic>) needs { s
         hagel.MediaSource.read(remote_media, 0, mut buffer[1..], { => false })?
         assert buffer[0] == 17
         hagel.MediaSource.close(remote_media)
-        assert Result.err(try hagel.MediaSource.read(local_media, 0, mut buffer[..1], { => false })) is .Some(refusal) && refusal.message.contains("64 MB")
+        assert Result.err(try hagel.MediaSource.read(local_media, 0, mut buffer[..1], { => false })) is .Some(refusal) && refusal.message.contains("64 MiB")
     }
 }
 
