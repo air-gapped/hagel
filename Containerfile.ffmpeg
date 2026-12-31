@@ -1,6 +1,6 @@
 # Build on x86-64. The last stage inherits the media server and its entrypoint.
 ARG HAGEL_IMAGE
-FROM docker.io/library/debian:trixie-slim AS build
+FROM docker.io/library/debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS build
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates curl gcc libc6-dev make musl-tools nasm xz-utils
 WORKDIR /src
