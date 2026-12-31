@@ -1,11 +1,11 @@
-# The llm-d router in front: it reads each hagel's queue and sends the request where the queue is shortest.
+# The llm-d router in front: it reads each pod's queue and sends the request where the queue is shortest.
 # When all are full it holds requests back. Apply after the program's Deployment, with or without keda.yaml.
 # Release 1.1.0 of the router lets only text through: no pictures, sound or video.
 #
-#   kubectl apply -n NAMESPACE -f deploy/llm-d.yaml
+#   kubectl apply -n hagel -f deploy/llm-d.yaml
 #
-# Then call http://hagel-router:8080/v1/embeddings instead of http://hagel:8080/v1/embeddings. The router wants "model"
-# in the request.
+# Then call http://hagel-router:8080/v1/embeddings instead of http://hagel-embeddinggemma-2:8080/v1/embeddings.
+# The router wants "model" in the request.
 #
 # Nothing here tells llm-d about hagel: it takes a pod for vLLM unless told otherwise, and hagel shows its queue under
 # vLLM's names. The smallest form of llm-d: none of its own object types, so no priorities.
@@ -46,7 +46,7 @@ data:
       - type: queue-scorer
       - type: inflight-load-producer
       - type: utilization-detector
-        parameters: { queueDepthThreshold: 5 } # waiting in each hagel before the router holds back
+        parameters: { queueDepthThreshold: 5 } # waiting in each pod before the router holds back
     schedulingProfiles:
       - name: default
         plugins:
@@ -154,7 +154,7 @@ spec:
         - name: router
           image: ghcr.io/llm-d/llm-d-router-endpoint-picker:v1.1.0
           args:
-            - --endpoint-selector=app=hagel
+            - --endpoint-selector=app=hagel-embeddinggemma-2
             - --endpoint-target-ports=8080
             - --pool-namespace=$(NAMESPACE)
             - --config-file=/config/router.yaml

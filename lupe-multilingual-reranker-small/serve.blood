@@ -21,7 +21,7 @@ priv struct RerankRequest {
     total_tokens: u64 = 0
     longest_pair_tokens: u64 = 0
     truncated_documents: u64 = 0
-    max_passage_tokens: u64
+    max_document_tokens: u64
     max_echoed_bytes: u64 = 0
 }
 
@@ -78,13 +78,13 @@ pub fn read_request(model_file: [u8], model: hagel.Model, tokenizer: Tokenizer, 
     refuse_unsupported_fields(fields)?
     let top_n_or_all = fields.u64_or("top_n", 0) ?? fail hagel.Refusal.new("top_n must be a nonnegative integer", "top_n")
     let echo_documents = fields.bool_or("return_documents", false) ?? fail hagel.Refusal.new("return_documents must be true or false", "return_documents")
-    let asked_max_passage_tokens = fields.u64_or("max_tokens_per_doc", MAX_PAIR_TOKENS) ?? 0
-    if asked_max_passage_tokens == 0 { fail hagel.Refusal.new("max_tokens_per_doc must be a positive integer", "max_tokens_per_doc") }
+    let asked_max_document_tokens = fields.u64_or("max_tokens_per_doc", MAX_PAIR_TOKENS) ?? 0
+    if asked_max_document_tokens == 0 { fail hagel.Refusal.new("max_tokens_per_doc must be a positive integer", "max_tokens_per_doc") }
     let query_tokens = read_query(model_file, model, tokenizer, fields, should_stop)?
     let .Some(documents) = fields.opt_field("documents")? else { fail hagel.Refusal.new("documents is missing", "documents") }
     if !(documents.kind()? is .Array) { fail hagel.Refusal.new("documents must be a list of texts", "documents") }
-    let max_passage_tokens = std.num.min(MAX_PAIR_TOKENS - query_tokens.len() - MARKS_PER_PAIR, asked_max_passage_tokens)
-    let request = RerankRequest { pairs: [], result_count: 0, echo_documents, max_passage_tokens }
+    let max_document_tokens = std.num.min(MAX_PAIR_TOKENS - query_tokens.len() - MARKS_PER_PAIR, asked_max_document_tokens)
+    let request = RerankRequest { pairs: [], result_count: 0, echo_documents, max_document_tokens }
     while documents.next_elem()? is .Some(document) {
         if should_stop() { fail hagel.caller_hung_up("documents") }
         if request.pairs.len() == MAX_DOCUMENTS {
@@ -94,14 +94,14 @@ pub fn read_request(model_file: [u8], model: hagel.Model, tokenizer: Tokenizer, 
         let text_value = text_value_in(document, path)?
         let text = text_value.as_str()?
         refuse_inline_picture(text, path)?
-        let passage_tokens = tokenize_one_past(model_file, tokenizer, model, std.bytes.of_str(text), max_passage_tokens)
-        let pair_tokens = join_pair(query_tokens, passage_tokens, query_tokens.len() + MARKS_PER_PAIR + max_passage_tokens)
+        let document_tokens = tokenize_one_past(model_file, tokenizer, model, std.bytes.of_str(text), max_document_tokens)
+        let pair_tokens = join_pair(query_tokens, document_tokens, query_tokens.len() + MARKS_PER_PAIR + max_document_tokens)
         request.total_tokens += pair_tokens.len()
         if request.total_tokens > MAX_CALL_TOKENS {
             fail hagel.Refusal.new("a call may hold 131,072 tokens in its pairs. Use fewer documents or a smaller max_tokens_per_doc.", "documents")
         }
         request.longest_pair_tokens = std.num.max(request.longest_pair_tokens, pair_tokens.len())
-        if passage_tokens.len() > max_passage_tokens { request.truncated_documents += 1 }
+        if document_tokens.len() > max_document_tokens { request.truncated_documents += 1 }
         request.pairs.push(move pair_tokens)
         if echo_documents {
             request.quoted_texts.push(std.text.from_utf8_slice(text_value.raw()?) ?? fail hagel.Refusal.new("document text must be UTF-8", path))
@@ -188,7 +188,7 @@ pub fn answer(model_file: [u8], model: hagel.Model, tokenizer: Tokenizer, path: 
     }
     let api_version = if path == "/v2/rerank" { "2" } else { "1" }
     json.push_str("],\"usage\":{\"prompt_tokens\":${request.total_tokens},\"total_tokens\":${request.total_tokens}},\"meta\":{\"api_version\":{\"version\":\"$api_version\"},\"billed_units\":{\"search_units\":1}}")
-    if request.truncated_documents > 0 { json.push_str(",\"truncation\":{\"documents\":${request.truncated_documents},\"max_tokens_per_doc\":${request.max_passage_tokens},\"max_pair_tokens\":$MAX_PAIR_TOKENS}") }
+    if request.truncated_documents > 0 { json.push_str(",\"truncation\":{\"documents\":${request.truncated_documents},\"max_tokens_per_doc\":${request.max_document_tokens},\"max_pair_tokens\":$MAX_PAIR_TOKENS}") }
     json.push_str("}")
     let log_fields = hagel.LogLine { json: "" }
     log_fields.add_number("documents", document_count)
@@ -196,7 +196,7 @@ pub fn answer(model_file: [u8], model: hagel.Model, tokenizer: Tokenizer, path: 
     log_fields.add_number("longest", request.longest_pair_tokens)
     if request.truncated_documents > 0 {
         log_fields.add_number("truncated_documents", request.truncated_documents)
-        log_fields.add_number("max_tokens_per_doc", request.max_passage_tokens)
+        log_fields.add_number("max_tokens_per_doc", request.max_document_tokens)
     }
     log_fields.json.push(unknown_fields)
     hagel.CallResult { response: http.Response.text(200, json.finish()).with_content_type("application/json"), counter_increments: [document_count, request.total_tokens], comma_led_log_json: move log_fields.json }

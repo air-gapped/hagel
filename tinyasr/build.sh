@@ -16,7 +16,7 @@ model_sources() {
     echo "$(model_sum "$voice_model") $voice_model $(sed -n 's|^https://github.com/\(.*\)/blob/|https://raw.githubusercontent.com/\1/|p' "$program/MODEL")"
     has_sha256 "$(model_sum "$test_model")" "$test_model" || while read -r sum name; do
         echo "$sum models/fetched/tinyasr/$name $(huggingface_address "models/$name")"
-    done <"$program/recognisers.sha256"
+    done <"$program/recognizers.sha256"
 }
 
 convert_model() {

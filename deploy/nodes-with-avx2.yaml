@@ -3,7 +3,7 @@
 # Node Feature Discovery makes no labels for the last four by default, so only two are asked for. Every CPU with
 # AVX2 and FMA from Intel or AMD has the others too, and hagel checks all six itself when it starts.
 #
-#   kubectl patch deployment hagel -n NAMESPACE --patch-file deploy/nodes-with-avx2.yaml
+#   kubectl patch deployment hagel-embeddinggemma-2 -n hagel --patch-file deploy/nodes-with-avx2.yaml
 spec:
   template:
     spec:

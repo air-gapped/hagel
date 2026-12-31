@@ -14,14 +14,14 @@ pub fn is_short_call(body: [u8]) -> bool fails { std.json.Bad } {
     // This runs on the HTTP thread, where tokenizing would hold up other callers, so bytes stand in for tokens.
     if body.len() > SHORT_CALL_MAX_BODY_BYTES { return false }
     let call = std.json.Cursor.new(body)
-    let question_tokens = call.field("query")?.as_str_raw()?.len() + MARKS_PER_PAIR
+    let query_tokens = call.field("query")?.as_str_raw()?.len() + MARKS_PER_PAIR
     let documents = call.field("documents")?
-    let max_passage_tokens = std.num.min(call.u64_or("max_tokens_per_doc", MAX_PAIR_TOKENS)?, MAX_PAIR_TOKENS)
+    let max_document_tokens = std.num.min(call.u64_or("max_tokens_per_doc", MAX_PAIR_TOKENS)?, MAX_PAIR_TOKENS)
     let (document_count, estimated_tokens) = (0u64, 0u64)
     while documents.next_elem()? is .Some(document) {
         document_count += 1
-        let passage = if document.kind()? is .Object { document.field("text")? } else { document }
-        estimated_tokens += question_tokens + std.num.min(passage.as_str_raw()?.len(), max_passage_tokens)
+        let document_text = if document.kind()? is .Object { document.field("text")? } else { document }
+        estimated_tokens += query_tokens + std.num.min(document_text.as_str_raw()?.len(), max_document_tokens)
         if document_count > SHORT_CALL_MAX_DOCUMENTS || estimated_tokens > SHORT_CALL_MAX_ESTIMATED_TOKENS { return false }
     }
     true
@@ -54,7 +54,7 @@ pub fn program_config() -> hagel.ProgramConfig {
         refusal_param: "documents", queue_counts_only_waiting: true,
         body_too_large_json_halves: .Some(("{\"error\":{\"message\":\"a call may hold 20 MB (20,000,000 bytes). Send less in one call. Received ", " bytes\",\"type\":\"invalid_request_error\",\"param\":\"documents\",\"code\":null}}")),
         comma_led_start_log_json: ",\"model_revision\":\"$MODEL_REVISION\"",
-        comma_led_limits_log_json: ",\"documents\":$MAX_DOCUMENTS,\"tokens\":$MAX_CALL_TOKENS,\"query_tokens\":$MAX_QUERY_TOKENS,\"pair_tokens\":$MAX_PAIR_TOKENS,\"short_work\":$SHORT_CALL_MAX_ESTIMATED_TOKENS,\"short_documents\":$SHORT_CALL_MAX_DOCUMENTS,\"short_scan_bytes\":$SHORT_CALL_MAX_BODY_BYTES,\"work_bytes_per_worker\":${scoring_bytes(MAX_PAIR_TOKENS)}",
+        comma_led_limits_log_json: ",\"documents\":$MAX_DOCUMENTS,\"tokens\":$MAX_CALL_TOKENS,\"query_tokens\":$MAX_QUERY_TOKENS,\"pair_tokens\":$MAX_PAIR_TOKENS,\"short_estimated_tokens\":$SHORT_CALL_MAX_ESTIMATED_TOKENS,\"short_documents\":$SHORT_CALL_MAX_DOCUMENTS,\"short_body_bytes\":$SHORT_CALL_MAX_BODY_BYTES,\"work_bytes_per_worker\":${scoring_bytes(MAX_PAIR_TOKENS)}",
         limits: LIMITS, memory_needs: .Some(memory_at_all_ceilings()),
         drain_ms: 20_000, max_answer_bytes: MAX_ANSWER_BYTES,
         counter_names_and_help: [("hagel_documents_total", "Documents scored"), ("hagel_tokens_total", "Tokens worked on")]

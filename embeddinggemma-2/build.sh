@@ -1,6 +1,6 @@
 # shellcheck shell=sh
 # Sourced from the workspace root with program set to this folder's name.
-binary=hagel
+binary=embeddinggemma-2
 media_binary=$binary-media
 library=dist/awslc-musl
 

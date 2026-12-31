@@ -4,6 +4,12 @@ test "the start log is told of the settings TinyASR reads" {
     assert program_config("", 1, []).setting_names == ["HAGEL_LANGUAGES", "HAGEL_FFMPEG"]
 }
 
+test "the start log and the metrics name what they count" {
+    let config = program_config("", 1, [])
+    for name in ["recording_seconds", "short_recording_seconds", "pieces_at_once", "piece_work_bytes", "short_piece_work_bytes"] { assert config.comma_led_limits_log_json.contains("\"$name\":") }
+    assert config.counter_names_and_help.map({ counter => counter.0.clone() }) == ["hagel_recordings_total", "hagel_sound_seconds_total"]
+}
+
 test "a named language must be in the model" {
     assert parse_options([], ["sv","en"])?.language_code == ""
     for asked in ["SV", "sv-SE", "sv"] { assert supported_language_code(asked, ["sv", "en"])? == "sv" }

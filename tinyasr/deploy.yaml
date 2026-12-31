@@ -1,6 +1,6 @@
 # hagel-tinyasr alone. Needs no labels, operators or special rights, and passes Kubernetes' strictest Pod Security level, "restricted".
 #
-#   kubectl apply -n NAMESPACE -f tinyasr/deploy.yaml
+#   kubectl apply -n hagel -f tinyasr/deploy.yaml
 #
 # The CPU must have AVX2, FMA, F16C, BMI1, BMI2 and LZCNT, as nearly every server since 2015 has. Without them the pod stops at once and its log says so.
 apiVersion: apps/v1

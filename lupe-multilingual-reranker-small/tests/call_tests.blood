@@ -42,7 +42,7 @@ fn repeated_word(count: u64) -> str {
     text
 }
 
-test "rerank reports passage cuts and returns only the requested results" {
+test "rerank reports cut documents and returns only the requested results" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let result = call(std.bytes.of_str("{\"query\":\"a\",\"documents\":[\"${repeated_word(4)}\",\"\"],\"max_tokens_per_doc\":2,\"top_n\":1,\"client_tag\":42}"))?
         assert result.response.status == 200
@@ -60,6 +60,12 @@ test "rerank reports passage cuts and returns only the requested results" {
         assert result.comma_led_log_json.contains("\"truncated_documents\":1")
         assert result.comma_led_log_json.contains("\"unknown_fields\":[\"client_tag\"]")
     }
+}
+
+test "the start log and the metrics name what they count" {
+    let config = program_config()
+    for name in ["short_estimated_tokens", "short_documents", "short_body_bytes"] { assert config.comma_led_limits_log_json.contains("\"$name\":") }
+    assert config.counter_names_and_help.map({ counter => counter.0.clone() }) == ["hagel_documents_total", "hagel_tokens_total"]
 }
 
 test "rerank names rejected fields and enforces token and document ceilings before scoring" {
@@ -96,8 +102,8 @@ test "rerank names rejected fields and enforces token and document ceilings befo
     }
 }
 
-test "rerank estimates repeated query work and the number of passages in the short queue" {
-    assert is_short_call(b"{\"query\":\"q\",\"documents\":[{\"text\":\"passage\"}]}")?
+test "rerank estimates repeated query work and the number of documents in the short queue" {
+    assert is_short_call(b"{\"query\":\"q\",\"documents\":[{\"text\":\"document\"}]}")?
     assert !is_short_call(b"{\"query\":\"q\",\"documents\":[\"\",\"\",\"\",\"\",\"\",\"\",\"\",\"\",\"\"]}")?
     let text = repeated_word(100)
     assert !is_short_call(std.bytes.of_str("{\"query\":\"$text\",\"documents\":[\"\",\"\",\"\"]}"))?
@@ -132,7 +138,7 @@ test "with one worker 32 short calls that wait take the places of long ones" {
     assert traffic.is_queue_full(0, true, 1) && !traffic.is_queue_full(0, false, 1)
 }
 
-test "the default passage allowance leaves room for the query and all three marks" {
+test "the default document allowance leaves room for the query and all three marks" {
     provide { std.sys.Host } {
         let model_file = std.sys.Fs.read("models/lupe-multilingual-reranker-small-Q8_0.gguf")?
         let model = hagel.open_model(model_file)?
@@ -141,7 +147,7 @@ test "the default passage allowance leaves room for the query and all three mark
         for extra in ["", r#","max_tokens_per_doc":1000"#] {
             let body = "{\"query\":\"a\",\"documents\":[\"$text\"]$extra}"
             let request = read_request(model_file, model, tokenizer, std.bytes.of_str(body), { => false })?
-            assert request.max_passage_tokens == 508
+            assert request.max_document_tokens == 508
             assert request.total_tokens == 512 && request.pairs[0].len() == 512
             assert request.truncated_documents == 1
         }

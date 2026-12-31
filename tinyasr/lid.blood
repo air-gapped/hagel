@@ -1,5 +1,5 @@
 // Adapted from TinyASR src/lid/mod.rs and src/kernels.rs (Apache-2.0).
-// The pinned TinyLID v1 network uses the recognisers' int4 and float kernels.
+// The pinned TinyLID v1 network uses the recognizers' int4 and float kernels.
 namespace tinyasr
 
 priv const FINDER_WIDTH: u64 = 384
