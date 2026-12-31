@@ -168,21 +168,21 @@ priv fn status_of_busy_call(plain: str, settings: FetchConfig, traffic_lock: std
 }
 
 test "fetch requires roots at startup only for HTTPS, even in a scratch image" {
-    provide { std.sys.Env.Test, std.sys.TlsRoots.Empty, std.sys.Process.Test, std.sys.MemFs(), std.sys.Stdio.Capture } {
+    provide { std.sys.Env.Test, std.sys.TlsRoots.Empty, std.sys.Process.Test, std.sys.MemFs(), std.sys.Clock.Test, std.sys.Stdio.Capture } {
         assert FetchConfig.from_env().allowed_hosts == ""
         std.sys.Env.Test.set("HAGEL_MEDIA_HOSTS", "http://store")
         assert FetchConfig.from_env().allowed_hosts == "http://store"
-        assert std.sys.Stdio.Capture.stderr_text()? == ""
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
         std.sys.Env.Test.set("HAGEL_MEDIA_HOSTS", "http://store,bucket")
         assert FetchConfig.from_env().allowed_hosts == ""
-        assert std.sys.Stdio.Capture.stderr_text()?.contains("HAGEL_MEDIA_CA")
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("\"level\":\"error\"") && std.sys.Stdio.Capture.stdout_text()?.contains("HAGEL_MEDIA_CA")
         std.sys.Fs.write("/empty", b"")?
         std.sys.Fs.write("/broken", b"not a PEM")?
         for key in ["SSL_CERT_FILE", "HAGEL_MEDIA_CA"] {
             for empty in ["/empty", "/broken", "/no-such-ca.pem"] {
                 std.sys.Env.Test.set(key, empty)
                 assert FetchConfig.from_env().allowed_hosts == ""
-                assert std.sys.Stdio.Capture.stderr_text()?.contains(key)
+                assert std.sys.Stdio.Capture.stdout_text()?.contains("Set $key to")
             }
         }
     }

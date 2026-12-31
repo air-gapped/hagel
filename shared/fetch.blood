@@ -8,7 +8,7 @@ pub struct FetchConfig {
     pub idle_timeout_ms: u64 = 3_000
 }
 
-pub fn FetchConfig.from_env() -> FetchConfig needs { std.sys.Env, std.sys.TlsRoots, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+pub fn FetchConfig.from_env() -> FetchConfig needs { std.sys.Env, std.sys.TlsRoots, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Process } {
     let allowed_hosts = std.sys.Env.var("HAGEL_MEDIA_HOSTS") ?? ""
     if allowed_hosts.split(",").any({ host => host.trim() != "" && !host.trim().starts_with("http://") }) {
         let certificates_setting = if std.sys.Env.var("HAGEL_MEDIA_CA") is .Some(_) { "HAGEL_MEDIA_CA" } else { "SSL_CERT_FILE" }
@@ -17,7 +17,7 @@ pub fn FetchConfig.from_env() -> FetchConfig needs { std.sys.Env, std.sys.TlsRoo
             .None => tls.TrustStore.system() ?? tls.TrustStore.new()
         }
         if trusted_roots.len() == 0 {
-            std.sys.Stdio.eprintln("HTTPS media needs trusted certificates. Set $certificates_setting to a valid PEM file (HAGEL_MEDIA_CA takes precedence).")
+            log_error("HTTPS media needs trusted certificates. Set $certificates_setting to a valid PEM file (HAGEL_MEDIA_CA takes precedence).")
             std.sys.Process.exit(2)
             return FetchConfig {}
         }
