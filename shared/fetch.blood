@@ -26,17 +26,17 @@ pub fn FetchConfig.from_env() -> FetchConfig needs { std.sys.Env, std.sys.TlsRoo
     FetchConfig { allowed_hosts }
 }
 
-struct Destination { url: http.Url, addr: std.sys.SocketAddr, server_name: tls.ServerName }
+priv struct Destination { url: http.Url, addr: std.sys.SocketAddr, server_name: tls.ServerName }
 
-fn media_error(param: str, message: str, status: u16 = 400) -> MediaError {
+priv fn media_error(param: str, message: str, status: u16 = 400) -> MediaError {
     MediaError { status, message: message.clone(), param: param.clone() }
 }
 
-const ALIBABA_METADATA: u32 = 0x6464_64c8
+priv const ALIBABA_METADATA: u32 = 0x6464_64c8
 
-fn is_local_ipv4(bits: u32) -> bool { bits == 0 || bits == ALIBABA_METADATA || bits >> 24 == 127 || bits >> 16 == 0xa9fe }
+priv fn is_local_ipv4(bits: u32) -> bool { bits == 0 || bits == ALIBABA_METADATA || bits >> 24 == 127 || bits >> 16 == 0xa9fe }
 
-fn is_local_ip(ip: std.sys.IpAddr) -> bool {
+priv fn is_local_ip(ip: std.sys.IpAddr) -> bool {
     match ip {
         .V4(address) => is_local_ipv4(address.bits())
         .V6(address) => {
@@ -51,13 +51,13 @@ fn is_local_ip(ip: std.sys.IpAddr) -> bool {
     }
 }
 
-fn allowed_destination(address: str, allowed_hosts: str, param: str) -> Destination needs { std.sys.Dns } fails { MediaError } {
+priv fn allowed_destination(address: str, allowed_hosts: str, param: str) -> Destination needs { std.sys.Dns } fails { MediaError } {
     if allowed_hosts.trim() == "" { fail media_error(param, "set HAGEL_MEDIA_HOSTS to allow media addresses") }
     let url = http.parse_url(address) ?? fail media_error(param, "expected an http or https address without a user name")
     check_host_and_resolve(move url, allowed_hosts, param)?
 }
 
-fn check_host_and_resolve(move url: http.Url, allowed_hosts: str, param: str) -> Destination needs { std.sys.Dns } fails { MediaError } {
+priv fn check_host_and_resolve(move url: http.Url, allowed_hosts: str, param: str) -> Destination needs { std.sys.Dns } fails { MediaError } {
     let host_entry = if url.scheme is .Https { url.host.clone() } else { "http://${url.host}" }
     let host_and_port = "$host_entry:${url.port}"
     let is_default_port = url.port == http.default_port(url.scheme)
@@ -90,21 +90,21 @@ fn check_host_and_resolve(move url: http.Url, allowed_hosts: str, param: str) ->
     Destination { url, addr, server_name }
 }
 
-pub const MAX_CALL_MEDIA_BYTES: u64 = 64 * 1024 * 1024
-const MAX_REPLY_HEAD_BYTES: u64 = 65536
-const READ_BYTES: u64 = 65536
-const CONNECT_TIMEOUT_MS: u64 = 3000
-const MAX_REDIRECTS: u64 = 3
-const MAX_WHOLE_FILE_BYTES: u64 = 20 * 1024 * 1024
+priv const MAX_CALL_MEDIA_BYTES: u64 = 64 * 1024 * 1024
+priv const MAX_REPLY_HEAD_BYTES: u64 = 65536
+priv const READ_BYTES: u64 = 65536
+priv const CONNECT_TIMEOUT_MS: u64 = 3000
+priv const MAX_REDIRECTS: u64 = 3
+priv const MAX_WHOLE_FILE_BYTES: u64 = 20 * 1024 * 1024
 // A host that claims more must not make the sums overflow: a trap ends the server.
-const MAX_CLAIMED_FILE_BYTES: u64 = 1 << 50
-const TOOK_TOO_LONG: str = "media host took too long"
-const FILE_CHANGED: str = "media file changed or the server cannot send pieces"
-const BAD_REPLY: str = "invalid or incomplete response from media host"
-const WHOLE_FILE_TOO_LARGE: str = "media host sent a whole file larger than 20 MB"
-const NO_ROOM_TO_FETCH: str = "no room to fetch media, try again later"
+priv const MAX_CLAIMED_FILE_BYTES: u64 = 1 << 50
+priv const TOOK_TOO_LONG: str = "media host took too long"
+priv const FILE_CHANGED: str = "media file changed or the server cannot send pieces"
+priv const BAD_REPLY: str = "invalid or incomplete response from media host"
+priv const WHOLE_FILE_TOO_LARGE: str = "media host sent a whole file larger than 20 MB"
+priv const NO_ROOM_TO_FETCH: str = "no room to fetch media, try again later"
 
-struct RemoteFile {
+priv struct RemoteFile {
     id: u64
     param: str
     shown_address: str
@@ -116,16 +116,16 @@ struct RemoteFile {
     body: std.bytes.Bytes = std.bytes.Bytes.new()
 }
 
-struct CallTransfers { open_files: u64 = 0, files: Vec<RemoteFile> = [], charged_bytes: u64 = 0, deadline_ns: u64 }
+priv struct CallTransfers { open_files: u64 = 0, files: Vec<RemoteFile> = [], charged_bytes: u64 = 0, deadline_ns: u64 }
 
-fn give_back_everything(move state: std.sync.Mutex<CallTransfers>, traffic_lock: std.sync.Mutex<Traffic>, calls_fetching: std.sync.Mutex<u64>) {
+priv fn give_back_everything(move state: std.sync.Mutex<CallTransfers>, traffic_lock: std.sync.Mutex<Traffic>, calls_fetching: std.sync.Mutex<u64>) {
     let transfers = std.sync.Mutex.into_inner(move state)
     if transfers.open_files > 0 { calls_fetching.with({ mut calls => calls -= 1 }) }
     let used = transfers.charged_bytes
     traffic_lock.with({ mut traffic => traffic.all_calls_bytes -= used })
 }
 
-fn charge_bytes(traffic_lock: std.sync.Mutex<Traffic>, mut charged_bytes: u64, bytes: u64, param: str) fails { MediaError } {
+priv fn charge_bytes(traffic_lock: std.sync.Mutex<Traffic>, mut charged_bytes: u64, bytes: u64, param: str) fails { MediaError } {
     if bytes > MAX_CALL_MEDIA_BYTES - charged_bytes { fail media_error(param, "more than 64 MB of media in one call") }
     if !traffic_lock.with({ mut traffic =>
         if bytes > std.u64.saturating_sub(traffic.limits.max_all_calls_bytes, traffic.all_calls_bytes) { return false }
@@ -140,7 +140,7 @@ pub layer MediaSource.Fetch(settings: FetchConfig, traffic_lock: std.sync.Mutex<
     let state: std.sync.Mutex<CallTransfers> = start_transfers(settings)
     defer give_back_everything(move state, traffic_lock, calls_fetching)
 
-    fn open(address: str, param: str, should_stop: || -> bool) -> OpenMedia fails { MediaError } {
+    fn open(address: str, param: str, should_stop: () -> bool) -> OpenMedia fails { MediaError } {
         if !state.with({ mut transfers =>
             if transfers.open_files == 0 && !calls_fetching.with({ mut calls =>
                 if calls >= settings.max_calls_fetching { return false }
@@ -165,7 +165,7 @@ pub layer MediaSource.Fetch(settings: FetchConfig, traffic_lock: std.sync.Mutex<
         OpenMedia { id, size }
     }
 
-    fn read(media: OpenMedia, offset: u64, mut into: [u8], should_stop: || -> bool) fails { MediaError } {
+    fn read(media: OpenMedia, offset: u64, mut into: [u8], should_stop: () -> bool) fails { MediaError } {
         let file = state.with({ mut transfers => remove_file(mut transfers, media.id) })
             ?? fail media_error("input", "media file is closed")
         defer state.with({ mut transfers => transfers.files.push(move file) })
@@ -189,33 +189,33 @@ pub layer MediaSource.Fetch(settings: FetchConfig, traffic_lock: std.sync.Mutex<
     }
 }
 
-fn give_back_cached_bytes(traffic_lock: std.sync.Mutex<Traffic>, state: std.sync.Mutex<CallTransfers>, bytes: u64) {
+priv fn give_back_cached_bytes(traffic_lock: std.sync.Mutex<Traffic>, state: std.sync.Mutex<CallTransfers>, bytes: u64) {
     if bytes == 0 { return }
     state.with({ mut transfers => transfers.charged_bytes -= bytes })
     traffic_lock.with({ mut traffic => traffic.all_calls_bytes -= bytes })
 }
 
-fn give_back_open_file(state: std.sync.Mutex<CallTransfers>, calls_fetching: std.sync.Mutex<u64>) {
+priv fn give_back_open_file(state: std.sync.Mutex<CallTransfers>, calls_fetching: std.sync.Mutex<u64>) {
     state.with({ mut transfers =>
         transfers.open_files -= 1
         if transfers.open_files == 0 { calls_fetching.with({ mut calls => calls -= 1 }) }
     })
 }
 
-fn next_deadline_ns_unless_stopped(deadline_ns: u64, timeout_ms: u64, param: str, should_stop: || -> bool) -> u64 needs { std.sys.Clock } fails { MediaError } {
+priv fn next_deadline_ns_unless_stopped(deadline_ns: u64, timeout_ms: u64, param: str, should_stop: () -> bool) -> u64 needs { std.sys.Clock } fails { MediaError } {
     if should_stop() { fail media_error(param, CALLER_HUNG_UP) }
     let now_ns = std.sys.Clock.now()
     if now_ns >= deadline_ns { fail media_error(param, TOOK_TOO_LONG, 504) }
     std.num.min<u64>(deadline_ns, now_ns + timeout_ms * 1_000_000)
 }
 
-fn connect_before(addr: std.sys.SocketAddr, deadline_ns: u64) -> std.os.Fd needs { std.sys.Clock, std.sys.Net } fails { std.sys.IoError } {
+priv fn connect_before(addr: std.sys.SocketAddr, deadline_ns: u64) -> std.os.Fd needs { std.sys.Clock, std.sys.Net } fails { std.sys.IoError } {
     let left_ns = std.u64.saturating_sub(deadline_ns, std.sys.Clock.now())
     if left_ns == 0 { fail std.sys.io(.TimedOut, "media") }
     std.sys.Net.connect(addr, .Some(std.os.Timespec { sec: (left_ns / 1_000_000_000).to_i64(), nsec: (left_ns % 1_000_000_000).to_i64() }))?
 }
 
-fn open_connection(destination: Destination, trusted_roots: tls.TrustStore, deadline_ns: u64, param: str) -> http.Socket
+priv fn open_connection(destination: Destination, trusted_roots: tls.TrustStore, deadline_ns: u64, param: str) -> http.Socket
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { std.sys.IoError, tls.Error, MediaError } {
     if destination.url.scheme is .Http { return http.Socket.from_fd(connect_before(destination.addr, deadline_ns)?)? }
@@ -229,13 +229,13 @@ fn open_connection(destination: Destination, trusted_roots: tls.TrustStore, dead
     http.Socket.handshake(move handshake, deadline_ns)?
 }
 
-fn fetch_range(settings: FetchConfig, traffic_lock: std.sync.Mutex<Traffic>, state: std.sync.Mutex<CallTransfers>,
-    mut file: RemoteFile, offset: u64, mut into: [u8], should_stop: || -> bool)
+priv fn fetch_range(settings: FetchConfig, traffic_lock: std.sync.Mutex<Traffic>, state: std.sync.Mutex<CallTransfers>,
+    mut file: RemoteFile, offset: u64, mut into: [u8], should_stop: () -> bool)
     needs { std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { MediaError } {
     let failure: Option<MediaError> = try {
         request_range(settings, traffic_lock, state, mut file, offset, mut into, should_stop)?
-        Option.None
+        .None
     } catch {
         std.sys.IoError { kind: .TimedOut, .. } => .Some(media_error(file.param, TOOK_TOO_LONG, 504))
         std.sys.IoError { .. } => .Some(media_error(file.param, "could not reach or read from media host", 502))
@@ -251,8 +251,8 @@ fn fetch_range(settings: FetchConfig, traffic_lock: std.sync.Mutex<Traffic>, sta
     }
 }
 
-fn request_range(settings: FetchConfig, traffic_lock: std.sync.Mutex<Traffic>, state: std.sync.Mutex<CallTransfers>,
-    mut file: RemoteFile, offset: u64, mut into: [u8], should_stop: || -> bool)
+priv fn request_range(settings: FetchConfig, traffic_lock: std.sync.Mutex<Traffic>, state: std.sync.Mutex<CallTransfers>,
+    mut file: RemoteFile, offset: u64, mut into: [u8], should_stop: () -> bool)
     needs { std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { MediaError, std.sys.IoError, tls.Error, http.BadReply, std.io.TooLong } {
     let deadline_ns = state.with({ mut transfers => transfers.deadline_ns })
@@ -323,7 +323,7 @@ fn request_range(settings: FetchConfig, traffic_lock: std.sync.Mutex<Traffic>, s
     }
 }
 
-fn check_range_reply_and_keep_size(mut file: RemoteFile, reply_headers: http.ClientHeaders, offset: u64, last_offset: u64) fails { MediaError } {
+priv fn check_range_reply_and_keep_size(mut file: RemoteFile, reply_headers: http.ClientHeaders, offset: u64, last_offset: u64) fails { MediaError } {
     let etag = reply_headers.get("ETag") ?? ""
     if file.etag == "" && (etag == "" || etag.starts_with("W/")) {
         fail media_error(file.param, "media pieces require a strong ETag", 502)
@@ -343,7 +343,7 @@ fn check_range_reply_and_keep_size(mut file: RemoteFile, reply_headers: http.Cli
     file.etag = etag
 }
 
-fn read_reply_body(mut socket: http.Socket, framing: http.BodyFraming, deadline_ns: u64, idle_timeout_ms: u64, param: str, should_stop: || -> bool,
+priv fn read_reply_body(mut socket: http.Socket, framing: http.BodyFraming, deadline_ns: u64, idle_timeout_ms: u64, param: str, should_stop: () -> bool,
     mut body: std.bytes.Bytes, mut into: [u8], is_whole_file: bool, expected_bytes: u64)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { MediaError, std.sys.IoError, tls.Error, http.BadReply } {
     let received = std.bytes.Bytes.new()
@@ -352,7 +352,7 @@ fn read_reply_body(mut socket: http.Socket, framing: http.BodyFraming, deadline_
     let filled_bytes = 0u64
     let bad_reply = media_error(param, BAD_REPLY, 502)
     loop {
-        if framing is .Sized { .. } && filled_bytes == expected_bytes { break }
+        if framing is .Sized && filled_bytes == expected_bytes { break }
         received.clear()
         let received_bytes = socket.read(mut received, READ_BYTES, next_deadline_ns_unless_stopped(deadline_ns, idle_timeout_ms, param, should_stop)?)?
         if received_bytes == 0 {
@@ -368,7 +368,7 @@ fn read_reply_body(mut socket: http.Socket, framing: http.BodyFraming, deadline_
             if consumed != received_bytes { fail bad_reply }
         } else { std.mem.swap(mut received, mut decoded) }
         if decoded.len() > expected_bytes - filled_bytes {
-            if is_whole_file && !(framing is .Sized { .. }) { fail media_error(param, WHOLE_FILE_TOO_LARGE) }
+            if is_whole_file && !(framing is .Sized) { fail media_error(param, WHOLE_FILE_TOO_LARGE) }
             fail bad_reply
         }
         if is_whole_file { body.push_bytes(decoded) }
@@ -379,11 +379,11 @@ fn read_reply_body(mut socket: http.Socket, framing: http.BodyFraming, deadline_
     if !is_whole_file && filled_bytes != expected_bytes { fail bad_reply }
 }
 
-fn start_transfers(settings: FetchConfig) -> std.sync.Mutex<CallTransfers> needs { std.sys.Clock } {
+priv fn start_transfers(settings: FetchConfig) -> std.sync.Mutex<CallTransfers> needs { std.sys.Clock } {
     std.sync.Mutex.new(CallTransfers { deadline_ns: std.sys.Clock.now() + settings.total_timeout_ms * 1_000_000 })
 }
 
-fn remove_file(mut transfers: CallTransfers, id: u64) -> Option<RemoteFile> {
+priv fn remove_file(mut transfers: CallTransfers, id: u64) -> Option<RemoteFile> {
     let position = transfers.files.find_index({ file => file.id == id })?
     transfers.files.try_remove(position)
 }

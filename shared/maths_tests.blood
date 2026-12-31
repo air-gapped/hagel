@@ -1,6 +1,6 @@
 namespace hagel
 
-fn check_shares(scores: [f32], a: u64, z: u64) {
+priv fn check_shares(scores: [f32], a: u64, z: u64) {
     let top = scores[a]
     for i in a..z { if scores[i] > top { top = scores[i] } }
     let sum = 0.0f32

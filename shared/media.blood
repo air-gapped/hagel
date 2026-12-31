@@ -5,8 +5,8 @@ pub struct MediaError { pub status: u16, pub message: str, pub param: str }
 @derive(Copy)
 pub struct OpenMedia { pub id: u64, pub size: u64, pub disk: DiskFile = DiskFile {} }
 pub shareable service MediaSource {
-    fn open(address: str, param: str, should_stop: || -> bool) -> OpenMedia fails { MediaError }
+    fn open(address: str, param: str, should_stop: () -> bool) -> OpenMedia fails { MediaError }
     /// Fails too if the file is no longer the same.
-    fn read(media: OpenMedia, offset: u64, mut into: [u8], should_stop: || -> bool) fails { MediaError }
+    fn read(media: OpenMedia, offset: u64, mut into: [u8], should_stop: () -> bool) fails { MediaError }
     fn close(media: OpenMedia)
 }

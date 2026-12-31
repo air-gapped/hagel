@@ -1,9 +1,9 @@
 namespace hagel
 
 @derive(Copy)
-enum Trial { EveryReply, WrongName, Forty, Walk }
+priv enum Trial { EveryReply, WrongName, Forty, Walk }
 
-fn with_origins(trial: Trial) needs { std.sys.Host, std.tasks.Tasks, tls.Tls, std.test.Asserts }
+priv fn with_origins(trial: Trial) needs { std.sys.Host, std.tasks.Tasks, tls.Tls, std.test.Asserts }
     fails { MediaError, std.sys.IoError, std.Malformed, tls.CertWriteError } {
     // These keys belong only to the loopback fixture.
     let validity = tls.CertValidity {
@@ -51,7 +51,7 @@ fn with_origins(trial: Trial) needs { std.sys.Host, std.tasks.Tasks, tls.Tls, st
     }
 }
 
-fn serve_origins(ports: std.sync.Channel<(u16, u16)>, leaf: Vec<u8>)
+priv fn serve_origins(ports: std.sync.Channel<(u16, u16)>, leaf: Vec<u8>)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { std.sys.IoError, tls.ServerConfigError, tls.Error } {
     let plain_listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
     defer std.sys.Net.close_quiet(move plain_listener)
@@ -78,7 +78,7 @@ fn serve_origins(ports: std.sync.Channel<(u16, u16)>, leaf: Vec<u8>)
     }
 }
 
-fn serve_piece(listener: std.os.Fd, server: tls.Server, port: u16, secure: bool)
+priv fn serve_piece(listener: std.os.Fd, server: tls.Server, port: u16, secure: bool)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls }
     fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed } {
     let deadline_ns = std.sys.Clock.now() + 4_000_000_000
@@ -110,7 +110,7 @@ fn serve_piece(listener: std.os.Fd, server: tls.Server, port: u16, secure: bool)
     send_piece(mut socket, deadline_ns, port, words[1], first, last, if_match != "")?
 }
 
-fn send_piece(mut socket: http.Socket, deadline_ns: u64, port: u16, path: str, first: u64, last: u64, is_later_piece: bool)
+priv fn send_piece(mut socket: http.Socket, deadline_ns: u64, port: u16, path: str, first: u64, last: u64, is_later_piece: bool)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { std.sys.IoError, tls.Error } {
     let head = "HTTP/1.1 "
     if path.starts_with("/hop") || path.starts_with("/wait") {

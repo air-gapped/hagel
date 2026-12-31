@@ -3,17 +3,17 @@ namespace hagel
 @repr(C) @derive(Copy)
 pub struct FfmpegChild { pub pid: i32 = 0, pub pipe: i32 = -1, pub input_file: i32 = -1, pub program_file: i32 = -1, pub has_landlock: i32 = 0, pub max_wait_ms: i32 = 0, pub absolute_seek: i32 = 0, pub child_deadline_ms: i64 = 0, pub call_deadline_ms: i64 = 0, pub pts: i64 = std.i64.MIN, pub cgroup_limit_bytes: u64 = std.u64.MAX }
 
-pub const START_VERSION_CHECK: i64 = -1
+priv const START_VERSION_CHECK: i64 = -1
 pub const START_FRAME_LIST: i64 = -2
-pub const START_SOUND: i64 = -3
+priv const START_SOUND: i64 = -3
 
 pub const READ_AGAIN: i64 = -1
 pub const CHILD_TIMED_OUT: i64 = -3
 pub const CALL_TIMED_OUT: i64 = -4
-const LARGEST_SANDBOX_FAULT: i64 = -120
+priv const LARGEST_SANDBOX_FAULT: i64 = -120
 
-const OPEN_NO_MEMORY: i32 = -2
-const OPEN_TIMED_OUT: i32 = -3
+priv const OPEN_NO_MEMORY: i32 = -2
+priv const OPEN_TIMED_OUT: i32 = -3
 
 pub const CHILD_MEMORY_BYTES: u64 = 400_000_000
 
@@ -63,7 +63,7 @@ pub layer Decoder.Ffmpeg: Decoder needs { DecoderHost } {
 }
 
 // The codes are the exit_code and open_result of child.c.
-fn startup_fault(code: i64) -> str {
+priv fn startup_fault(code: i64) -> str {
     match code {
         -1 => "cannot open the file. Give the full path of the program"
         -2 => "the memory limit leaves less than 400 MB for it"
@@ -107,7 +107,7 @@ pub fn check_ffmpeg_and_get_log_fields(path: str, server_bytes: u64 = 0) -> str 
 
 @derive(Copy) pub struct NoRoomForFfmpeg {}
 
-pub fn open_decoder(mut child: FfmpegChild, path: str, should_stop: || -> bool) needs { Decoder } fails { Refusal, NoRoomForFfmpeg } {
+pub fn open_decoder(mut child: FfmpegChild, path: str, should_stop: () -> bool) needs { Decoder } fails { Refusal, NoRoomForFfmpeg } {
     loop {
         if should_stop() { fail Refusal.new(CALLER_HUNG_UP, "") }
         let code = Decoder.open(mut child, path, false)
@@ -117,4 +117,4 @@ pub fn open_decoder(mut child: FfmpegChild, path: str, should_stop: || -> bool) 
     }
 }
 
-fn drop_counter(move films_open: std.sync.Mutex<u64>) { let _ = std.sync.Mutex.into_inner(move films_open) }
+priv fn drop_counter(move films_open: std.sync.Mutex<u64>) { let _ = std.sync.Mutex.into_inner(move films_open) }

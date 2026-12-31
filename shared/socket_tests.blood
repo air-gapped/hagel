@@ -1,13 +1,13 @@
 namespace hagel
 
-struct SocketWatch {
+priv struct SocketWatch {
     open: Set<i32> = Set.new()
     held_by_server: Set<i32> = Set.new()
     closed: u64 = 0
     faults: Vec<str> = []
 }
 
-fn SocketWatch.note_closing_of_open_socket(mut watch: SocketWatch, fd: i32) -> bool {
+priv fn SocketWatch.note_closing_of_open_socket(mut watch: SocketWatch, fd: i32) -> bool {
     if watch.held_by_server.contains(fd) { watch.faults.push("socket $fd was closed while the server still held it") }
     if !watch.open.contains(fd) {
         watch.faults.push("socket $fd was closed, and it was not open")
@@ -18,7 +18,7 @@ fn SocketWatch.note_closing_of_open_socket(mut watch: SocketWatch, fd: i32) -> b
     true
 }
 
-layer WatchedNet(watch: std.sync.Mutex<SocketWatch>): std.sys.Net needs { std.sys.Net } {
+priv layer WatchedNet(watch: std.sync.Mutex<SocketWatch>): std.sys.Net needs { std.sys.Net } {
     fn listen(addr: std.sys.SocketAddr, options: std.sys.ListenOptions) -> std.os.Fd fails { std.sys.IoError } {
         let fd = std.sys.Net.listen(addr, options)?
         let raw_fd = fd.borrow().raw_fd()
@@ -43,7 +43,7 @@ layer WatchedNet(watch: std.sync.Mutex<SocketWatch>): std.sys.Net needs { std.sy
     ..
 }
 
-layer WatchedPoll(watch: std.sync.Mutex<SocketWatch>): std.sys.Poll needs { std.sys.Poll } {
+priv layer WatchedPoll(watch: std.sync.Mutex<SocketWatch>): std.sys.Poll needs { std.sys.Poll } {
     fn register(mut p: std.sys.Poller, fd: i32, token: std.sys.Token, interest: std.sys.Interest) fails { std.sys.IoError } {
         std.sys.Poll.register(mut p, fd, token, interest)?
         let _ = watch.with({ mut watch => watch.held_by_server.insert(fd) })
@@ -56,7 +56,7 @@ layer WatchedPoll(watch: std.sync.Mutex<SocketWatch>): std.sys.Poll needs { std.
     ..
 }
 
-layer EchoWork: CallHandler {
+priv layer EchoWork: CallHandler {
     fn answer(_model: [u8], _path: str, req: http.Request, _call: Call) -> CallResult {
         let said = std.bytes.Bytes.new()
         said.push_bytes(req.body_bytes())
@@ -64,15 +64,15 @@ layer EchoWork: CallHandler {
     }
 }
 
-const LONG_ANSWER_BYTES: u64 = 2_000_000
-const STORM_NS: u64 = 3_000_000_000
+priv const LONG_ANSWER_BYTES: u64 = 2_000_000
+priv const STORM_NS: u64 = 3_000_000_000
 
 @derive(Copy, std.Eq)
-enum CallerKind { Ordinary, NeverEnds, StopsInBody, SaysNothing, ReadsNothing, HangsUp }
+priv enum CallerKind { Ordinary, NeverEnds, StopsInBody, SaysNothing, ReadsNothing, HangsUp }
 
-struct StormCaller { kind: CallerKind, fd: i32, number: u64, born_ns: u64, got: std.bytes.Bytes }
+priv struct StormCaller { kind: CallerKind, fd: i32, number: u64, born_ns: u64, got: std.bytes.Bytes }
 
-struct StormTally {
+priv struct StormTally {
     answered: u64 = 0
     wrong: Vec<str> = []
     refused_too_long_in_body: u64 = 0
@@ -81,9 +81,9 @@ struct StormTally {
     cut_off: u64 = 0
 }
 
-fn post_head(length: u64) -> str { "POST /call HTTP/1.1\r\nHost: local\r\nConnection: close\r\nContent-Length: $length\r\n\r\n" }
+priv fn post_head(length: u64) -> str { "POST /call HTTP/1.1\r\nHost: local\r\nConnection: close\r\nContent-Length: $length\r\n\r\n" }
 
-fn storm_caller(port: u16, kind: CallerKind, number: u64) -> StormCaller needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+priv fn storm_caller(port: u16, kind: CallerKind, number: u64) -> StormCaller needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
     let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
     let said = "$number"
     let words = match kind {
@@ -99,7 +99,7 @@ fn storm_caller(port: u16, kind: CallerKind, number: u64) -> StormCaller needs {
     StormCaller { kind, fd: std.os.into_raw(move fd), number, born_ns: std.sys.Clock.now(), got: std.bytes.Bytes.new() }
 }
 
-fn StormCaller.take_turn_and_tell_if_busy(mut caller: StormCaller, junk: [u8], mut tally: StormTally) -> bool needs { std.sys.Net, std.sys.Clock } {
+priv fn StormCaller.take_turn_and_tell_if_busy(mut caller: StormCaller, junk: [u8], mut tally: StormTally) -> bool needs { std.sys.Net, std.sys.Clock } {
     let age_ms = (std.sys.Clock.now() - caller.born_ns) / 1_000_000
     if caller.kind == .HangsUp { return false }
     if caller.kind == .ReadsNothing && age_ms < 600 { return true }
@@ -133,7 +133,7 @@ fn StormCaller.take_turn_and_tell_if_busy(mut caller: StormCaller, junk: [u8], m
     }
 }
 
-fn storm(handle: http.ServerHandle) -> StormTally needs { std.sys.Net, std.sys.Clock, LingerOption } fails { std.sys.IoError } {
+priv fn storm(handle: http.ServerHandle) -> StormTally needs { std.sys.Net, std.sys.Clock, LingerOption } fails { std.sys.IoError } {
     defer handle.shutdown()
     let kinds: Vec<CallerKind> = [.Ordinary, .NeverEnds, .SaysNothing, .Ordinary, .StopsInBody, .HangsUp, .Ordinary, .SaysNothing, .ReadsNothing, .StopsInBody]
     let junk = std.bytes.of_str("x".repeat(65_536))
@@ -160,7 +160,7 @@ fn storm(handle: http.ServerHandle) -> StormTally needs { std.sys.Net, std.sys.C
     tally
 }
 
-fn check_sockets(watch: std.sync.Mutex<SocketWatch>) needs { std.sys.Host, std.os.Libc, LingerOption, std.tasks.Tasks, std.test.Asserts } fails { http.WorkerLimitExceeded, metrics.Error, std.sys.IoError } {
+priv fn check_sockets(watch: std.sync.Mutex<SocketWatch>) needs { std.sys.Host, std.os.Libc, LingerOption, std.tasks.Tasks, std.test.Asserts } fails { http.WorkerLimitExceeded, metrics.Error, std.sys.IoError } {
     provide { std.sys.Stdio.Capture, std.sys.Signals.Test, http.SseHub.None, http.PipeLane.None, EveryCallIsShort } {
         let second = 1_000_000_000u64
         let limits = Limits {

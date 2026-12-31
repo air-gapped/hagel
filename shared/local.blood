@@ -9,12 +9,12 @@ pub shareable service LocalIO {
     fn read(file: DiskFile, at: u64, mut into: [u8]) -> i32;
 }
 
-struct LocalFile { id: u64, disk_file: DiskFile, param: str }
-struct OpenLocalFiles { files: Vec<LocalFile> = [], read_bytes: u64 = 0, charged_bytes: u64 = 0 }
+priv struct LocalFile { id: u64, disk_file: DiskFile, param: str }
+priv struct OpenLocalFiles { files: Vec<LocalFile> = [], read_bytes: u64 = 0, charged_bytes: u64 = 0 }
 
-fn cannot_read_media(param: str) -> MediaError { MediaError { status: 400, message: "cannot read this media file", param: param.clone() } }
+priv fn cannot_read_media(param: str) -> MediaError { MediaError { status: 400, message: "cannot read this media file", param: param.clone() } }
 
-fn close_local_files(move state: std.sync.Mutex<OpenLocalFiles>, traffic_lock: std.sync.Mutex<Traffic>) needs { LocalIO } {
+priv fn close_local_files(move state: std.sync.Mutex<OpenLocalFiles>, traffic_lock: std.sync.Mutex<Traffic>) needs { LocalIO } {
     let local_files = std.sync.Mutex.into_inner(move state)
     traffic_lock.with({ mut traffic => traffic.all_calls_bytes -= local_files.charged_bytes })
     for file in local_files.files { LocalIO.close(file.disk_file.fd) }
@@ -24,7 +24,7 @@ pub layer MediaSource.Local(root: str, root_fd: i32, traffic_lock: std.sync.Mute
     let state: std.sync.Mutex<OpenLocalFiles> = std.sync.Mutex.new(OpenLocalFiles {})
     defer close_local_files(move state, traffic_lock)
 
-    fn open(address: str, param: str, should_stop: || -> bool) -> OpenMedia fails { MediaError } {
+    fn open(address: str, param: str, should_stop: () -> bool) -> OpenMedia fails { MediaError } {
         if !address.starts_with("file:") { return MediaSource.open(address, param, should_stop)? }
         if root_fd < 0 || should_stop() || !address.starts_with("file:///") || address.contains("?") || address.contains("#") { fail cannot_read_media(param) }
         let path = ""
@@ -37,7 +37,7 @@ pub layer MediaSource.Local(root: str, root_fd: i32, traffic_lock: std.sync.Mute
         state.with({ mut local_files => local_files.files.push(LocalFile { id, disk_file: file, param: param.clone() }) })
         OpenMedia { id, size: file.size, disk: file }
     }
-    fn read(media: OpenMedia, offset: u64, mut into: [u8], should_stop: || -> bool) fails { MediaError } {
+    fn read(media: OpenMedia, offset: u64, mut into: [u8], should_stop: () -> bool) fails { MediaError } {
         let byte_count = into.len()
         let (has_room, found) = state.with({ mut local_files =>
             let has_room = byte_count <= MAX_CALL_MEDIA_BYTES - local_files.read_bytes
@@ -59,8 +59,8 @@ pub layer MediaSource.Local(root: str, root_fd: i32, traffic_lock: std.sync.Mute
 }
 
 pub layer MediaSource.Refuse: MediaSource {
-    fn open(_address: str, param: str, _should_stop: || -> bool) -> OpenMedia fails { MediaError } { fail cannot_read_media(param) }
-    fn read(_media: OpenMedia, _offset: u64, mut _into: [u8], _should_stop: || -> bool) fails { MediaError } { fail cannot_read_media("input") }
+    fn open(_address: str, param: str, _should_stop: () -> bool) -> OpenMedia fails { MediaError } { fail cannot_read_media(param) }
+    fn read(_media: OpenMedia, _offset: u64, mut _into: [u8], _should_stop: () -> bool) fails { MediaError } { fail cannot_read_media("input") }
     fn close(_media: OpenMedia) {}
 }
 

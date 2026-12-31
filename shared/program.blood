@@ -9,7 +9,7 @@ pub fn open_map_for_each_worker(fd: std.os.Fd, count: u64) -> Vec<std.ReadMap> n
 
 pub fn close_maps(move maps: Vec<std.ReadMap>) { for map in move maps { let _ = (try std.ReadMap.close(move map)).ok() } }
 
-pub fn with_free_map<R>(free_maps: std.sync.Mutex<Vec<std.ReadMap>>, use_map: |std.ReadMap| -> R) -> R fails { std.NotFound } {
+priv fn with_free_map<R>(free_maps: std.sync.Mutex<Vec<std.ReadMap>>, use_map: std.ReadMap -> R) -> R fails { std.NotFound } {
     let .Some(map) = free_maps.with({ mut maps => (try maps.pop_linear()).ok() }) else { fail std.NotFound {} }
     let result = use_map(map)
     free_maps.with({ mut maps => maps.push_linear(move map) })
@@ -18,7 +18,7 @@ pub fn with_free_map<R>(free_maps: std.sync.Mutex<Vec<std.ReadMap>>, use_map: |s
 
 pub fn starts_as_gguf(file: [u8]) -> bool { file.len() > 24 && file[0..4] == std.bytes.of_str("GGUF") }
 
-const TRAILING_LENGTH_BYTES: u64 = 8
+priv const TRAILING_LENGTH_BYTES: u64 = 8
 
 pub fn last_model_range(file: [u8]) -> (u64, u64) {
     if file.len() < TRAILING_LENGTH_BYTES { return (0, 0) }

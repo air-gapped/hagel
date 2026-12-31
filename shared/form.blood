@@ -1,13 +1,13 @@
 namespace hagel
 
-const MAX_BOUNDARY_BYTES: u64 = 70
-const MAX_FIELDS: u64 = 64
-const MAX_FIELD_BYTES: u64 = 8192
-const MAX_PART_HEAD_BYTES: u64 = 8192
+priv const MAX_BOUNDARY_BYTES: u64 = 70
+priv const MAX_FIELDS: u64 = 64
+priv const MAX_FIELD_BYTES: u64 = 8192
+priv const MAX_PART_HEAD_BYTES: u64 = 8192
 
-pub struct Form { pub file_start: u64 = 0, pub file_end: u64 = 0, pub fields: Vec<(str, str)> = [] }
+priv struct Form { pub file_start: u64 = 0, pub file_end: u64 = 0, pub fields: Vec<(str, str)> = [] }
 
-fn header_parameter(header: str, expected_kind: str, name: str) -> str {
+priv fn header_parameter(header: str, expected_kind: str, name: str) -> str {
     let bytes: [u8] = header
     let at = std.bytes.find(bytes, 0, bytes.len(), b";")
     if !header[0..at].trim().eq_ignore_ascii_case(expected_kind) { return "" }
@@ -80,8 +80,8 @@ pub fn read_form(content_type: str, body: [u8]) -> Form fails { Refusal } {
     form
 }
 
-const FORM_TYPE: str = "multipart/form-data; boundary=\"abc\""
-const FILE_PART: str = "--abc\r\nContent-Disposition: form-data; name=\"file\"; filename=\"å; \\\"one\\\".wav\"\r\n\r\n"
+priv const FORM_TYPE: str = "multipart/form-data; boundary=\"abc\""
+priv const FILE_PART: str = "--abc\r\nContent-Disposition: form-data; name=\"file\"; filename=\"å; \\\"one\\\".wav\"\r\n\r\n"
 
 test "multipart keeps binary file bounds and later fields" {
     let sound = "abc\r\n--abcX\r\n--abc--more"
@@ -99,9 +99,9 @@ test "multipart needs one nonempty file and a closing boundary" {
     }
 }
 
-fn part(name: str, value: str) -> str { "--abc\r\nContent-Disposition: form-data; name=$name\r\n\r\n$value\r\n" }
+priv fn part(name: str, value: str) -> str { "--abc\r\nContent-Disposition: form-data; name=$name\r\n\r\n$value\r\n" }
 
-fn refusal(parts: str, kind: str = FORM_TYPE) -> str {
+priv fn refusal(parts: str, kind: str = FORM_TYPE) -> str {
     match try read_form(kind, "$parts--abc--") { .Ok(_) => "", .Err(w) => w.message.clone() }
 }
 

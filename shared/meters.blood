@@ -1,6 +1,6 @@
 namespace hagel
 
-const SECONDS_BUCKETS: [f64; 9] = [0.01, 0.03, 0.1, 0.3, 1.0, 3.0, 10.0, 30.0, 100.0]
+priv const SECONDS_BUCKETS: [f64; 9] = [0.01, 0.03, 0.1, 0.3, 1.0, 3.0, 10.0, 30.0, 100.0]
 
 // llm-d reads the names that start with vllm: to route calls.
 pub struct Meters {
@@ -63,7 +63,7 @@ pub fn Meters.prometheus_text(meters: Meters, calls_in_flight: u64) -> str {
     text
 }
 
-fn seconds_from_ns(ns: u64) -> f64 { ns.to_f64() / 1.0e9 }
+priv fn seconds_from_ns(ns: u64) -> f64 { ns.to_f64() / 1.0e9 }
 
 pub fn Meters.count_response(meters: Meters, path: str, status: u16) { meters.requests.inc([path.clone(), "$status"]) ?? () }
 

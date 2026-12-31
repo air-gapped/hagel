@@ -1,13 +1,13 @@
 namespace hagel
 
-const RESAMPLE_PHASES: u64 = 640
-const SAMPLES_BETWEEN_STOP_CHECKS: u64 = 16384
+priv const RESAMPLE_PHASES: u64 = 640
+priv const SAMPLES_BETWEEN_STOP_CHECKS: u64 = 16384
 
-fn resample_scale(rate: u32) -> f64 {
+priv fn resample_scale(rate: u32) -> f64 {
     std.num.max(1.0, rate.to_f64() / SOUND_RATE.to_f64())
 }
 
-fn resample_radius(scale: f64) -> u64 {
+priv fn resample_radius(scale: f64) -> u64 {
     let width = 0.087 * std.f64.PI / scale
     std.f64.ceil((120.0 - 8.0) / (2.285 * width) / 2.0).to_u64()
 }
@@ -16,7 +16,7 @@ pub fn resample_table_bytes() -> u64 {
     (RESAMPLE_PHASES + 1) * (2 * resample_radius(resample_scale(MAX_SOUND_RATE)) + 2) * 4
 }
 
-fn phases_before_repeat(rate: u32) -> u64 {
+priv fn phases_before_repeat(rate: u32) -> u64 {
     let (divisor, remainder) = (SOUND_RATE.to_u64(), rate.to_u64())
     while remainder != 0 {
         let rest = divisor % remainder
@@ -26,7 +26,7 @@ fn phases_before_repeat(rate: u32) -> u64 {
     SOUND_RATE.to_u64() / divisor
 }
 
-fn bessel_i0(quarter_of_square: f64) -> f64 {
+priv fn bessel_i0(quarter_of_square: f64) -> f64 {
     let (term, sum, k) = (1.0f64, 1.0f64, 1.0f64)
     while term > 1.0e-14 {
         term *= quarter_of_square / (k * k)
@@ -36,7 +36,7 @@ fn bessel_i0(quarter_of_square: f64) -> f64 {
     sum
 }
 
-fn resample_weights(scale: f64, radius: u64, phases: u64, rows: u64) -> Vec<f32> {
+priv fn resample_weights(scale: f64, radius: u64, phases: u64, rows: u64) -> Vec<f32> {
     let width = 2 * radius + 2
     let weights: Vec<f32> = Vec.filled(rows * width, 0.0f32)
     let cutoff = 0.9565 / scale
@@ -62,7 +62,7 @@ fn resample_weights(scale: f64, radius: u64, phases: u64, rows: u64) -> Vec<f32>
     weights
 }
 
-fn dot_without_overflow(input: [f32], weights: [f32]) -> f64 {
+priv fn dot_without_overflow(input: [f32], weights: [f32]) -> f64 {
     let value = dot(input, weights)
     if std.f32.is_finite(value) { return value.to_f64() }
     // Float WAV can contain finite samples large enough to overflow the vector sum.
@@ -71,7 +71,7 @@ fn dot_without_overflow(input: [f32], weights: [f32]) -> f64 {
     sum
 }
 
-fn resample_sound(samples: [f32], rate: u32, length: u64, should_stop: || -> bool) -> Vec<f32> {
+priv fn resample_sound(samples: [f32], rate: u32, length: u64, should_stop: () -> bool) -> Vec<f32> {
     let scale = resample_scale(rate)
     let radius = resample_radius(scale)
     let width = 2 * radius + 2

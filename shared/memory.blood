@@ -7,7 +7,7 @@ pub struct MemoryNeeds {
     pub long_call_bytes: u64
 }
 
-const UNCOUNTED_MEMORY_BYTES: u64 = 100_000_000
+priv const UNCOUNTED_MEMORY_BYTES: u64 = 100_000_000
 
 @derive(Copy)
 pub struct WorkMemory { pub max_booked_bytes: u64 = std.u64.MAX, pub short_call_bytes: u64 = 0, pub long_call_bytes: u64 = 0 }
@@ -30,10 +30,10 @@ pub fn WorkMemory.max_calls_and_long_calls(memory: WorkMemory, workers: u64) -> 
     (calls, long_calls)
 }
 
-const HTTP_COPIES_OF_AN_ANSWER: u64 = 2
-const KERNEL_DOUBLES_BUFFERS: u64 = 2
-const PACKET_BYTES: u64 = 65_536
-const HTTP_READ_BLOCK_BYTES: u64 = 16_384
+priv const HTTP_COPIES_OF_AN_ANSWER: u64 = 2
+priv const KERNEL_DOUBLES_BUFFERS: u64 = 2
+priv const PACKET_BYTES: u64 = 65_536
+priv const HTTP_READ_BLOCK_BYTES: u64 = 16_384
 
 pub fn Limits.max_server_bytes(limits: Limits, max_answer_bytes: u64) -> u64 {
     let bodies = limits.max_all_calls_bytes + limits.small_call_extra_bytes + limits.max_connections * PAGE_BYTES
@@ -44,14 +44,14 @@ pub fn Limits.max_server_bytes(limits: Limits, max_answer_bytes: u64) -> u64 {
     bodies + answers + copies + sockets + unread_input_and_output
 }
 
-pub fn round_down_to_page(bytes: u64) -> u64 { bytes / PAGE_BYTES * PAGE_BYTES }
+priv fn round_down_to_page(bytes: u64) -> u64 { bytes / PAGE_BYTES * PAGE_BYTES }
 
-fn read_memory_limit_bytes(path: str) -> Option<u64> needs { std.sys.Fs } {
+priv fn read_memory_limit_bytes(path: str) -> Option<u64> needs { std.sys.Fs } {
     let text = (try std.sys.Fs.read_text(path)).ok()?
     (try std.num.parse_u64(text.trim())).ok()
 }
 
-pub fn lowest_cgroup_memory_limit_bytes() -> Option<u64> needs { std.sys.Fs } {
+priv fn lowest_cgroup_memory_limit_bytes() -> Option<u64> needs { std.sys.Fs } {
     let cgroup_lines = (try std.sys.Fs.read_text("/proc/self/cgroup")).ok() ?? ""
     let cgroup_dir = ""
     for line in cgroup_lines.lines() { if line.starts_with("0::/") { cgroup_dir = line[3..].trim().clone() } }

@@ -1,12 +1,12 @@
 namespace hagel
 
-pub const Q8_BLOCK_BYTES: u64 = 34
-const Q8_NUMBERS_PER_BLOCK: u64 = 32
-const Q8_SCALE_BYTES: u64 = 2
+priv const Q8_BLOCK_BYTES: u64 = 34
+priv const Q8_NUMBERS_PER_BLOCK: u64 = 32
+priv const Q8_SCALE_BYTES: u64 = 2
 
-const ROUND_TO_WHOLE: f32 = 12582912.0f32
-const ROUND_TO_WHOLE_BITS: u32 = 0x4b40_0000u32
-const LARGEST_QUANTIZED: f32 = 32000.0f32
+priv const ROUND_TO_WHOLE: f32 = 12582912.0f32
+priv const ROUND_TO_WHOLE_BITS: u32 = 0x4b40_0000u32
+priv const LARGEST_QUANTIZED: f32 = 32000.0f32
 
 @inline
 pub fn read_f16(file: [u8], at: u64) -> f32 { std.f16.from_bits(file[at].to_u16() | file[at + 1].to_u16() << 8).to_f32() }
@@ -121,7 +121,7 @@ pub fn MultiplyScratch.new(token_count: u64, longest_row: u64) -> MultiplyScratc
 pub fn MultiplyScratch.for_matrix(token_count: u64, matrix: Tensor) -> MultiplyScratch { MultiplyScratch.new(token_count, std.num.max(matrix.columns, matrix.rows)) }
 
 @inline(always)
-pub fn for_each_chunk(mut out: [f32], chunk_length: u64, on_one_worker: bool, work_on_chunk: |u64, mut [f32]| -> () from {}) needs { std.tasks.Tasks } {
+pub fn for_each_chunk(mut out: [f32], chunk_length: u64, on_one_worker: bool, work_on_chunk: (u64, mut [f32]) -> () from {}) needs { std.tasks.Tasks } {
     if !on_one_worker {
         std.tasks.par_for_chunks_mut(mut out, chunk_length, work_on_chunk)
     } else {
@@ -226,7 +226,7 @@ pub fn add_to(mut sum: [f32], addend: [f32]) requires sum.len() == addend.len() 
 
 pub fn copy_to(mut to: [f32], from: [f32]) requires to.len() == from.len() { for i in 0..to.len() { to[i] = from[i] } }
 
-pub fn dot_four_by_two(queries: [f32], query_step: u64, keys: [f32], key_step: u64, head_size: u64) -> [f32; 8] {
+priv fn dot_four_by_two(queries: [f32], query_step: u64, keys: [f32], key_step: u64, head_size: u64) -> [f32; 8] {
     let (q0, q1, q2, q3) = (queries[0..head_size], queries[query_step..query_step + head_size], queries[2 * query_step..2 * query_step + head_size], queries[3 * query_step..3 * query_step + head_size])
     let (k0, k1) = (keys[0..head_size], keys[key_step..key_step + head_size])
     let z = std.simd.f32x8.splat(0.0f32)
@@ -246,7 +246,7 @@ pub fn dot_four_by_two(queries: [f32], query_step: u64, keys: [f32], key_step: u
     [std.simd.f32x8.reduce_add(a), std.simd.f32x8.reduce_add(b), std.simd.f32x8.reduce_add(c), std.simd.f32x8.reduce_add(e), std.simd.f32x8.reduce_add(f), std.simd.f32x8.reduce_add(g), std.simd.f32x8.reduce_add(h), std.simd.f32x8.reduce_add(i)]
 }
 
-pub fn add_four_weighted(mut output: [f32], shares: [f32], values: [f32], value_step: u64) requires shares.len() == 4 {
+priv fn add_four_weighted(mut output: [f32], shares: [f32], values: [f32], value_step: u64) requires shares.len() == 4 {
     let head_size = output.len()
     let (v0, v1, v2, v3) = (values[0..head_size], values[value_step..value_step + head_size], values[2 * value_step..2 * value_step + head_size], values[3 * value_step..3 * value_step + head_size])
     let (p0, p1, p2, p3) = (std.simd.f32x8.splat(shares[0]), std.simd.f32x8.splat(shares[1]), std.simd.f32x8.splat(shares[2]), std.simd.f32x8.splat(shares[3]))

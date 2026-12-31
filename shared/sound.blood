@@ -4,23 +4,23 @@ pub struct SoundError { pub message: str }
 
 pub const SOUND_RATE: u32 = 16000
 pub const MAX_SOUND_RATE: u32 = 192000
-const MIN_SOUND_RATE: u32 = 8000
+priv const MIN_SOUND_RATE: u32 = 8000
 
 // Float WAV can hold far smaller numbers, and the processor takes up to a hundred times longer over them.
-const SMALLEST_HEARD: f32 = 1.0e-15f32
+priv const SMALLEST_HEARD: f32 = 1.0e-15f32
 
-fn check_sound_rate(rate: u32) fails { SoundError } {
+priv fn check_sound_rate(rate: u32) fails { SoundError } {
     if rate < MIN_SOUND_RATE || rate > MAX_SOUND_RATE {
         fail SoundError { message: "The sound sample rate must be between 8,000 and 192,000 Hz." }
     }
 }
 
-fn sound_too_long(max_seconds: u64) -> SoundError {
+priv fn sound_too_long(max_seconds: u64) -> SoundError {
     SoundError { message: "The sound is longer than $max_seconds seconds. Cut it to $max_seconds seconds or less." }
 }
 
 // The WAV decoder has no size limit of its own, so the size is measured first.
-fn measure_wav(file: [u8], max_seconds: u64) -> (u64, u32, Option<u64>) fails { SoundError } {
+priv fn measure_wav(file: [u8], max_seconds: u64) -> (u64, u32, Option<u64>) fails { SoundError } {
     let riff = std.bytes.load_u32_le(file, 4)
     let streamed = riff == std.u32.MAX
     let declared_end = if streamed { file.len() } else { 8 + riff.to_u64() }
@@ -76,7 +76,7 @@ fn measure_wav(file: [u8], max_seconds: u64) -> (u64, u32, Option<u64>) fails { 
     (frames, sample_rate, missing_pad_at)
 }
 
-fn flac_refusal(error: flac.Error, max_seconds: u64) -> SoundError {
+priv fn flac_refusal(error: flac.Error, max_seconds: u64) -> SoundError {
     match error {
         .OutputTooLarge => sound_too_long(max_seconds)
         .Truncated => SoundError { message: "The FLAC file is cut off or has no samples." }
@@ -86,11 +86,11 @@ fn flac_refusal(error: flac.Error, max_seconds: u64) -> SoundError {
     }
 }
 
-fn flac_too_large(max_expanded_bytes: u64) -> SoundError {
+priv fn flac_too_large(max_expanded_bytes: u64) -> SoundError {
     SoundError { message: "FLAC expands beyond $max_expanded_bytes bytes (PCM plus mono floats). Use 16 kHz mono or split the sound." }
 }
 
-fn read_flac_sound(file: [u8], max_seconds: u64, reserve_seconds: u64, max_expanded_bytes: u64) -> (Vec<f32>, u32) fails { SoundError } {
+priv fn read_flac_sound(file: [u8], max_seconds: u64, reserve_seconds: u64, max_expanded_bytes: u64) -> (Vec<f32>, u32) fails { SoundError } {
     let info = flac.probe(file) catch { error => fail flac_refusal(error, max_seconds) }
     let sample_rate = info.format.sample_rate
     check_sound_rate(sample_rate)?
@@ -132,15 +132,15 @@ fn read_flac_sound(file: [u8], max_seconds: u64, reserve_seconds: u64, max_expan
     (samples, sample_rate)
 }
 
-fn starts_with_magic(file: [u8], magic: [u8]) -> bool {
+priv fn starts_with_magic(file: [u8], magic: [u8]) -> bool {
     file.len() >= magic.len() && std.bytes.eq(file[0..magic.len()], magic)
 }
 
-fn is_wav(file: [u8]) -> bool {
+priv fn is_wav(file: [u8]) -> bool {
     file.len() >= 12 && starts_with_magic(file, b"RIFF") && std.bytes.eq(file[8..12], b"WAVE")
 }
 
-fn samples_after_resampling(frames: u64, sample_rate: u32) -> u64 {
+priv fn samples_after_resampling(frames: u64, sample_rate: u32) -> u64 {
     let frames_per_second = sample_rate.to_u64()
     (frames * SOUND_RATE.to_u64() + frames_per_second - 1) / frames_per_second
 }
@@ -166,7 +166,7 @@ pub fn read_sound(file: [u8], max_seconds: u64, reserve_seconds: u64) -> Vec<f32
     read_sound_until(file, max_seconds, reserve_seconds, std.u64.MAX, { => false })?
 }
 
-pub fn read_sound_until(file: [u8], max_seconds: u64, reserve_seconds: u64, max_expanded_bytes: u64, should_stop: || -> bool) -> Vec<f32> fails { SoundError } {
+priv fn read_sound_until(file: [u8], max_seconds: u64, reserve_seconds: u64, max_expanded_bytes: u64, should_stop: () -> bool) -> Vec<f32> fails { SoundError } {
     if file.len() == 0 { fail SoundError { message: "The sound file is empty. Send WAV or FLAC." } }
     let (samples, sample_rate) = if starts_with_magic(file, b"fLaC") {
         read_flac_sound(file, max_seconds, reserve_seconds, max_expanded_bytes)?
@@ -237,7 +237,7 @@ test "resampling stops when the caller leaves" {
     assert out.len() == 0 && checks == 2
 }
 
-pub fn decode_sound(file: [u8], ffmpeg_path: str, max_seconds: u64, max_expanded_bytes: u64, should_stop: || -> bool, max_wait_ms: u64 = 90000) -> Vec<f32> needs { Decoder } fails { SoundError, NoRoomForFfmpeg } {
+pub fn decode_sound(file: [u8], ffmpeg_path: str, max_seconds: u64, max_expanded_bytes: u64, should_stop: () -> bool, max_wait_ms: u64 = 90000) -> Vec<f32> needs { Decoder } fails { SoundError, NoRoomForFfmpeg } {
     if ffmpeg_path == "" || is_wav(file) || starts_with_magic(file, b"fLaC") {
         return read_sound_until(file, max_seconds, max_seconds, max_expanded_bytes, should_stop)?
     }
