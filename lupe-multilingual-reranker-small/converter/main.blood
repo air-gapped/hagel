@@ -6,14 +6,27 @@ const REVISION: str = "b61c95d623db5627c7839911f91b2c9542871de7"
 const SOURCE_MODEL_SHA256: str = "b68bf2b3130a0ef845cf29b07d6ec1360bae481c04e815975dfbb3e5f3df181f"
 const SOURCE_TOKENIZER_SHA256: str = "17f7d8b9518c403d7429ad9eeeabb6eed49c8d3311de8ef4ed5ad811381a2ced"
 
+const GGUF_VERSION: u32 = 3
+const GGUF_METADATA_ENTRIES: u64 = 7
+const GGUF_ALIGNMENT: u64 = 32
+const GGUF_STRING: u32 = 8
+const GGUF_ARRAY: u32 = 9
+const TENSOR_F32: u32 = 0
+const TENSOR_Q8_0: u32 = 8
+
+const F32_BYTES: u64 = 4
+const Q8_BLOCK_WEIGHTS: u64 = 32
+const Q8_BLOCK_BYTES: u64 = 34
+const Q8_LARGEST_WEIGHT: f32 = 127.0
+
 @derive(std.Json)
-struct SavedTensor { shape: Vec<u64>, data_offsets: Vec<u64> }
+struct SafetensorsEntry { shape: Vec<u64>, data_offsets: Vec<u64> }
 
-struct Tensor { name: str, gguf_dims: Vec<u64>, start: u64, end: u64, gguf_kind: u32 }
+struct SourceTensor { name: str, gguf_dims: Vec<u64>, start: u64, end: u64, gguf_kind: u32 }
 
-fn align(offset: u64) -> u64 { (offset + 31) / 32 * 32 }
+fn align(offset: u64) -> u64 { (offset + GGUF_ALIGNMENT - 1) / GGUF_ALIGNMENT * GGUF_ALIGNMENT }
 
-fn checked_file(path: str, expected_sha256: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
+fn read_verified(path: str, expected_sha256: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
     let contents = std.sys.Fs.read(path)?
     let sha256 = std.enc.hex_32(std.crypto.sha256(contents))
     if sha256 != expected_sha256 {
@@ -23,39 +36,43 @@ fn checked_file(path: str, expected_sha256: str) -> Vec<u8> needs { std.sys.Fs, 
     contents
 }
 
-fn tensors(safetensors: [u8]) -> Vec<Tensor> fails { std.json.Bad } {
+fn list_tensors(safetensors: [u8]) -> Vec<SourceTensor> fails { std.json.Bad } {
     let data_start = 8 + std.bytes.load_u64_le(safetensors, 0)
     let header = std.json.Doc.parse_bytes(safetensors[8..data_start])?
     let root = header.root()
     let fields = root.fields()
-    let found: Vec<Tensor> = Vec.new()
+    let tensors: Vec<SourceTensor> = Vec.new()
     while fields.next(root) is .Some(field) {
         if field.key_eq("__metadata__") { continue }
         let name = field.key_str()
-        let entry = std.json.decode_bytes<SavedTensor>(field.value.raw_bytes())?
-        let gguf_dims: Vec<u64> = Vec.new()
-        // GGUF lists the contiguous dimension first.
-        for i in 0..entry.shape.len() { gguf_dims.push(entry.shape[entry.shape.len() - 1 - i]) }
-        let gguf_kind = if gguf_dims.len() == 2 && name != "classifier.weight" { 8u32 } else { 0u32 }
-        found.push(Tensor { name, gguf_dims, start: data_start + entry.data_offsets[0], end: data_start + entry.data_offsets[1], gguf_kind })
+        let entry = std.json.decode_bytes<SafetensorsEntry>(field.value.raw_bytes())?
+        let gguf_dims = reversed(entry.shape)
+        let gguf_kind = if gguf_dims.len() == 2 && name != "classifier.weight" { TENSOR_Q8_0 } else { TENSOR_F32 }
+        tensors.push(SourceTensor { name, gguf_dims, start: data_start + entry.data_offsets[0], end: data_start + entry.data_offsets[1], gguf_kind })
     }
-    found.sort_by_key({ tensor => tensor.name.clone() })
-    found
+    tensors.sort_by_key({ tensor => tensor.name.clone() })
+    tensors
 }
 
-fn write_text(mut out: std.bytes.Bytes, text: [u8]) {
+fn reversed(shape: [u64]) -> Vec<u64> {
+    let dims: Vec<u64> = Vec.new()
+    for i in 0..shape.len() { dims.push(shape[shape.len() - 1 - i]) }
+    dims
+}
+
+fn write_string(mut out: std.bytes.Bytes, text: [u8]) {
     out.push_u64_le(text.len())
     out.push_bytes(text)
 }
 
-fn write_array(mut out: std.bytes.Bytes, key: str, len: u64) {
-    write_text(mut out, std.bytes.of_str(key))
-    out.push_u32_le(9)
-    out.push_u32_le(8)
+fn write_string_array_header(mut out: std.bytes.Bytes, key: str, len: u64) {
+    write_string(mut out, std.bytes.of_str(key))
+    out.push_u32_le(GGUF_ARRAY)
+    out.push_u32_le(GGUF_STRING)
     out.push_u64_le(len)
 }
 
-fn write_tokens(mut out: std.bytes.Bytes, tokenizer_json: [u8]) fails { std.json.Bad, std.Malformed } {
+fn write_vocabulary_and_merges(mut out: std.bytes.Bytes, tokenizer_json: [u8]) fails { std.json.Bad, std.Malformed } {
     let doc = std.json.Doc.parse_bytes(tokenizer_json)?
     let model = doc.root().get("model") ?? fail std.Malformed { at: 0 }
     let vocab = model.get("vocab") ?? fail std.Malformed { at: 0 }
@@ -65,11 +82,11 @@ fn write_tokens(mut out: std.bytes.Bytes, tokenizer_json: [u8]) fails { std.json
         let id = field.value.as_u64() ?? fail std.Malformed { at: 0 }
         words_by_id[id] = field.key_str()
     }
-    write_array(mut out, "tokenizer.ggml.tokens", words_by_id.len())
-    for word in words_by_id { write_text(mut out, std.bytes.of_str(word)) }
+    write_string_array_header(mut out, "tokenizer.ggml.tokens", words_by_id.len())
+    for word in words_by_id { write_string(mut out, std.bytes.of_str(word)) }
 
     let merges = model.get("merges") ?? fail std.Malformed { at: 0 }
-    write_array(mut out, "tokenizer.ggml.merges", merges.len())
+    write_string_array_header(mut out, "tokenizer.ggml.merges", merges.len())
     let pairs = merges.elems()
     while pairs.next(merges) is .Some(pair) {
         let left_json = pair.at(0) ?? fail std.Malformed { at: 0 }
@@ -83,56 +100,60 @@ fn write_tokens(mut out: std.bytes.Bytes, tokenizer_json: [u8]) fails { std.json
     }
 }
 
-fn q8(f32_bytes: [u8], mut out: std.bytes.Bytes) {
-    for block in 0..f32_bytes.len() / 128 {
+fn write_q8_blocks(f32_bytes: [u8], mut out: std.bytes.Bytes) {
+    for block in 0..f32_bytes.len() / (Q8_BLOCK_WEIGHTS * F32_BYTES) {
         let weights = [0.0f32; 32]
         let largest = 0.0f32
-        for i in 0..32u64 {
-            let weight = std.f32.from_bits(std.bytes.load_u32_le(f32_bytes, block * 128 + i * 4))
+        for i in 0..Q8_BLOCK_WEIGHTS {
+            let weight = std.f32.from_bits(std.bytes.load_u32_le(f32_bytes, block * Q8_BLOCK_WEIGHTS * F32_BYTES + i * F32_BYTES))
             weights[i] = weight
             largest = std.num.max(largest, weight.abs())
         }
-        let step = largest / 127.0f32
+        let step = largest / Q8_LARGEST_WEIGHT
         let steps_per_unit = if step == 0.0 { 0.0 } else { 1.0 / step }
         out.push_u16_le(step.to_f16().to_bits())
         for weight in weights { out.push_byte((weight * steps_per_unit).round().to_i32().to_u8()) }
     }
 }
 
-fn gguf(safetensors: [u8], tokenizer_json: [u8]) -> Vec<u8> fails { std.json.Bad, std.Malformed } {
-    let converted = tensors(safetensors)?
+fn gguf_bytes(tensor: SourceTensor) -> u64 {
+    let source_bytes = tensor.end - tensor.start
+    if tensor.gguf_kind == TENSOR_Q8_0 { source_bytes / (Q8_BLOCK_WEIGHTS * F32_BYTES) * Q8_BLOCK_BYTES } else { source_bytes }
+}
+
+fn to_gguf(safetensors: [u8], tokenizer_json: [u8]) -> Vec<u8> fails { std.json.Bad, std.Malformed } {
+    let tensors = list_tensors(safetensors)?
     let out = std.bytes.Bytes.new()
     out.push_str("GGUF")
-    out.push_u32_le(3)
-    out.push_u64_le(converted.len())
-    out.push_u64_le(7)
-    for k in [
+    out.push_u32_le(GGUF_VERSION)
+    out.push_u64_le(tensors.len())
+    out.push_u64_le(GGUF_METADATA_ENTRIES)
+    for (key, value) in [
         ("general.architecture", "modernbert"),
         ("general.name", NAME),
         ("general.license", "apache-2.0"),
         ("general.source.huggingface.repository", REPOSITORY),
         ("general.source.revision", REVISION),
     ] {
-        write_text(mut out, std.bytes.of_str(k.0))
-        out.push_u32_le(8)
-        write_text(mut out, std.bytes.of_str(k.1))
+        write_string(mut out, std.bytes.of_str(key))
+        out.push_u32_le(GGUF_STRING)
+        write_string(mut out, std.bytes.of_str(value))
     }
-    write_tokens(mut out, tokenizer_json)?
+    write_vocabulary_and_merges(mut out, tokenizer_json)?
     let data_offset = 0u64
-    for tensor in converted {
-        write_text(mut out, std.bytes.of_str(tensor.name))
+    for tensor in tensors {
+        write_string(mut out, std.bytes.of_str(tensor.name))
         out.push_u32_le(tensor.gguf_dims.len().to_u32())
         for dim in tensor.gguf_dims { out.push_u64_le(dim) }
         out.push_u32_le(tensor.gguf_kind)
         out.push_u64_le(data_offset)
-        let source_bytes = tensor.end - tensor.start
-        data_offset = align(data_offset + if tensor.gguf_kind == 8 { source_bytes / 128 * 34 } else { source_bytes })
+        data_offset = align(data_offset + gguf_bytes(tensor))
     }
     out.resize(align(out.len()), 0)
     out.reserve(data_offset)
-    for tensor in converted {
+    for tensor in tensors {
         let source = safetensors[tensor.start..tensor.end]
-        if tensor.gguf_kind == 8 { q8(source, mut out) } else { out.push_bytes(source) }
+        if tensor.gguf_kind == TENSOR_Q8_0 { write_q8_blocks(source, mut out) } else { out.push_bytes(source) }
         out.resize(align(out.len()), 0)
     }
     std.bytes.Bytes.into_vec(move out)
@@ -146,20 +167,19 @@ pub fn main() fails { std.sys.IoError, std.json.Bad, std.Malformed } {
             std.sys.Process.exit(2)
         }
         let source_dir = args[0]
-        let safetensors = checked_file("$source_dir/model.safetensors", SOURCE_MODEL_SHA256)?
-        let tokenizer_json = checked_file("$source_dir/tokenizer.json", SOURCE_TOKENIZER_SHA256)?
-        let converted = gguf(safetensors, tokenizer_json)?
-        std.sys.Fs.write(args[1], converted)?
+        let safetensors = read_verified("$source_dir/model.safetensors", SOURCE_MODEL_SHA256)?
+        let tokenizer_json = read_verified("$source_dir/tokenizer.json", SOURCE_TOKENIZER_SHA256)?
+        std.sys.Fs.write(args[1], to_gguf(safetensors, tokenizer_json)?)?
     }
 }
 
 test "q8 blocks keep the step in f16 and round ties away from zero" {
     let source = std.bytes.Bytes.new()
     for weight in [127.0f32, 0.5, -0.5, 0.49999997, -0.49999997, -63.5, 3.0] { source.push_u32_le(weight.to_bits()) }
-    source.resize(256, 0)
+    source.resize(2 * Q8_BLOCK_WEIGHTS * F32_BYTES, 0)
     let blocks = std.bytes.Bytes.new()
-    q8(source.view_of(), mut blocks)
-    assert blocks.len() == 68
+    write_q8_blocks(source.view_of(), mut blocks)
+    assert blocks.len() == 2 * Q8_BLOCK_BYTES
     assert blocks.view_of()[..9] == [0u8, 0x3c, 127, 1, 255, 0, 0, 192, 3]
     assert blocks.view_of()[9..] == [0u8; 59]
 }

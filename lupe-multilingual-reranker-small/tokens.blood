@@ -1,37 +1,40 @@
 namespace lupe
 
-pub struct Tokens { word_table: Vec<u32>, merge_table: Vec<u32>, byte_ids: Vec<u32>, added_words: Vec<Added>, longest: u64 }
+const BOS_ID: u32 = 2
+const EOS_ID: u32 = 1
+const ADDED_WORD_ID_RANGES: [(u64, u64); 3] = [(5, 106), (108, 217), (255968, 256000)]
+const TOKENS_THAT_SHOW_A_CUT: u64 = 1
+const PIECES_A_LATE_MERGE_CAN_REACH: u64 = 1
 
-struct Added { id: u32 = hagel.FREE, next_node: [u16; 256] = [0u16; 256] }
+pub struct Tokens { word_table: Vec<u32>, merge_table: Vec<u32>, byte_ids: Vec<u32>, added_words: Vec<AddedWordNode>, longest: u64 }
+
+struct AddedWordNode { id: u32 = hagel.FREE, next_node: [u16; 256] = [0u16; 256] }
 
 pub fn open_tokens(model_file: [u8], model: hagel.Model) -> Tokens {
-    let added_words: Vec<Added> = [Added {}]
-    // The added_tokens IDs in tokenizer.json. IDs 0–4 and 106–107 are control words.
-    for id in 5..217u64 {
-        if id != 106 && id != 107 { add_word(mut added_words, hagel.piece(model_file, model.pieces[id]), id.to_u32()) }
+    let added_words: Vec<AddedWordNode> = [AddedWordNode {}]
+    for (first, end) in ADDED_WORD_ID_RANGES {
+        for id in first..end { insert_added_word(mut added_words, hagel.piece(model_file, model.pieces[id]), id.to_u32()) }
     }
-    for id in 255968..256000u64 { add_word(mut added_words, hagel.piece(model_file, model.pieces[id]), id.to_u32()) }
     let (word_table, merge_table, byte_ids) = hagel.open_bpe(model_file, model)
     let longest = 0u64
     for piece_at in model.pieces { longest = std.num.max(longest, hagel.piece(model_file, piece_at).len()) }
     Tokens { word_table, merge_table, byte_ids, added_words, longest }
 }
 
-fn add_word(mut nodes: Vec<Added>, word: [u8], id: u32) {
+fn insert_added_word(mut nodes: Vec<AddedWordNode>, word: [u8], id: u32) {
     let node = 0u64
     for byte in word {
         let byte_value = byte.to_u64()
         if nodes[node].next_node[byte_value] == 0 {
             nodes[node].next_node[byte_value] = nodes.len().to_u16()
-            nodes.push(Added {})
+            nodes.push(AddedWordNode {})
         }
         node = nodes[node].next_node[byte_value].to_u64()
     }
     nodes[node].id = id
 }
 
-/// Find the longest added word starting here. These words are matched on the raw text.
-fn added_word(nodes: [Added], text: [u8]) -> (u32, u64) {
+fn longest_added_word_at_start(nodes: [AddedWordNode], text: [u8]) -> (u32, u64) {
     let (node, id, matched_bytes) = (0u64, hagel.FREE, 0u64)
     for offset in 0..text.len() {
         node = nodes[node].next_node[text[offset].to_u64()].to_u64()
@@ -41,43 +44,47 @@ fn added_word(nodes: [Added], text: [u8]) -> (u32, u64) {
     (id, matched_bytes)
 }
 
-/// A word starts at a space or a literal space mark. Added words take precedence on the raw bytes.
-/// Keep one extra token to tell an exact fit from a cut, and a further piece for merges at the edge.
+fn starts_with_space_or_added_word(tokens: Tokens, text: [u8]) -> bool {
+    text[0] == 32 || (text.len() >= 3 && hagel.is_space(text, 0)) || longest_added_word_at_start(tokens.added_words, text).1 > 0
+}
+
+fn character_boundary_at_or_before(text: [u8], offset: u64) -> u64 {
+    let boundary = offset
+    while boundary < text.len() && text[boundary] & 0xc0 == 0x80 { boundary -= 1 }
+    boundary
+}
+
 pub fn numbers(model_file: [u8], tokens: Tokens, model: hagel.Model, text: [u8], limit: u64 = MAX_PAIR) -> Vec<u32> {
+    let enough = limit + TOKENS_THAT_SHOW_A_CUT
     let ids: Vec<u32> = Vec.new()
     let word_start = 0u64
-    while word_start < text.len() && ids.len() <= limit {
-        let (added_id, added_bytes) = added_word(tokens.added_words, text[word_start..])
+    while word_start < text.len() && ids.len() < enough {
+        let (added_id, added_bytes) = longest_added_word_at_start(tokens.added_words, text[word_start..])
         if added_bytes > 0 {
             ids.push(added_id)
             word_start += added_bytes
             continue
         }
-        let search_end = std.num.min(text.len(), word_start + (limit - ids.len() + 2) * tokens.longest)
-        // Do not split a UTF-8 character at the byte bound.
-        while search_end < text.len() && text[search_end] & 0xc0 == 0x80 { search_end -= 1 }
+        let pieces_that_matter = enough - ids.len() + PIECES_A_LATE_MERGE_CAN_REACH
+        let search_end = character_boundary_at_or_before(text, std.num.min(text.len(), word_start + pieces_that_matter * tokens.longest))
         let word_end = word_start + 1
-        while word_end < search_end {
-            if text[word_end] == 32 || (word_end + 3 <= text.len() && hagel.is_space(text, word_end)) || added_word(tokens.added_words, text[word_end..]).1 > 0 { break }
-            word_end += 1
-        }
+        while word_end < search_end && !starts_with_space_or_added_word(tokens, text[word_end..]) { word_end += 1 }
         let marked_word = hagel.space_marks(text[word_start..word_end], true)
-        hagel.join_word(model_file, model, tokens.word_table, tokens.merge_table, tokens.byte_ids, marked_word, mut ids, limit + 1)
+        hagel.join_word(model_file, model, tokens.word_table, tokens.merge_table, tokens.byte_ids, marked_word, mut ids, enough)
         word_start = word_end
     }
     ids
 }
 
-/// Keep the entire question. The caller budgets at least its length plus the three marks.
 pub fn pair(question: [u32], passage: [u32], max_tokens: u64) -> Vec<u32> {
-    let passage_room = max_tokens.saturating_sub(question.len() + 3)
+    let passage_room = max_tokens.saturating_sub(question.len() + MARKS)
     let kept = std.num.min(passage.len(), passage_room)
-    let ids: Vec<u32> = Vec.with_capacity(question.len() + kept + 3)
-    ids.push(2)
+    let ids: Vec<u32> = Vec.with_capacity(question.len() + kept + MARKS)
+    ids.push(BOS_ID)
     for id in question { ids.push(id) }
-    ids.push(1)
+    ids.push(EOS_ID)
     for id in passage[..kept] { ids.push(id) }
-    ids.push(1)
+    ids.push(EOS_ID)
     ids
 }
 

@@ -97,11 +97,11 @@ test "rerank names rejected fields and enforces token and document ceilings befo
 }
 
 test "rerank estimates repeated query work and the number of passages in the short queue" {
-    assert short_call(b"{\"query\":\"q\",\"documents\":[{\"text\":\"passage\"}]}")?
-    assert !short_call(b"{\"query\":\"q\",\"documents\":[\"\",\"\",\"\",\"\",\"\",\"\",\"\",\"\",\"\"]}")?
+    assert is_short_call(b"{\"query\":\"q\",\"documents\":[{\"text\":\"passage\"}]}")?
+    assert !is_short_call(b"{\"query\":\"q\",\"documents\":[\"\",\"\",\"\",\"\",\"\",\"\",\"\",\"\",\"\"]}")?
     let text = repeated_word(100)
-    assert !short_call(std.bytes.of_str("{\"query\":\"$text\",\"documents\":[\"\",\"\",\"\"]}"))?
-    assert short_call(std.bytes.of_str("{\"query\":\"q\",\"documents\":[\"$text\",\"$text\",\"$text\"],\"max_tokens_per_doc\":2}"))?
+    assert !is_short_call(std.bytes.of_str("{\"query\":\"$text\",\"documents\":[\"\",\"\",\"\"]}"))?
+    assert is_short_call(std.bytes.of_str("{\"query\":\"q\",\"documents\":[\"$text\",\"$text\",\"$text\"],\"max_tokens_per_doc\":2}"))?
 }
 
 fn with_waiting(shorts: u64, longs: u64) -> hagel.Held fails { http.Rejected } {
@@ -173,7 +173,7 @@ test "rerank reserves the largest top_n quoted texts in any order" {
 test "all ceilings and the cached program fit in the container, however many CPUs there are" {
     let limit = 1024u64 << 20
     provide { std.sys.Host } { assert std.sys.Fs.read_text("$NAME/deploy.yaml")?.contains("memory: ${limit >> 20}Mi }") }
-    let l = load()
+    let l = memory_at_all_ceilings()
     let r = l.room(limit, 165_000_000)
     assert l.rest + r.bytes + 165_000_000 + 100_000_000 == limit
     assert r.most(4) == (4, 3)

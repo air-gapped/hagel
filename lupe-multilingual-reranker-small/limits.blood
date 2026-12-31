@@ -1,13 +1,17 @@
 namespace lupe
 
 const MAX_BODY_BYTES: u64 = 20_000_000
+const MAX_FULL_BODIES_AT_ONCE: u64 = 4
+const RESULTS_JSON_BYTES: u64 = 160_000
+const MAX_ANSWER_BYTES: u64 = MAX_BODY_BYTES + RESULTS_JSON_BYTES
+const IDLE_PROGRAM_BYTES: u64 = 20_000_000
+
 const SHORT_CALL_MAX_WORK: u64 = 512
 const SHORT_CALL_MAX_DOCUMENTS: u64 = 8
 const SHORT_CALL_MAX_BODY_BYTES: u64 = 4096
 
-/// Estimate paired work without tokenizing on the HTTP thread. Count bytes in the JSON strings,
-/// including escapes, and charge for the question and template once per document.
-fn short_call(body: [u8]) -> bool fails { std.json.Bad } {
+fn is_short_call(body: [u8]) -> bool fails { std.json.Bad } {
+    // This runs on the HTTP thread, where tokenizing would hold up other callers, so bytes stand in for tokens.
     if body.len() > SHORT_CALL_MAX_BODY_BYTES { return false }
     let call = std.json.Cursor.new(body)
     let question_work = call.field("query")?.as_str_raw()?.len() + MARKS
@@ -25,24 +29,21 @@ fn short_call(body: [u8]) -> bool fails { std.json.Bad } {
 
 layer RerankKinds: hagel.Classify {
     fn kind(req: http.Request, _check_media: bool) -> hagel.QueueKind {
-        if (try short_call(req.body_bytes())).ok() == .Some(true) { .Short } else { .Long }
+        if (try is_short_call(req.body_bytes())).ok() == .Some(true) { .Short } else { .Long }
     }
 }
 
 const LIMITS: hagel.Limits = hagel.Limits {
-    // The queue counts the HTTP head too. Leave room for four full bodies.
-    body: MAX_BODY_BYTES, all: 4 * (MAX_BODY_BYTES + hagel.MARGIN), short: 8_000_000, answers: 64_000_000,
+    body: MAX_BODY_BYTES, all: MAX_FULL_BODIES_AT_ONCE * (MAX_BODY_BYTES + hagel.MARGIN), short: 8_000_000, answers: 64_000_000,
     stop_ms: 5_000, call_ms: 30_000, answer_ns: 60_000_000_000, read_ns: 10_000_000_000,
     wait_ns: 30_000_000_000, long_wait_ns: 120_000_000_000, media_wait_ns: 120_000_000_000,
     queue: 32, short_queue: 16, conns: 256, leave_ns: 3_000_000_000
 }
 
-/// The memory it all takes when every ceiling is reached at once.
-fn load() -> hagel.Load {
-    // A short call can have one pair of the full length. The numbers of all pairs take twice their size while they grow.
-    let worker_bytes = work_bytes(MAX_PAIR) + 4 * 2 * MAX_CALL_TOKENS
-    // 20 MB at rest. Texts that go back to the caller are copied, and are never more than the bodies.
-    hagel.Load { rest: 20_000_000 + LIMITS.most_bytes(MAX_BODY_BYTES + 160_000) + LIMITS.all, short: worker_bytes, long: worker_bytes }
+fn memory_at_all_ceilings() -> hagel.Load {
+    let token_lists_while_growing = 2 * TOKEN_ID_BYTES * MAX_CALL_TOKENS
+    let one_call = scoring_bytes(MAX_PAIR) + token_lists_while_growing
+    hagel.Load { rest: IDLE_PROGRAM_BYTES + LIMITS.most_bytes(MAX_ANSWER_BYTES) + LIMITS.all, short: one_call, long: one_call }
 }
 
 fn about() -> hagel.About {
@@ -53,9 +54,9 @@ fn about() -> hagel.About {
         refusal_param: "documents", queue_waiting_only: true,
         body_refusal: .Some(("{\"error\":{\"message\":\"a call may hold 20 MB (20,000,000 bytes). Send less in one call. Received ", " bytes\",\"type\":\"invalid_request_error\",\"param\":\"documents\",\"code\":null}}")),
         start_fields: ",\"model_revision\":\"$REVISION\"",
-        limit_fields: ",\"documents\":$MAX_DOCUMENTS,\"tokens\":$MAX_CALL_TOKENS,\"query_tokens\":$MAX_QUERY,\"pair_tokens\":$MAX_PAIR,\"short_work\":$SHORT_CALL_MAX_WORK,\"short_documents\":$SHORT_CALL_MAX_DOCUMENTS,\"short_scan_bytes\":$SHORT_CALL_MAX_BODY_BYTES,\"work_bytes_per_worker\":${work_bytes(MAX_PAIR)}",
-        limits: LIMITS, load: .Some(load()),
-        drain_ms: 20_000, response_bytes: MAX_BODY_BYTES + 160_000,
+        limit_fields: ",\"documents\":$MAX_DOCUMENTS,\"tokens\":$MAX_CALL_TOKENS,\"query_tokens\":$MAX_QUERY,\"pair_tokens\":$MAX_PAIR,\"short_work\":$SHORT_CALL_MAX_WORK,\"short_documents\":$SHORT_CALL_MAX_DOCUMENTS,\"short_scan_bytes\":$SHORT_CALL_MAX_BODY_BYTES,\"work_bytes_per_worker\":${scoring_bytes(MAX_PAIR)}",
+        limits: LIMITS, load: .Some(memory_at_all_ceilings()),
+        drain_ms: 20_000, response_bytes: MAX_ANSWER_BYTES,
         counters: [("hagel_documents_total", "Documents scored"), ("hagel_tokens_total", "Tokens worked on")]
     }
 }

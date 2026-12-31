@@ -4,34 +4,56 @@ const LAYER_COUNT: u64 = 22
 const HIDDEN_WIDTH: u64 = 384
 const HEAD_COUNT: u64 = 6
 const HEAD_WIDTH: u64 = 64
+const INVERSE_SQRT_HEAD_WIDTH: f32 = 0.125
 const FEED_FORWARD_WIDTH: u64 = 1152
-const SHORT_PAIR_TOKENS: u64 = 64
-const MAX_WORKERS: u64 = 4
-const SHORT_PAIRS_PER_ROUND: u64 = 4
+const LAYER_NORM_EPSILON: f32 = 0.00001
 
-/// The caller already holds the token lists and accounts for the reply.
-pub fn work_bytes(longest_pair: u64) -> u64 {
+const GLOBAL_ATTENTION_EVERY: u64 = 3
+const LOCAL_ATTENTION_WINDOW: u64 = 64
+const LOCAL_ROTARY_BASE: f64 = 10000.0
+const GLOBAL_ROTARY_BASE: f64 = 160000.0
+
+const MAX_WORKERS: u64 = 4
+const SHORT_PAIR_TOKENS: u64 = 64
+const SHORT_PAIRS_PER_ROUND: u64 = 4
+const FEED_FORWARD_BLOCK_TOKENS: u64 = 16
+
+const TOKEN_ID_BYTES: u64 = 4
+const F32_BYTES: u64 = 4
+const I16_BYTES: u64 = 2
+const ATTENTION_BLOCK_TOKENS: u64 = 16
+const MAX_ATTENTION_BLOCKS: u64 = 64
+const MAX_TOKENS_PER_MULTIPLY: u64 = 512
+const SMALL_ALLOCATIONS_BYTES: u64 = 4096
+
+pub fn scoring_bytes(longest_pair: u64) -> u64 {
     let longest_short_pair = std.num.min(longest_pair, SHORT_PAIR_TOKENS)
-    let attention_blocks = std.num.min((longest_pair + 15) / 16, 64u64)
-    // The first worker also handles long pairs. Other workers need only short-pair scratch.
-    scratch_bytes(longest_pair, attention_blocks) + (MAX_WORKERS - 1) * scratch_bytes(longest_short_pair, 1) +
-        longest_pair * 2 * HEAD_WIDTH * 4 + 4096
+    let attention_blocks = std.num.min((longest_pair + ATTENTION_BLOCK_TOKENS - 1) / ATTENTION_BLOCK_TOKENS, MAX_ATTENTION_BLOCKS)
+    let rotary_angles = 2 * longest_pair * HEAD_WIDTH * F32_BYTES
+    let long_pair_worker = scratch_bytes(longest_pair, attention_blocks)
+    let short_pair_workers = (MAX_WORKERS - 1) * scratch_bytes(longest_short_pair, 1)
+    long_pair_worker + short_pair_workers + rotary_angles + SMALL_ALLOCATIONS_BYTES
 }
 
 priv fn scratch_bytes(token_count: u64, attention_blocks: u64) -> u64 {
     let padded_tokens = (token_count + 3) / 4 * 4
-    let tokens_per_multiply = std.num.min(padded_tokens, 512u64)
-    token_count * (8 * HIDDEN_WIDTH + 2 * FEED_FORWARD_WIDTH) * 4 + tokens_per_multiply * (2 * FEED_FORWARD_WIDTH * 6 + 4) + attention_blocks * 16 * padded_tokens * 4 + 4 * HIDDEN_WIDTH * 4
+    let tokens_per_multiply = std.num.min(padded_tokens, MAX_TOKENS_PER_MULTIPLY)
+    let hidden_branch_and_two_qkv = token_count * (1 + 1 + 2 * 3) * HIDDEN_WIDTH * F32_BYTES
+    let glu_input = token_count * 2 * FEED_FORWARD_WIDTH * F32_BYTES
+    let multiply_scratch = tokens_per_multiply * (2 * FEED_FORWARD_WIDTH * (F32_BYTES + I16_BYTES) + F32_BYTES)
+    let attention_scores = attention_blocks * ATTENTION_BLOCK_TOKENS * padded_tokens * F32_BYTES
+    let pooled_and_weight_rows = 4 * HIDDEN_WIDTH * F32_BYTES
+    hidden_branch_and_two_qkv + glu_input + multiply_scratch + attention_scores + pooled_and_weight_rows
 }
 
-priv fn tensor(model: hagel.Model, name: str) -> view hagel.Tensor { model.tensors[model.find(name)] }
+priv fn find_tensor(model: hagel.Model, name: str) -> view hagel.Tensor { model.tensors[model.find(name)] }
 
-priv fn layer(model: hagel.Model, layer_index: u64, name: str) -> view hagel.Tensor { tensor(model, "model.layers.$layer_index.$name.weight") }
+priv fn layer_tensor(model: hagel.Model, layer_index: u64, name: str) -> view hagel.Tensor { find_tensor(model, "model.layers.$layer_index.$name.weight") }
 
-priv struct Angles { local_attention: Vec<f32>, global_attention: Vec<f32> }
+priv struct RotaryAngles { local_attention: Vec<f32>, global_attention: Vec<f32> }
 
-priv fn angles(token_count: u64) -> Angles {
-    Angles { local_attention: hagel.angles(token_count, HEAD_WIDTH, 10000.0), global_attention: hagel.angles(token_count, HEAD_WIDTH, 160000.0) }
+priv fn rotary_angles_for(token_count: u64) -> RotaryAngles {
+    RotaryAngles { local_attention: hagel.angles(token_count, HEAD_WIDTH, LOCAL_ROTARY_BASE), global_attention: hagel.angles(token_count, HEAD_WIDTH, GLOBAL_ROTARY_BASE) }
 }
 
 priv struct Scratch {
@@ -40,7 +62,7 @@ priv struct Scratch {
     pooled: Vec<f32>, round_logits: Vec<f32>
 }
 
-priv fn scratch(max_tokens: u64) -> Scratch {
+priv fn new_scratch(max_tokens: u64) -> Scratch {
     Scratch {
         multiply_scratch: hagel.Room.new(max_tokens, 2 * FEED_FORWARD_WIDTH),
         hidden: Vec.with_capacity(max_tokens * HIDDEN_WIDTH),
@@ -53,27 +75,23 @@ priv fn scratch(max_tokens: u64) -> Scratch {
     }
 }
 
-/// Short pairs run whole when they fill the pool. Other pairs share matrix and attention blocks.
-/// At most TURN short pairs per worker run between checks of the caller.
 pub fn score(model_file: [u8], model: hagel.Model, pairs: Vec<Vec<u32>>, caller_left: || -> bool) -> Vec<f32> needs { std.tasks.Tasks } {
     if pairs.len() == 0 || caller_left() { return [] }
     let (longest_pair, longest_short_pair, short_pair_count) = (0u64, 0u64, 0u64)
     for ids in pairs {
-        let token_count = ids.len()
-        longest_pair = std.num.max(longest_pair, token_count)
-        if token_count <= SHORT_PAIR_TOKENS { longest_short_pair = std.num.max(longest_short_pair, token_count); short_pair_count += 1 }
+        longest_pair = std.num.max(longest_pair, ids.len())
+        if ids.len() <= SHORT_PAIR_TOKENS { longest_short_pair = std.num.max(longest_short_pair, ids.len()); short_pair_count += 1 }
     }
-    let rotary_angles = angles(longest_pair)
+    let rotary_angles = rotary_angles_for(longest_pair)
     let worker_count = std.num.min(MAX_WORKERS, std.tasks.Tasks.width())
     let scratch_count = std.num.min(worker_count, std.num.max(1u64, short_pair_count))
     let scratches: Vec<Scratch> = Vec.with_capacity(scratch_count)
-    scratches.push(scratch(longest_pair))
-    for _ in 1..scratch_count { scratches.push(scratch(longest_short_pair)) }
+    scratches.push(new_scratch(longest_pair))
+    for _ in 1..scratch_count { scratches.push(new_scratch(longest_short_pair)) }
     let logits: Vec<f32> = Vec.filled(pairs.len(), 0.0f32)
     let next_pair = 0u64
     while next_pair < pairs.len() {
-        let short_run = 0u64
-        while short_run < scratch_count * SHORT_PAIRS_PER_ROUND && next_pair + short_run < pairs.len() && pairs[next_pair + short_run].len() <= SHORT_PAIR_TOKENS { short_run += 1 }
+        let short_run = short_pairs_from(pairs, next_pair, scratch_count * SHORT_PAIRS_PER_ROUND)
         if short_run < worker_count || scratch_count == 1 {
             let logit = score_pair(model_file, model, rotary_angles, pairs[next_pair], mut scratches[0], caller_left, worker_count == 1)
             if logit is .Some(value) { logits[next_pair] = value } else { return [] }
@@ -89,14 +107,19 @@ pub fn score(model_file: [u8], model: hagel.Model, pairs: Vec<Vec<u32>>, caller_
                     lane_scratch[0].round_logits[round] = logit
                 }
             }
-            for offset in 0..short_run { logits[next_pair + offset] = scratches[offset % lane_count].round_logits[offset / lane_count] }
+            for i in 0..short_run { logits[next_pair + i] = scratches[i % lane_count].round_logits[i / lane_count] }
             next_pair += short_run
         }
     }
     if caller_left() { [] } else { logits }
 }
 
-/// Center each token, scale by its standard deviation and apply the learned weights.
+priv fn short_pairs_from(pairs: Vec<Vec<u32>>, first: u64, most: u64) -> u64 {
+    let count = 0u64
+    while count < most && first + count < pairs.len() && pairs[first + count].len() <= SHORT_PAIR_TOKENS { count += 1 }
+    count
+}
+
 priv fn layer_norm(mut rows: [f32], weight: [f32]) {
     for token in 0..rows.len() / HIDDEN_WIDTH {
         let row_start = token * HIDDEN_WIDTH
@@ -104,8 +127,9 @@ priv fn layer_norm(mut rows: [f32], weight: [f32]) {
         for i in 0..HIDDEN_WIDTH / 8 { partial_sums = partial_sums + std.simd.f32x8.load_slice(rows, row_start + 8 * i) }
         let mean = std.simd.f32x8.reduce_add(partial_sums) / HIDDEN_WIDTH.to_f32()
         for i in 0..HIDDEN_WIDTH { rows[row_start + i] = rows[row_start + i] - mean }
-        let row = rows[row_start..row_start + HIDDEN_WIDTH]
-        let scale = 1.0f32 / (hagel.dot(row, row) / HIDDEN_WIDTH.to_f32() + 0.00001f32).sqrt()
+        let centered = rows[row_start..row_start + HIDDEN_WIDTH]
+        let variance = hagel.dot(centered, centered) / HIDDEN_WIDTH.to_f32()
+        let scale = 1.0f32 / (variance + LAYER_NORM_EPSILON).sqrt()
         for i in 0..HIDDEN_WIDTH { rows[row_start + i] = rows[row_start + i] * scale * weight[i] }
     }
 }
@@ -113,67 +137,80 @@ priv fn layer_norm(mut rows: [f32], weight: [f32]) {
 @inline
 priv fn gelu(x: f32) -> f32 { 0.5f32 * x * (1.0f32 + (x * 0.7071067812f32).erf()) }
 
-priv fn score_pair(model_file: [u8], model: hagel.Model, rotary_angles: Angles, ids: [u32], mut scratch: Scratch, caller_left: || -> bool, on_one_worker: bool = false) -> Option<f32> needs { std.tasks.Tasks } {
+priv fn score_pair(model_file: [u8], model: hagel.Model, rotary_angles: RotaryAngles, ids: [u32], mut scratch: Scratch, caller_left: || -> bool, on_one_worker: bool = false) -> Option<f32> needs { std.tasks.Tasks } {
     if caller_left() { return .None }
-    let token_count = ids.len()
     scratch.hidden.clear()
-    hagel.word_rows(model_file, tensor(model, "model.embeddings.tok_embeddings.weight"), ids, 1.0f32, mut scratch.hidden)
+    hagel.word_rows(model_file, find_tensor(model, "model.embeddings.tok_embeddings.weight"), ids, 1.0f32, mut scratch.hidden)
+    layer_norm(mut scratch.hidden.items.slice_mut(0, ids.len() * HIDDEN_WIDTH), hagel.numbers(model_file, find_tensor(model, "model.embeddings.norm.weight")))
+    for layer_index in 0..LAYER_COUNT {
+        if caller_left() { return .None }
+        add_attention(model_file, model, layer_index, rotary_angles, ids.len(), mut scratch, on_one_worker)
+        add_feed_forward(model_file, model, layer_index, ids.len(), mut scratch, on_one_worker)
+    }
+    if caller_left() { return .None }
+    .Some(classify(model_file, model, ids.len(), mut scratch, on_one_worker))
+}
+
+priv fn add_attention(model_file: [u8], model: hagel.Model, layer_index: u64, rotary_angles: RotaryAngles, token_count: u64, mut scratch: Scratch, on_one_worker: bool) needs { std.tasks.Tasks } {
     let hidden = scratch.hidden.items.slice_mut(0, token_count * HIDDEN_WIDTH)
     let branch = scratch.branch.items.slice_mut(0, token_count * HIDDEN_WIDTH)
     let qkv = scratch.qkv.items.slice_mut(0, token_count * 3 * HIDDEN_WIDTH)
     let q = scratch.q.items.slice_mut(0, token_count * HIDDEN_WIDTH)
     let k = scratch.k.items.slice_mut(0, token_count * HIDDEN_WIDTH)
     let v = scratch.v.items.slice_mut(0, token_count * HIDDEN_WIDTH)
-    let glu_input = scratch.glu_input.items.slice_mut(0, token_count * 2 * FEED_FORWARD_WIDTH)
-    let pooled = scratch.pooled.items.slice_mut(0, HIDDEN_WIDTH)
-    layer_norm(mut hidden, hagel.numbers(model_file, tensor(model, "model.embeddings.norm.weight")))
-    for layer_index in 0..LAYER_COUNT {
-        if caller_left() { return .None }
-        if layer_index > 0 {
-            hagel.copy(mut branch, hidden)
-            layer_norm(mut branch, hagel.numbers(model_file, layer(model, layer_index, "attn_norm")))
-        }
-        hagel.times(model_file, layer(model, layer_index, "attn.Wqkv"), if layer_index == 0 { hidden } else { branch }, token_count, mut scratch.multiply_scratch, mut qkv, on_one_worker)
-        let is_global = layer_index % 3 == 0
-        let layer_angles = if is_global { rotary_angles.global_attention[0..token_count * HEAD_WIDTH] } else { rotary_angles.local_attention[0..token_count * HEAD_WIDTH] }
-        for token in 0..token_count {
-            let (source, target) = (token * 3 * HIDDEN_WIDTH, token * HIDDEN_WIDTH)
-            // Scale the query by 1/sqrt(HEAD) before the shared attention dot product.
-            for i in 0..HIDDEN_WIDTH { q[target + i] = qkv[source + i] * 0.125f32 }
-            hagel.copy(mut k[target..target + HIDDEN_WIDTH], qkv[source + HIDDEN_WIDTH..source + 2 * HIDDEN_WIDTH])
-            hagel.copy(mut v[target..target + HIDDEN_WIDTH], qkv[source + 2 * HIDDEN_WIDTH..source + 3 * HIDDEN_WIDTH])
-        }
-        hagel.turn(mut q, layer_angles, HEAD_COUNT, HEAD_WIDTH)
-        hagel.turn(mut k, layer_angles, HEAD_COUNT, HEAD_WIDTH)
-        // The joined rows can hold the attention result once the heads are split out.
-        hagel.attend(q, k, v, token_count, HEAD_COUNT, HEAD_COUNT, HEAD_WIDTH, if is_global { token_count } else { 64 }, mut qkv[0..token_count * HIDDEN_WIDTH], on_one_worker)
-        hagel.times(model_file, layer(model, layer_index, "attn.Wo"), qkv[0..token_count * HIDDEN_WIDTH], token_count, mut scratch.multiply_scratch, mut branch, on_one_worker)
-        hagel.add(mut hidden, branch)
-
-        hagel.copy(mut branch, hidden)
-        layer_norm(mut branch, hagel.numbers(model_file, layer(model, layer_index, "mlp_norm")))
-        hagel.times(model_file, layer(model, layer_index, "mlp.Wi"), branch, token_count, mut scratch.multiply_scratch, mut glu_input, on_one_worker)
-        hagel.chunks(mut qkv[0..token_count * FEED_FORWARD_WIDTH], 16 * FEED_FORWARD_WIDTH, on_one_worker) { block, mut gated =>
-            let block_start = block * 32 * FEED_FORWARD_WIDTH
-            for token in 0..gated.len() / FEED_FORWARD_WIDTH {
-                let source = block_start + token * 2 * FEED_FORWARD_WIDTH
-                for i in 0..FEED_FORWARD_WIDTH { gated[token * FEED_FORWARD_WIDTH + i] = gelu(glu_input[source + i]) * glu_input[source + FEED_FORWARD_WIDTH + i] }
-            }
-        }
-        hagel.times(model_file, layer(model, layer_index, "mlp.Wo"), qkv[0..token_count * FEED_FORWARD_WIDTH], token_count, mut scratch.multiply_scratch, mut branch, on_one_worker)
-        hagel.add(mut hidden, branch)
+    hagel.copy(mut branch, hidden)
+    let embeddings_are_already_normed = layer_index == 0
+    if !embeddings_are_already_normed { layer_norm(mut branch, hagel.numbers(model_file, layer_tensor(model, layer_index, "attn_norm"))) }
+    hagel.times(model_file, layer_tensor(model, layer_index, "attn.Wqkv"), branch, token_count, mut scratch.multiply_scratch, mut qkv, on_one_worker)
+    for token in 0..token_count {
+        let (source, target) = (token * 3 * HIDDEN_WIDTH, token * HIDDEN_WIDTH)
+        for i in 0..HIDDEN_WIDTH { q[target + i] = qkv[source + i] * INVERSE_SQRT_HEAD_WIDTH }
+        hagel.copy(mut k[target..target + HIDDEN_WIDTH], qkv[source + HIDDEN_WIDTH..source + 2 * HIDDEN_WIDTH])
+        hagel.copy(mut v[target..target + HIDDEN_WIDTH], qkv[source + 2 * HIDDEN_WIDTH..source + 3 * HIDDEN_WIDTH])
     }
+    let is_global = layer_index % GLOBAL_ATTENTION_EVERY == 0
+    let layer_angles = if is_global { rotary_angles.global_attention[0..token_count * HEAD_WIDTH] } else { rotary_angles.local_attention[0..token_count * HEAD_WIDTH] }
+    hagel.turn(mut q, layer_angles, HEAD_COUNT, HEAD_WIDTH)
+    hagel.turn(mut k, layer_angles, HEAD_COUNT, HEAD_WIDTH)
+    let window = if is_global { token_count } else { LOCAL_ATTENTION_WINDOW }
+    let attended = scratch.qkv.items.slice_mut(0, token_count * HIDDEN_WIDTH)
+    hagel.attend(q, k, v, token_count, HEAD_COUNT, HEAD_COUNT, HEAD_WIDTH, window, mut attended, on_one_worker)
+    hagel.times(model_file, layer_tensor(model, layer_index, "attn.Wo"), attended, token_count, mut scratch.multiply_scratch, mut branch, on_one_worker)
+    hagel.add(mut hidden, branch)
+}
 
-    if caller_left() { return .None }
-    layer_norm(mut hidden, hagel.numbers(model_file, tensor(model, "model.final_norm.weight")))
+priv fn add_feed_forward(model_file: [u8], model: hagel.Model, layer_index: u64, token_count: u64, mut scratch: Scratch, on_one_worker: bool) needs { std.tasks.Tasks } {
+    let hidden = scratch.hidden.items.slice_mut(0, token_count * HIDDEN_WIDTH)
+    let branch = scratch.branch.items.slice_mut(0, token_count * HIDDEN_WIDTH)
+    let glu_input = scratch.glu_input.items.slice_mut(0, token_count * 2 * FEED_FORWARD_WIDTH)
+    let gated = scratch.qkv.items.slice_mut(0, token_count * FEED_FORWARD_WIDTH)
+    hagel.copy(mut branch, hidden)
+    layer_norm(mut branch, hagel.numbers(model_file, layer_tensor(model, layer_index, "mlp_norm")))
+    hagel.times(model_file, layer_tensor(model, layer_index, "mlp.Wi"), branch, token_count, mut scratch.multiply_scratch, mut glu_input, on_one_worker)
+    hagel.chunks(mut gated, FEED_FORWARD_BLOCK_TOKENS * FEED_FORWARD_WIDTH, on_one_worker) { block, mut block_gated =>
+        for token in 0..block_gated.len() / FEED_FORWARD_WIDTH {
+            let value_start = (block * FEED_FORWARD_BLOCK_TOKENS + token) * 2 * FEED_FORWARD_WIDTH
+            let gate_start = value_start + FEED_FORWARD_WIDTH
+            for i in 0..FEED_FORWARD_WIDTH { block_gated[token * FEED_FORWARD_WIDTH + i] = gelu(glu_input[value_start + i]) * glu_input[gate_start + i] }
+        }
+    }
+    hagel.times(model_file, layer_tensor(model, layer_index, "mlp.Wo"), gated, token_count, mut scratch.multiply_scratch, mut branch, on_one_worker)
+    hagel.add(mut hidden, branch)
+}
+
+priv fn classify(model_file: [u8], model: hagel.Model, token_count: u64, mut scratch: Scratch, on_one_worker: bool) -> f32 needs { std.tasks.Tasks } {
+    let hidden = scratch.hidden.items.slice_mut(0, token_count * HIDDEN_WIDTH)
+    let pooled = scratch.pooled.items.slice_mut(0, HIDDEN_WIDTH)
+    let features = scratch.branch.items.slice_mut(0, HIDDEN_WIDTH)
+    layer_norm(mut hidden, hagel.numbers(model_file, find_tensor(model, "model.final_norm.weight")))
     for i in 0..HIDDEN_WIDTH { pooled[i] = 0.0f32 }
     for token in 0..token_count { hagel.add(mut pooled, hidden[token * HIDDEN_WIDTH..(token + 1) * HIDDEN_WIDTH]) }
     for i in 0..HIDDEN_WIDTH { pooled[i] = pooled[i] / token_count.to_f32() }
-    hagel.times(model_file, tensor(model, "head.dense.weight"), pooled, 1, mut scratch.multiply_scratch, mut branch[0..HIDDEN_WIDTH], on_one_worker)
-    for i in 0..HIDDEN_WIDTH { branch[i] = gelu(branch[i]) }
-    layer_norm(mut branch[0..HIDDEN_WIDTH], hagel.numbers(model_file, tensor(model, "head.norm.weight")))
-    let classifier = hagel.numbers(model_file, tensor(model, "classifier.weight"))
-    .Some(hagel.dot(branch[0..HIDDEN_WIDTH], classifier) + hagel.real(model_file, tensor(model, "classifier.bias").at))
+    hagel.times(model_file, find_tensor(model, "head.dense.weight"), pooled, 1, mut scratch.multiply_scratch, mut features, on_one_worker)
+    for i in 0..HIDDEN_WIDTH { features[i] = gelu(features[i]) }
+    layer_norm(mut features, hagel.numbers(model_file, find_tensor(model, "head.norm.weight")))
+    let classifier = hagel.numbers(model_file, find_tensor(model, "classifier.weight"))
+    hagel.dot(features, classifier) + hagel.real(model_file, find_tensor(model, "classifier.bias").at)
 }
 
 test "Lupe gives the maker's logit on the short layer example" {
