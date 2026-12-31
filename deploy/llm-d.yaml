@@ -1,7 +1,8 @@
 # The llm-d router in front: it reads each hagel's queue and sends the request where the queue is shortest.
-# When all are full it holds requests back. Apply after the program's Deployment, with or without 2-keda.yaml.
+# When all are full it holds requests back. Apply after the program's Deployment, with or without keda.yaml.
+# Release 1.1.0 of the router lets only text through: no pictures, sound or video.
 #
-#   kubectl apply -n NAMESPACE -f 3-llm-d.yaml
+#   kubectl apply -n NAMESPACE -f deploy/llm-d.yaml
 #
 # Then call http://hagel-router:8080/v1/embeddings instead of http://hagel:8080/v1/embeddings. The router wants "model"
 # in the request.

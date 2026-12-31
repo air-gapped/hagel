@@ -1,7 +1,9 @@
 # Only for clusters with mixed CPUs that run Node Feature Discovery (it comes with NVIDIA's GPU operator):
-# keeps hagel on nodes that have what it needs.
+# keeps hagel on nodes that have what it needs: AVX2, FMA, F16C, BMI1, BMI2 and LZCNT.
+# Node Feature Discovery makes no labels for the last four by default, so only two are asked for. Every CPU with
+# AVX2 and FMA from Intel or AMD has the others too, and hagel checks all six itself when it starts.
 #
-#   kubectl patch deployment hagel -n NAMESPACE --patch-file nodes-with-avx2.yaml
+#   kubectl patch deployment hagel -n NAMESPACE --patch-file deploy/nodes-with-avx2.yaml
 spec:
   template:
     spec:

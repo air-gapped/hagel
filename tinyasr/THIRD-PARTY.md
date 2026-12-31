@@ -1,6 +1,6 @@
 # TinyASR
 
-The engine and converter adapt blood-stt at
+The engine and converter adapt [blood-stt](https://github.com/forktheseguys/blood-stt) at
 `5c70afacc55d8e1ecfcc932de71646c5c40f0d4b` under the Apache License 2.0.
 [NOTICE](NOTICE) credits the original port and its source. We changed the
 weight reader and packing, feature extraction, Zipformer and Zapformer,

@@ -2,7 +2,7 @@
 #
 #   kubectl apply -n NAMESPACE -f embeddinggemma-2/deploy.yaml
 #
-# The CPU must have AVX2, as nearly every server since 2015 has. Without it the pod stops at once and its log says so.
+# The CPU must have AVX2, FMA, F16C, BMI1, BMI2 and LZCNT, as nearly every server since 2015 has. Without them the pod stops at once and its log says so.
 apiVersion: apps/v1
 kind: Deployment
 metadata:

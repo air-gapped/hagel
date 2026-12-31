@@ -1,7 +1,7 @@
 # As many hagels as the queue needs. Apply after the program's Deployment. Needs KEDA but no Prometheus:
 # KEDA reads /metrics from every pod itself.
 #
-#   kubectl apply -n hagel -f 2-keda.yaml
+#   kubectl apply -n hagel -f deploy/keda.yaml
 #
 # Another namespace than hagel: change it in the two addresses below too.
 apiVersion: keda.sh/v1alpha1

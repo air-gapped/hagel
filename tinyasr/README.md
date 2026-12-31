@@ -24,7 +24,7 @@ A `prompt`, a temperature other than 0 and `stream` get status 400. Every answer
     curl http://127.0.0.1:8080/v1/audio/transcriptions -F file=@speech.wav \
       -F response_format=verbose_json -F 'timestamp_granularities[]=word'
 
-`verbose_json` gives `language`, `duration`, `segments` (`id`, `start`, `end`, `text`), `words` if you asked for them, and `unheard`. Times are seconds from the start.
+`verbose_json` gives `language`, `duration`, `segments` (`id`, `start`, `end`, `text`), `words` if you asked for them, and `unheard`. Times are seconds from the start. The words are as heard; `text` and the subtitles also have capitals and full stops.
 
 `unheard` lists where TinyASR heard a voice for at least 1.4 seconds but found no words, even after trying again. `"unheard":[{"start":5.92,"end":11.82}]` tells you to listen to that part yourself. Shorter gaps and wrong words are not marked.
 

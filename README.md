@@ -1,6 +1,6 @@
 # hagel
 
-One model, one file, one job. A hagel is a small program for Linux x86-64, written in Blood. The model is inside the program. It needs no libraries, plugins, other files or GPU. Start as many as you have CPU to spare.
+One program, one file, one job. A hagel is a small program for Linux x86-64, written in Blood. The model is inside the program, or the models: TinyASR holds many small ones. It needs no libraries, plugins, other files or GPU. Only whole films and MP3, M4A, Ogg and WebM sound need more, an [image with FFmpeg](docs/ffmpeg.md). Start as many as you have CPU to spare.
 
 *Hagel* is Swedish for hail. It is small and hard, and it comes in numbers.
 
@@ -12,7 +12,9 @@ One model, one file, one job. A hagel is a small program for Linux x86-64, writt
 
 ## Start
 
-You need Linux on x86-64, a CPU with AVX2 (nearly every server since 2015) and Podman or Docker. Nothing else is fetched, and no GPU or account is needed.
+You need Linux on x86-64, a CPU with AVX2, FMA, F16C, BMI1, BMI2 and LZCNT (nearly every server since 2015) and Podman or Docker. Nothing else is fetched, and no GPU or account is needed.
+
+Blood, the language, is pre-alpha by its own word. Its TLS is early and unaudited; hagel uses it only to fetch media over HTTPS, which is off until you [turn it on](docs/media.md).
 
 | Image | Size | Memory to give it |
 |---|---:|---:|
@@ -64,8 +66,8 @@ These are written for EmbeddingGemma 2, whose Deployment is called `hagel`.
 
 | File | What it does |
 |---|---|
-| [deploy/2-keda.yaml](deploy/2-keda.yaml) | Scales the number of pods to suit the queue, with KEDA |
-| [deploy/3-llm-d.yaml](deploy/3-llm-d.yaml) | Puts the [llm-d router](https://github.com/llm-d/llm-d-router) in front. It reads each pod's queue and may read the pods in its namespace. Release 1.1.0 lets only text through, no pictures, sound or video |
+| [deploy/keda.yaml](deploy/keda.yaml) | Scales the number of pods to suit the queue, with KEDA |
+| [deploy/llm-d.yaml](deploy/llm-d.yaml) | Puts the [llm-d router](https://github.com/llm-d/llm-d-router) in front. It reads each pod's queue and may read the pods in its namespace. Release 1.1.0 lets only text through, no pictures, sound or video |
 | [deploy/nodes-with-avx2.yaml](deploy/nodes-with-avx2.yaml) | Keeps hagel on nodes with AVX2, where some lack it |
 
 ## Settings
@@ -74,7 +76,7 @@ Give them as environment variables, for example `podman run -e BLOOD_THREADS=2 â
 
 | Setting | Default |
 |---|---|
-| `HAGEL_LISTEN` | `127.0.0.1` (the container sets `0.0.0.0`) |
+| `HAGEL_LISTEN`, one IPv4 address | `127.0.0.1` (the container sets `0.0.0.0`) |
 | `HAGEL_LISTEN_PORT` | `8080` |
 | `BLOOD_THREADS` | the CPUs it may use, including a container's CPU limit |
 
@@ -107,7 +109,7 @@ The log is JSON lines on standard output. It leaves out texts, pictures, sound a
 
 ## Build
 
-On Ubuntu 24.04 or newer, with git, curl, make, gcc, clang, lld and Podman, this makes a program's images from nothing and runs its quick tests. The [workflow](.github/workflows/images.yml) runs the same, and on a tag that begins with `v` it also pushes.
+On Ubuntu 24.04 or newer, with git, curl, make, gcc, clang, lld and Podman, this makes a program's images from nothing and runs its tests. The [workflow](.github/workflows/images.yml) runs the same, and on a tag that begins with `v` it also pushes.
 
     scripts/ci.sh PROGRAM
 

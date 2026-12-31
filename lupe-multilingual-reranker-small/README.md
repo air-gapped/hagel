@@ -34,6 +34,8 @@ Each result has its `index` in your list, from zero, and a `relevance_score` fro
 | Question and passage together | 512 tokens, three of them the model's own marks |
 | Calls waiting | 32, and 16 more for short ones |
 | Time in the queue | 30 seconds for short calls, 120 for long |
+| Answers | 64 MB together |
+| Open connections | 256 |
 
 A passage that is too long loses its end. The answer then has `truncation`, with how many were cut and at what length. A question that is too long gets status 400.
 
@@ -74,4 +76,4 @@ Differences of two or three can be chance. Lupe can only reorder what the search
 
 ## Build
 
-[The front page](../README.md#build) has the steps. Nobody publishes this model at eight bits, so `scripts/models.sh` fetches the maker's files and converts them. See the [model note](MODEL).
+[The front page](../README.md#build) has the steps. `scripts/models.sh` makes the eight-bit file from the maker's own. See the [model note](MODEL).

@@ -1,5 +1,7 @@
 All pictures, sounds and films here are made for this project. No private film, picture or recording is among them, whole or cut.
 
+known.json  ten answers from testdata/gemma2-goldens.json of embeddinggemma.c, https://github.com/QuixiAI/embeddinggemma.c
+            at 6f4c2e713ed1d71519334ce159c57f5e592f76e1, under the MIT licence in LICENSE-embeddinggemma.c
 pictures/   a drawn house and sun
 sound/      tones, noise and silence; the .f32 files are SoXR's answers for the noise at other rates
 video/      small films and stills of drawn shapes and flat colours, some with the index changed by hand
