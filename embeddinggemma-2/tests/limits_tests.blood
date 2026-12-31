@@ -325,9 +325,13 @@ test "work stops when the caller has hung up" {
     }
 }
 
-fn leave_big_answer_unread(port: u16) -> str needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
-    let unread_call = send_embeddings_call(port, body_with_texts(100))?
+fn leave_big_answer_unread(port: u16) -> str needs { std.sys.Net, std.sys.Clock, std.os.Libc } fails { std.sys.IoError } {
+    let unread_call = connect(port)?
     defer std.sys.Net.close_quiet(move unread_call)
+    // Without this the caller's kernel may take in the whole answer, and nothing is left to cut off.
+    std.os.set_option(unread_call, std.os.SOL_SOCKET, std.os.SO_RCVBUF, 4096) ?? ()
+    let big_body = body_with_texts(100)
+    send_text(unread_call, "${embeddings_head(big_body.len())}$big_body")
     pause_ms(300)
     let start_ns = std.sys.Clock.now()
     let second_big_call = send_embeddings_call(port, body_with_texts(100))?
