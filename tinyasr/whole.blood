@@ -221,13 +221,13 @@ fn finished(e: Engine, b: [u8], vad: tinyasr.vad.Vad, x: [f32], speech: [bool], 
 }
 
 // Deliver finished pieces in recording order, including their retries.
-fn transcribe(e: Engine, b: [u8], vad: tinyasr.vad.Vad, x: [f32], ps: [f32], lang: str, width: u64, call: hagel.Call, give: |u64, u64, [Word]| -> ()) needs { std.tasks.Tasks } {
+fn transcribe(e: Engine, b: [u8], vad: tinyasr.vad.Vad, x: [f32], ps: [f32], lang: str, width: u64, call: hagel.Call, give: |u64, u64, [Word]| -> ()) -> Vec<bool> needs { std.tasks.Tasks } {
     let (high, low) = voice_limits(e, lang)
     let speech = voiced(ps, high, low, x.len())
     let cuts = pieces(speech, 0, speech.len())
     let at = 0u64
     while at < cuts.len() {
-        if call.gone() { return }
+        if call.gone() { return speech }
         let to = std.num.min(at + width, cuts.len())
         let batch = std.tasks.par_map_dynamic(cuts[at..to], 1) { c => finished(e, b, vad, x, speech, lang, c.0, c.1, call) }
         for ws in batch {
@@ -235,6 +235,7 @@ fn transcribe(e: Engine, b: [u8], vad: tinyasr.vad.Vad, x: [f32], ps: [f32], lan
             at += 1
         }
     }
+    speech
 }
 
 // TinyLID's Silero ranges. Join 200 ms edges before concatenating them.
@@ -265,4 +266,17 @@ fn voice_clip(x: [f32], ps: [f32], limit: u64) -> Vec<f32> {
     }
     if clip.len() == 0 && short is .Some(range) { return x[range.0..std.num.min(range.1, range.0 + limit)].to_vec() }
     clip
+}
+
+// Pass 2 skips the provisional cuts used only to schedule retries.
+fn unheard(words: [Word], speech: [bool], duration: f64) -> Vec<(f64, f64)> {
+    let gaps: Vec<(f64, f64)> = []
+    for (_, a, b) in skipped(words, speech, 0, speech.len(), 2) {
+        let start = a.to_f64() / 25.0
+        let end = std.num.min(b.to_f64() / 25.0, duration)
+        let n = gaps.len()
+        if n > 0 && gaps[n - 1].1 == start { gaps[n - 1].1 = end }
+        else { gaps.push((start, end)) }
+    }
+    gaps
 }

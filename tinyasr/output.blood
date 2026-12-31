@@ -11,11 +11,11 @@ fn json_reply(move text: str) -> http.Response {
     http.Response.text(200, move text).with_content_type("application/json")
 }
 
-fn render(words: [Word], o: Options, duration: f64, l: tinyasr.langs.Lang) -> http.Response {
-    formatted(words, o, duration, l).with_header("Content-Language", o.lang)
+fn render(words: [Word], o: Options, duration: f64, l: tinyasr.langs.Lang, gaps: [(f64, f64)] = []) -> http.Response {
+    formatted(words, o, duration, l, gaps).with_header("Content-Language", o.lang)
 }
 
-fn formatted(words: [Word], o: Options, duration: f64, l: tinyasr.langs.Lang) -> http.Response {
+fn formatted(words: [Word], o: Options, duration: f64, l: tinyasr.langs.Lang, gaps: [(f64, f64)]) -> http.Response {
     let (text, offsets) = write_out(words, l)
     if o.format == "text" { return http.Response.text(200, text) }
     if o.format == "json" { return json_reply("{\"text\":${std.json.encode(text)}}") }
@@ -60,6 +60,11 @@ fn formatted(words: [Word], o: Options, duration: f64, l: tinyasr.langs.Lang) ->
         }
         out.push("]")
     }
-    out.push("}")
+    out.push(",\"unheard\":[")
+    for i in 0..gaps.len() {
+        if i > 0 { out.push(",") }
+        out.push("{\"start\":${gaps[i].0},\"end\":${gaps[i].1}}")
+    }
+    out.push("]}")
     json_reply(move out)
 }

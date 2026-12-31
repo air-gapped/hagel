@@ -126,18 +126,22 @@ fn answer(e: Engine, b: [u8], vad: tinyasr.vad.Vad, codes: Vec<str>, width: u64,
     if o.lang == "" { o.lang = guess.choose(x, ps) }
     let words: Vec<Word> = []
     let l = rules(e, o.lang)
-    transcribe(e, b, vad, x, ps, o.lang, width, call) { _a, _end, ws =>
+    let speech = transcribe(e, b, vad, x, ps, o.lang, width, call) { _a, _end, ws =>
         let n = words.len()
         for w in ws { words.push(w.clone()) }
         if ws.len() > 0 && (n == 0 || tinyasr.text.is_end(words[n - 1].text, l)) { words[n].text = tinyasr.text.cap(words[n].text) }
     }
     if call.gone() { return stopped(call) }
     let seconds = x.len().to_f64() / 16000.0
-    let reply = render(words, o, seconds, l)
+    let gaps = unheard(words, speech, seconds)
+    let reply = render(words, o, seconds, l, gaps)
     if hagel.answer_length(reply) > ANSWER {
         return hagel.Done { reply: hagel.refuse(413, hagel.wrong("the answer exceeds $ANSWER bytes. Split the recording.", "file")) }
     }
     let fields = ",\"seconds\":$seconds,\"language\":\"${o.lang}\",\"language_source\":\"$source\""
+    let lost = 0.0f64
+    for (start, end) in gaps { lost += end - start }
+    if lost > 0.0 { fields.push(",\"unheard_seconds\":$lost") }
     if o.unknown.len() > 0 { fields.push(",\"unknown_fields\":${std.json.encode(o.unknown.clone())}") }
     hagel.Done { reply: move reply, counts: [1, (x.len() + 15999) / 16000], fields }
 }

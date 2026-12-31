@@ -52,6 +52,15 @@ returns it as `language`. Each segment has only `id`, `start`,
 Times are seconds from the start. Only empty prompts, zero temperature
 and non-streaming calls are supported.
 
+`verbose_json` also returns `unheard`. Each entry marks a stretch where
+TinyASR detected at least 1.4 seconds of voice but found no words even
+after retries. Times run from the start of the recording and may include
+pauses. For example, `"unheard":[{"start":5.92,"end":11.82}]` tells you
+to listen again from 5.92 to 11.82 seconds. An empty list means no such
+gap was found. Shorter gaps and words transcribed incorrectly can go
+unmarked. The request log gives the total as `unheard_seconds` only
+when positive, without the transcript.
+
 ## Languages
 
 Omit `language` to let TinyLID choose the likeliest recogniser from up to

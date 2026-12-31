@@ -32,6 +32,10 @@ test "long gaps are split on the second pass as well" {
     for (_, a, b) in gaps { assert b - a <= 625 }
 }
 
+test "unheard speech in the last part of a recording" {
+    provide { hagel.DecoderHost, hagel.Ffmpeg, std.sys.Host, std.tasks.PoolTasks } { recordings([], "known/gone/more/pt.wav")? }
+}
+
 test "silence gives empty text" {
     provide { hagel.DecoderHost, hagel.Ffmpeg, std.sys.Host, std.tasks.PoolTasks } { recordings([("en","","")])? }
 }
@@ -75,7 +79,7 @@ fn missing_recording(path: str) -> bool needs { std.sys.Fs, std.sys.Stdio } fail
     true
 }
 
-fn recordings(files: [(str,str,str)]) needs { hagel.Decoder, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, std.test.Asserts } fails { std.sys.IoError, tinyasr.onnx.Wrong, tinyasr.tensors.Wrong, hagel.Wrong, std.json.Bad } {
+fn recordings(files: [(str,str,str)], missed: str = "") needs { hagel.Decoder, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, std.test.Asserts } fails { std.sys.IoError, tinyasr.onnx.Wrong, tinyasr.tensors.Wrong, hagel.Wrong, std.json.Bad } {
     let fd = std.sys.Fs.open("models/$MODEL_FILE", std.sys.OpenHow.Read)?
     defer std.sys.close_quiet(move fd)
     let map = std.sys.Fs.mmap_ro_fd(fd)?
@@ -94,6 +98,17 @@ fn recordings(files: [(str,str,str)]) needs { hagel.Decoder, std.sys.Fs, std.sys
     defer { let _ = std.sync.Mutex.into_inner(move held) }
     let conn = http.ConnId { slot: 1, gen: 1 }
     let call = hagel.Call.new(held, conn, 1)
+    if missed != "" && !missing_recording(missed)? {
+        let done = answer(engine, b, vad, codes, width, call, "multipart/form-data; boundary=a", upload(missed, "pt")?, guess)
+        held.with({ mut h => h.answers.clear() })
+        let .Text(s) = done.reply.body else { assert false; return }
+        let c = std.json.Cursor.new(s)
+        let gap = c.field("unheard")?.index(0)?
+        assert gap.field("start")?.as_f64()? == 5.92
+        assert gap.field("end")?.as_f64()? == c.field("duration")?.as_f64()?
+        let logged = "{\"request\":1${done.fields}}"
+        assert (std.json.Cursor.new(logged).field("unheard_seconds")?.as_f64()? - 5.9).abs() < 0.000001
+    }
     for (lang, id, first) in files {
         let path = if id != "" { "known/recordings/$lang/$id.wav" } else { "embeddinggemma-2/tests/sound/silence.flac" }
         if id != "" && missing_recording(path)? { return }
@@ -125,7 +140,12 @@ fn recordings(files: [(str,str,str)]) needs { hagel.Decoder, std.sys.Fs, std.sys
             held.with({ mut h => h.answers.clear() })
             assert done.reply.status == 200 && done.counts[0] == 1
             let .Text(s) = done.reply.body else { assert false; return }
-            if id == "" { assert s == "{\"text\":\"\"}"; return }
+            if id == "" {
+                assert !done.fields.contains("unheard_seconds")
+                if format == "json" { assert s == "{\"text\":\"\"}"; continue }
+                assert s.contains("\"unheard\":[]")
+                return
+            }
             answers.push(s)
         }
         let text = std.json.Cursor.new(answers[0]).field("text")?.as_str()?
@@ -245,4 +265,22 @@ test "a sentence continues in the next cue and a late full stop makes a cut" {
     let .Text(v) = render(ws, Options { format: "vtt", lang: "en" }, 14.0, tinyasr.langs.Lang.new("en")).body else { assert false; return }
     assert v.starts_with("WEBVTT\n\n00:00:00.000 --> 00:00:06.000\n")
     assert s == "1\n00:00:00,000 --> 00:00:06,000\nWord word word word word word\n\n2\n00:00:06,000 --> 00:00:11,000\nword word word word end.\n\n3\n00:00:11,000 --> 00:00:14,000\nword word word.\n\n"
+}
+
+test "unheard joins a gap crossing a piece boundary" {
+    let speech = Vec.filled<bool>(PIECE * 2, true)
+    assert unheard([], speech, 50.0) == [(0.0, 50.0)]
+}
+
+test "unheard ends at the recording even with a partial frame" {
+    let speech = Vec.filled<bool>(50, true)
+    let w = Word { text: "once", start: 0.0, end: 0.36, join: false }
+    assert unheard([w], speech, 1.99) == [(0.4, 1.99)]
+}
+
+test "unheard drops a gap filled by a retry" {
+    let speech = Vec.filled<bool>(SKIPPED, true)
+    assert unheard([], speech[..SKIPPED - 1], 1.36) == []
+    assert unheard([], speech, 1.4) == [(0.0, 1.4)]
+    assert unheard([word("recovered")], speech, 1.4) == []
 }
