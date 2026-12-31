@@ -3,14 +3,14 @@
 namespace tinyasr.vad
 
 pub const CHUNK_SAMPLES: u64 = 512
-const CONTEXT_SAMPLES: u64 = 64
-const HIDDEN: u64 = 128
-const WINDOW_SAMPLES: u64 = 256
-const HOP_SAMPLES: u64 = 128
-const BINS: u64 = WINDOW_SAMPLES / 2 + 1
-const CONV_SIZE: u64 = 3
+priv const CONTEXT_SAMPLES: u64 = 64
+priv const HIDDEN: u64 = 128
+pub const WINDOW_SAMPLES: u64 = 256
+pub const HOP_SAMPLES: u64 = 128
+priv const BINS: u64 = WINDOW_SAMPLES / 2 + 1
+pub const CONV_SIZE: u64 = 3
 
-struct Conv {
+pub struct Conv {
     weights: Matrix,
     bias: Vec<f32>,
     stride: u64,
@@ -36,7 +36,7 @@ pub fn State.new() -> State {
     State { hidden: Vec.filled<f32>(HIDDEN, 0.0), cell: Vec.filled<f32>(HIDDEN, 0.0), context: Vec.filled<f32>(CONTEXT_SAMPLES, 0.0) }
 }
 
-fn tensor_of_length(tensors: Map<str, Vec<f32>>, name: str, length: u64) -> Vec<f32> fails { tinyasr.onnx.Error } {
+priv fn tensor_of_length(tensors: Map<str, Vec<f32>>, name: str, length: u64) -> Vec<f32> fails { tinyasr.onnx.Error } {
     let .Some(values) = tensors.get_view_str(name) else {
         fail tinyasr.onnx.Error { message: "silero_vad.onnx: weights not found (Silero VAD v5 or v6 expected)" }
     }
@@ -137,15 +137,15 @@ pub fn three_frame_windows(image: [f32], frames: u64, channels: u64, frames_out:
     columns
 }
 
-fn push_all(mut target: Vec<f32>, values: [f32]) { for value in values { target.push(value) } }
+priv fn push_all(mut target: Vec<f32>, values: [f32]) { for value in values { target.push(value) } }
 
-fn sigmoid(x: f32) -> f32 { 1.0f32 / (1.0f32 + hagel.approximate_exp(-x)) }
+pub fn sigmoid(x: f32) -> f32 { 1.0f32 / (1.0f32 + hagel.approximate_exp(-x)) }
 
-struct Matrix { weights: Vec<f32>, outputs: u64, inputs: u64 }
+priv struct Matrix { weights: Vec<f32>, outputs: u64, inputs: u64 }
 
-fn Matrix.from_rows(weights: Vec<f32>, outputs: u64, inputs: u64) -> Matrix { Matrix { weights: weights.clone(), outputs, inputs } }
+priv fn Matrix.from_rows(weights: Vec<f32>, outputs: u64, inputs: u64) -> Matrix { Matrix { weights: weights.clone(), outputs, inputs } }
 
-fn Matrix.multiply(matrix: Matrix, input: [f32], rows: u64, bias: [f32]) -> Vec<f32> {
+priv fn Matrix.multiply(matrix: Matrix, input: [f32], rows: u64, bias: [f32]) -> Vec<f32> {
     let products = Vec.with_capacity<f32>(rows * matrix.outputs)
     for row in 0..rows {
         let input_row = input[row * matrix.inputs..(row + 1) * matrix.inputs]

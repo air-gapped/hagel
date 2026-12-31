@@ -2,19 +2,19 @@
 namespace tinyasr.fbank
 
 pub const BANDS: u64 = 80
-const WINDOW_SAMPLES: u64 = 400
-const HOP_SAMPLES: u64 = 160
-const SAMPLE_RATE_HERTZ: f64 = 16000.0
-const LOWEST_HERTZ: f64 = 20.0
-const HIGHEST_HERTZ: f64 = 7600.0
-const POVEY_EXPONENT: f64 = 0.85
-const PRE_EMPHASIS: f32 = 0.97
-const FFT_SIZE: u64 = 512
-const HALF_FFT_SIZE: u64 = FFT_SIZE / 2
-const SMALLEST_ENERGY: f32 = 0.00000011920929
-const FRAME_WORK: u64 = 20000
+pub const WINDOW_SAMPLES: u64 = 400
+pub const HOP_SAMPLES: u64 = 160
+priv const SAMPLE_RATE_HERTZ: f64 = 16000.0
+priv const LOWEST_HERTZ: f64 = 20.0
+priv const HIGHEST_HERTZ: f64 = 7600.0
+priv const POVEY_EXPONENT: f64 = 0.85
+priv const PRE_EMPHASIS: f32 = 0.97
+priv const FFT_SIZE: u64 = 512
+priv const HALF_FFT_SIZE: u64 = FFT_SIZE / 2
+priv const SMALLEST_ENERGY: f32 = 0.00000011920929
+priv const FRAME_WORK: u64 = 20000
 
-struct MelBand {
+priv struct MelBand {
     first_bin: u64,
     weights: Vec<f32>,
 }
@@ -25,9 +25,9 @@ pub struct Fbank {
     twiddles: Vec<f32>,
 }
 
-const PI: f64 = 3.141592653589793
+pub const PI: f64 = 3.141592653589793
 
-fn hertz_to_mel(hertz: f64) -> f64 { 1127.0 * (1.0 + hertz / 700.0).ln() }
+priv fn hertz_to_mel(hertz: f64) -> f64 { 1127.0 * (1.0 + hertz / 700.0).ln() }
 
 pub fn Fbank.new() -> Fbank {
     let window = Vec.new<f32>()
@@ -55,7 +55,7 @@ pub fn Fbank.new() -> Fbank {
     Fbank { window, bands, twiddles: fft_twiddles() }
 }
 
-pub fn fft_twiddles() -> Vec<f32> {
+priv fn fft_twiddles() -> Vec<f32> {
     let twiddles = Vec.new<f32>()
     for bin in 0..FFT_SIZE / 2 {
         let angle = -2.0 * PI * bin.to_f64() / FFT_SIZE.to_f64()
@@ -67,7 +67,7 @@ pub fn fft_twiddles() -> Vec<f32> {
 
 pub fn frame_count(samples: u64) -> u64 { (samples + HOP_SAMPLES / 2) / HOP_SAMPLES }
 
-fn Fbank.write_frame(fbank: Fbank, samples: [f32], offset: u64, frame: u64, mut out: [f32]) {
+priv fn Fbank.write_frame(fbank: Fbank, samples: [f32], offset: u64, frame: u64, mut out: [f32]) {
     let end = (offset + samples.len()).to_i64()
     let start = (frame * HOP_SAMPLES + HOP_SAMPLES / 2).to_i64() - (WINDOW_SAMPLES / 2).to_i64()
     let windowed: [f32; 400] = [0.0f32; 400]
@@ -111,7 +111,7 @@ pub fn Fbank.frames(fbank: Fbank, samples: [f32], offset: u64, first: u64, end: 
 }
 
 /// Even and odd samples share a complex FFT of half the length.
-fn power_spectrum_512(twiddles: [f32], mut re: [f32; 256], mut im: [f32; 256]) {
+priv fn power_spectrum_512(twiddles: [f32], mut re: [f32; 256], mut im: [f32; 256]) {
     let half = FFT_SIZE / 2
     let mirror: u64 = 0
     for i in 1..half {

@@ -3,7 +3,7 @@
 // and reuse those encoder rows for search if the speaker has finished.
 namespace tinyasr.model
 
-struct SentenceEndHead {
+pub struct SentenceEndHead {
     encoder: tinyasr.linear.Linear,
     positions: tinyasr.tensors.Vector,
     attention: tinyasr.linear.Linear,
@@ -13,7 +13,7 @@ struct SentenceEndHead {
     bias: f32,
 }
 
-const MAX_HEAD_FRAMES: u64 = 50
+priv const MAX_HEAD_FRAMES: u64 = 50
 
 pub fn Model.speaker_finished(model: Model, weights: [u8], encoded: [f32], frames: u64, lang: u64, should_stop: () -> bool) -> bool needs { std.tasks.Tasks } {
     let .Some(head) = model.end_head else { return false }
@@ -32,7 +32,7 @@ pub fn Model.speaker_finished(model: Model, weights: [u8], encoded: [f32], frame
     head.chance(weights, encoded[(frames - used_frames) * width..frames * width], used_frames, decoded) > 0.5
 }
 
-fn SentenceEndHead.chance(head: SentenceEndHead, weights: [u8], encoded: [f32], frames: u64, decoded: [f32]) -> f32 {
+priv fn SentenceEndHead.chance(head: SentenceEndHead, weights: [u8], encoded: [f32], frames: u64, decoded: [f32]) -> f32 {
     let rows = head.encoder.apply_here(weights, encoded, frames)
     gelu(mut rows)
     let width = rows.len() / frames
@@ -52,7 +52,7 @@ fn SentenceEndHead.chance(head: SentenceEndHead, weights: [u8], encoded: [f32], 
     tinyasr.num.sigmoid(head.final_output.apply_here(weights, output, 1)[0] + head.bias)
 }
 
-fn SentenceEndHead.load(tensors: tinyasr.tensors.Tensors, encoder_width: u64, decoder_width: u64) -> Option<SentenceEndHead> fails { tinyasr.tensors.Error } {
+pub fn SentenceEndHead.load(tensors: tinyasr.tensors.Tensors, encoder_width: u64, decoder_width: u64) -> Option<SentenceEndHead> fails { tinyasr.tensors.Error } {
     if !tensors.has("eou_head.e.0.weight") { return .None }
     let encoder = tensors.linear("eou_head.e.0", true, 0, encoder_width)?
     let width = encoder.outputs()

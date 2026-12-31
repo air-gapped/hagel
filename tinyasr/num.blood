@@ -3,11 +3,11 @@ namespace tinyasr.num
 
 pub const LANES: u64 = 8
 pub const ALL_BUT_SIGN: i32 = 0x7fff_ffff
-const MANTISSA_BITS: i32 = 23
-const EXPONENT_BIAS: f32 = 127.0
-const TWO_TO_23: f32 = 8388608.0
-const TWO_TO_23_BITS: i32 = 0x4b00_0000
-const LOG2_E: f32 = 1.4426950408889634
+priv const MANTISSA_BITS: i32 = 23
+priv const EXPONENT_BIAS: f32 = 127.0
+priv const TWO_TO_23: f32 = 8388608.0
+priv const TWO_TO_23_BITS: i32 = 0x4b00_0000
+priv const LOG2_E: f32 = 1.4426950408889634
 /// 1.5 * 2^23: adding it leaves a small number's nearest integer in the low bits.
 pub const ROUNDING_OFFSET: f32 = 12582912.0
 pub const ROUNDING_OFFSET_BITS: i32 = 0x4b40_0000
@@ -42,11 +42,11 @@ pub fn abs8(values: simd<f32, 8>) -> simd<f32, 8> {
 pub fn max8(a: simd<f32, 8>, b: simd<f32, 8>) -> simd<f32, 8> { std.simd.f32x8.select(a > b, a, b) }
 
 @inline(always)
-pub fn min8(a: simd<f32, 8>, b: simd<f32, 8>) -> simd<f32, 8> { std.simd.f32x8.select(a < b, a, b) }
+priv fn min8(a: simd<f32, 8>, b: simd<f32, 8>) -> simd<f32, 8> { std.simd.f32x8.select(a < b, a, b) }
 
 @inline(always)
 @overflow(wrap)
-pub fn exp8(x: simd<f32, 8>) -> simd<f32, 8> {
+priv fn exp8(x: simd<f32, 8>) -> simd<f32, 8> {
     let power = min8(max8(x * splat8(LOG2_E), splat8(-126.0)), splat8(126.0))
     let rounded = (power + splat8(ROUNDING_OFFSET)) - splat8(ROUNDING_OFFSET)
     let whole = std.simd.f32x8.select(rounded > power, rounded - splat8(1.0), rounded)
@@ -57,17 +57,17 @@ pub fn exp8(x: simd<f32, 8>) -> simd<f32, 8> {
 }
 
 @inline(always)
-pub fn sigmoid8(x: simd<f32, 8>) -> simd<f32, 8> { splat8(1.0) / (splat8(1.0) + exp8(-x)) }
+priv fn sigmoid8(x: simd<f32, 8>) -> simd<f32, 8> { splat8(1.0) / (splat8(1.0) + exp8(-x)) }
 
 @inline(always)
-pub fn tanh8(x: simd<f32, 8>) -> simd<f32, 8> {
+priv fn tanh8(x: simd<f32, 8>) -> simd<f32, 8> {
     splat8(1.0) - splat8(2.0) / (exp8(splat8(2.0) * x) + splat8(1.0))
 }
 
 /// ln(1 + exp(x)) using the x86 recognizer's odd series for ln.
 /// With 1 <= v <= 2 the exponent is either 0 or 1.
 @inline(always)
-pub fn softplus8(x: simd<f32, 8>) -> simd<f32, 8> {
+priv fn softplus8(x: simd<f32, 8>) -> simd<f32, 8> {
     let one_plus_exp = splat8(1.0) + exp8(-abs8(x))
     let above_root2 = one_plus_exp >= splat8(1.41421356)
     let mantissa = std.simd.f32x8.select(above_root2, one_plus_exp * splat8(0.5), one_plus_exp)
@@ -82,7 +82,7 @@ pub fn exp(x: f32) -> f32 { exp8(splat8(x)).lane(0) }
 pub fn sigmoid(x: f32) -> f32 { sigmoid8(splat8(x)).lane(0) }
 
 @inline(always)
-pub fn map_each(mut values: [f32], curve: simd<f32, 8> -> simd<f32, 8>) {
+priv fn map_each(mut values: [f32], curve: simd<f32, 8> -> simd<f32, 8>) {
     let count = values.len()
     let padded: [f32; 8] = [0.0f32; 8]
     let at: u64 = 0
@@ -101,7 +101,7 @@ pub fn map_each(mut values: [f32], curve: simd<f32, 8> -> simd<f32, 8>) {
 }
 
 @inline(never)
-pub fn swoosh(mut values: [f32], shift: f32, offset: f32) {
+priv fn swoosh(mut values: [f32], shift: f32, offset: f32) {
     let shift8 = splat8(shift)
     let offset8 = splat8(offset)
     map_each(mut values, { v => softplus8(v - shift8) - splat8(0.08) * v - offset8 })

@@ -7,17 +7,17 @@ pub struct Token {
     pub frame: u64,
 }
 
-enum Encoder {
+priv enum Encoder {
     Zipformer(tinyasr.zip.Zipformer)
     Zapformer(tinyasr.zap.Zapformer)
 }
 
-struct Output {
+priv struct Output {
     linear: tinyasr.linear.Linear,
     ids: Vec<u32>,
 }
 
-struct Lstm {
+pub struct Lstm {
     from_input: tinyasr.linear.Linear,
     from_hidden: tinyasr.linear.Linear,
     proj: tinyasr.linear.Linear,
@@ -25,7 +25,7 @@ struct Lstm {
     hidden: u64,
 }
 
-struct SecondConv {
+priv struct SecondConv {
     kernel: u64,
     depthwise_weights: tinyasr.tensors.Vector,
     depthwise_bias: tinyasr.tensors.Vector,
@@ -57,24 +57,24 @@ pub struct Model {
     pub voice_off: f32,
 }
 
-const CONV_GROUP: u64 = 4
-const DEFAULT_VOICE_ON: f32 = 0.5
-const DEFAULT_VOICE_OFF: f32 = 0.35
-const VOICE_OFF_SHARE: f32 = 0.7
-const MAX_TOKENS_PER_FRAME: u64 = 3
+priv const CONV_GROUP: u64 = 4
+pub const DEFAULT_VOICE_ON: f32 = 0.5
+pub const DEFAULT_VOICE_OFF: f32 = 0.35
+priv const VOICE_OFF_SHARE: f32 = 0.7
+priv const MAX_TOKENS_PER_FRAME: u64 = 3
 /// A text this much less likely than the best one never came back.
-const GIVE_UP_MARGIN: f32 = 8.0
+priv const GIVE_UP_MARGIN: f32 = 8.0
 /// ln 0.999
-const SURE_BLANK: f32 = -0.001
-const MAX_DURATION_FRAMES: u64 = 16
-const MAX_TOKENS_WITHOUT_ADVANCE: u64 = 5
+priv const SURE_BLANK: f32 = -0.001
+priv const MAX_DURATION_FRAMES: u64 = 16
+priv const MAX_TOKENS_WITHOUT_ADVANCE: u64 = 5
 
-const FRAMES_BETWEEN_STOP_CHECKS: u64 = 16
-const MAX_KEPT_TOKEN_PRODUCTS: u64 = 64
-const OUTPUTS_AT_ONCE: u64 = 32
-const MIN_FEATURE_FRAMES: u64 = 16
+priv const FRAMES_BETWEEN_STOP_CHECKS: u64 = 16
+priv const MAX_KEPT_TOKEN_PRODUCTS: u64 = 64
+priv const OUTPUTS_AT_ONCE: u64 = 32
+pub const MIN_FEATURE_FRAMES: u64 = 16
 
-struct Memory {
+priv struct Memory {
     context: Vec<u32>,
     decoded: Vec<f32>,
     hidden: Vec<f32>,
@@ -82,7 +82,7 @@ struct Memory {
     language: u64,
 }
 
-fn Model.new_memory(model: Model, weights: [u8], language: u64) -> Memory {
+priv fn Model.new_memory(model: Model, weights: [u8], language: u64) -> Memory {
     let width = if model.lstm is .Some(layer) { layer.hidden } else { 0 }
     let memory = Memory { context: Vec.filled<u32>(model.context_length, 0), decoded: Vec.new(), hidden: Vec.filled<f32>(width, 0.0), cell: Vec.filled<f32>(width, 0.0), language }
     // the LSTM learned to start from a blank
@@ -91,7 +91,7 @@ fn Model.new_memory(model: Model, weights: [u8], language: u64) -> Memory {
     memory
 }
 
-fn Model.token_vector(model: Model, weights: [u8], id: u32) -> Vec<f32> {
+pub fn Model.token_vector(model: Model, weights: [u8], id: u32) -> Vec<f32> {
     let width = model.decoder_width
     let row_at = id.to_u64() * width
     let scale = hagel.read_f32(weights, model.embedding_scales_at + 4 * id.to_u64())
@@ -100,13 +100,13 @@ fn Model.token_vector(model: Model, weights: [u8], id: u32) -> Vec<f32> {
     vector
 }
 
-fn Lstm.step(layer: Lstm, weights: [u8], input: [f32], mut hidden: Vec<f32>, mut cell: Vec<f32>) {
+pub fn Lstm.step(layer: Lstm, weights: [u8], input: [f32], mut hidden: Vec<f32>, mut cell: Vec<f32>) {
     let gates = layer.from_input.apply_here(weights, input, 1)
     hagel.add_to(mut gates, layer.from_hidden.apply_here(weights, hidden, 1))
     lstm_step(mut gates, mut hidden, mut cell)
 }
 
-fn Model.context_vector(model: Model, weights: [u8], context: [u32]) -> Vec<f32> {
+pub fn Model.context_vector(model: Model, weights: [u8], context: [u32]) -> Vec<f32> {
     let width = model.decoder_width
     let length = model.context_length
     let rows = Vec.with_capacity<f32>(length * width)
@@ -139,7 +139,7 @@ pub fn interleave_groups_of_four(weights: [f32], channels: u64, taps: u64) -> Ve
     out
 }
 
-fn grouped_conv_relu(weights: [u8], rows: [f32], channels: u64, taps: u64) -> Vec<f32> {
+priv fn grouped_conv_relu(weights: [u8], rows: [f32], channels: u64, taps: u64) -> Vec<f32> {
     let out = Vec.filled<f32>(channels, 0.0)
     for group in 0..channels / 4 {
         let group_weights = weights[group * 64 * taps..(group + 1) * 64 * taps]
@@ -152,30 +152,30 @@ fn grouped_conv_relu(weights: [u8], rows: [f32], channels: u64, taps: u64) -> Ve
     out
 }
 
-fn Model.run_decoder(model: Model, weights: [u8], context: [u32], hidden: [f32], language: u64) -> Vec<f32> {
+priv fn Model.run_decoder(model: Model, weights: [u8], context: [u32], hidden: [f32], language: u64) -> Vec<f32> {
     let decoded = model.context_vector(weights, context)
     if model.lstm is .Some(layer) { tinyasr.num.add_scaled(mut decoded, layer.gate, layer.proj.apply_here(weights, hidden, 1)) }
     if language < model.decoder_language.len() { hagel.add_to(mut decoded, model.decoder_language[language].to_floats(weights)) }
     model.joiner_decoder.apply_here(weights, decoded, 1)
 }
 
-fn Model.add_token(model: Model, weights: [u8], mut memory: Memory, id: u32) {
+priv fn Model.add_token(model: Model, weights: [u8], mut memory: Memory, id: u32) {
     memory.slide_context(id)
     if model.lstm is .Some(layer) { layer.step(weights, model.token_vector(weights, id), mut memory.hidden, mut memory.cell) }
     memory.decoded = model.run_decoder(weights, memory.context, memory.hidden, memory.language)
 }
 
-fn Memory.slide_context(mut memory: Memory, id: u32) {
+priv fn Memory.slide_context(mut memory: Memory, id: u32) {
     memory.context.push(id)
     memory.context.drop_front(1)
 }
 
-struct TokenProducts {
+priv struct TokenProducts {
     ids: Vec<u32>,
     rows: Vec<Vec<f32>>,
 }
 
-fn Model.add_waiting_tokens(model: Model, weights: [u8], mut hypotheses: Vec<Hypothesis>, mut seen: TokenProducts) {
+priv fn Model.add_waiting_tokens(model: Model, weights: [u8], mut hypotheses: Vec<Hypothesis>, mut seen: TokenProducts) {
     let waiting = Vec.new<u64>()
     for i in 0..hypotheses.len() { if hypotheses[i].has_waiting_token { waiting.push(i) } }
     let count = waiting.len()
@@ -212,7 +212,7 @@ fn Model.add_waiting_tokens(model: Model, weights: [u8], mut hypotheses: Vec<Hyp
     for row in 0..count { hypotheses[waiting[row]].memory.decoded = projected[row * projected_width..(row + 1) * projected_width].to_vec() }
 }
 
-fn TokenProducts.find_or_compute(mut seen: TokenProducts, weights: [u8], model: Model, layer: Lstm, id: u32) -> Vec<f32> {
+priv fn TokenProducts.find_or_compute(mut seen: TokenProducts, weights: [u8], model: Model, layer: Lstm, id: u32) -> Vec<f32> {
     for i in 0..seen.ids.len() { if seen.ids[i] == id { return seen.rows[i].clone() } }
     if seen.ids.len() == MAX_KEPT_TOKEN_PRODUCTS {
         seen.ids.drop_front(1)
@@ -224,14 +224,14 @@ fn TokenProducts.find_or_compute(mut seen: TokenProducts, weights: [u8], model: 
     row
 }
 
-struct Hypothesis {
+priv struct Hypothesis {
     memory: Memory,
     log_probability: f32,
     tokens: Vec<Token>,
     has_waiting_token: bool,
 }
 
-fn joiner_inputs(encoded: [f32], hypotheses: [Hypothesis]) -> Vec<f32> {
+priv fn joiner_inputs(encoded: [f32], hypotheses: [Hypothesis]) -> Vec<f32> {
     let joined = Vec.with_capacity<f32>(encoded.len() * hypotheses.len())
     for hypothesis in hypotheses {
         let at = joined.len()
@@ -242,13 +242,13 @@ fn joiner_inputs(encoded: [f32], hypotheses: [Hypothesis]) -> Vec<f32> {
     joined
 }
 
-fn first_largest_from(values: [f32], first: u64) -> u64 {
+priv fn first_largest_from(values: [f32], first: u64) -> u64 {
     let best = first
     for j in first..values.len() { if values[j] > values[best] { best = j } }
     best
 }
 
-fn Model.greedy_search(model: Model, weights: [u8], should_stop: () -> bool, encoded: [f32], frames: u64, language: u64) -> Vec<Token> needs { std.tasks.Tasks } {
+pub fn Model.greedy_search(model: Model, weights: [u8], should_stop: () -> bool, encoded: [f32], frames: u64, language: u64) -> Vec<Token> needs { std.tasks.Tasks } {
     let memory = model.new_memory(weights, language)
     let still_tokens = 0u64
     let projected = model.joiner_encoder.apply_parallel(weights, encoded, frames)
@@ -288,7 +288,7 @@ fn Model.greedy_search(model: Model, weights: [u8], should_stop: () -> bool, enc
 }
 
 @derive(Copy)
-struct Choice {
+priv struct Choice {
     score: f32,
     hypothesis: u64,
     duration_frames: u64 = 0,
@@ -296,7 +296,7 @@ struct Choice {
     token_log_probability: f32,
 }
 
-fn merge_or_push(mut hypotheses: Vec<Hypothesis>, move hypothesis: Hypothesis) {
+priv fn merge_or_push(mut hypotheses: Vec<Hypothesis>, move hypothesis: Hypothesis) {
     for i in 0..hypotheses.len() {
         if same_tokens(hypotheses[i].tokens, hypothesis.tokens) {
             let larger = hypotheses[i].log_probability.max(hypothesis.log_probability)
@@ -308,13 +308,13 @@ fn merge_or_push(mut hypotheses: Vec<Hypothesis>, move hypothesis: Hypothesis) {
     hypotheses.push(hypothesis)
 }
 
-fn same_tokens(a: [Token], b: [Token]) -> bool {
+priv fn same_tokens(a: [Token], b: [Token]) -> bool {
     if a.len() != b.len() { return false }
     for i in 0..a.len() { if a[i].id != b[i].id { return false } }
     true
 }
 
-fn Hypothesis.extended(hypothesis: Hypothesis, choice: Choice, id: u32, frame: u64) -> Hypothesis {
+priv fn Hypothesis.extended(hypothesis: Hypothesis, choice: Choice, id: u32, frame: u64) -> Hypothesis {
     let next = Hypothesis { memory: hypothesis.memory.clone(), log_probability: choice.score, tokens: hypothesis.tokens.clone(), has_waiting_token: hypothesis.has_waiting_token }
     if id != 0 {
         next.tokens.push(Token { id, frame })
@@ -323,7 +323,7 @@ fn Hypothesis.extended(hypothesis: Hypothesis, choice: Choice, id: u32, frame: u
     next
 }
 
-fn insert_if_among_best(mut best: Vec<Choice>, choice: Choice, max_kept: u64) {
+priv fn insert_if_among_best(mut best: Vec<Choice>, choice: Choice, max_kept: u64) {
     if best.len() == max_kept {
         if !(choice.score > best[max_kept - 1].score) { return }
         best.truncate(max_kept - 1)
@@ -337,12 +337,12 @@ fn insert_if_among_best(mut best: Vec<Choice>, choice: Choice, max_kept: u64) {
     best[i] = choice
 }
 
-fn blank_output(ids: [u32]) -> u64 {
+priv fn blank_output(ids: [u32]) -> u64 {
     for output in 0..ids.len() { if ids[output] == 0 { return output } }
     0
 }
 
-fn insert_outputs_among_best(mut best: Vec<Choice>, logits: [f32], log_sum: f32, log_probability: f32, hypothesis: u64, max_kept: u64) {
+priv fn insert_outputs_among_best(mut best: Vec<Choice>, logits: [f32], log_sum: f32, log_probability: f32, hypothesis: u64, max_kept: u64) {
     let start: u64 = 0
     while start < logits.len() {
         let end = std.num.min(start + OUTPUTS_AT_ONCE, logits.len())
@@ -355,7 +355,7 @@ fn insert_outputs_among_best(mut best: Vec<Choice>, logits: [f32], log_sum: f32,
     }
 }
 
-fn Model.beam_search_by_frame(model: Model, weights: [u8], should_stop: () -> bool, encoded: [f32], frames: u64, language: u64, beam_width: u64) -> Vec<Token> needs { std.tasks.Tasks } {
+priv fn Model.beam_search_by_frame(model: Model, weights: [u8], should_stop: () -> bool, encoded: [f32], frames: u64, language: u64, beam_width: u64) -> Vec<Token> needs { std.tasks.Tasks } {
     let projected = model.joiner_encoder.apply_parallel(weights, encoded, frames)
     let width = model.joiner_encoder.outputs()
     let hypotheses = Vec.new<Hypothesis>()
@@ -389,21 +389,21 @@ fn Model.beam_search_by_frame(model: Model, weights: [u8], should_stop: () -> bo
     likeliest_tokens(hypotheses)
 }
 
-fn likeliest_tokens(hypotheses: [Hypothesis]) -> Vec<Token> {
+priv fn likeliest_tokens(hypotheses: [Hypothesis]) -> Vec<Token> {
     if hypotheses.len() == 0 { return Vec.new() }
     let best: u64 = 0
     for i in 1..hypotheses.len() { if hypotheses[i].log_probability >= hypotheses[best].log_probability { best = i } }
     hypotheses[best].tokens.clone()
 }
 
-fn log_softmax(logits: [f32]) -> Vec<f32> {
+priv fn log_softmax(logits: [f32]) -> Vec<f32> {
     let log_sum = tinyasr.num.log_sum_exp(logits, tinyasr.num.largest(logits))
     let log_probabilities = Vec.with_capacity<f32>(logits.len())
     for logit in logits { log_probabilities.push(logit - log_sum) }
     log_probabilities
 }
 
-fn Model.beam_search_by_duration(model: Model, weights: [u8], should_stop: () -> bool, duration_head: tinyasr.linear.Linear, encoded: [f32], frames: u64, language: u64, beam_width: u64) -> Vec<Token> needs { std.tasks.Tasks } {
+priv fn Model.beam_search_by_duration(model: Model, weights: [u8], should_stop: () -> bool, duration_head: tinyasr.linear.Linear, encoded: [f32], frames: u64, language: u64, beam_width: u64) -> Vec<Token> needs { std.tasks.Tasks } {
     if frames == 0 { return Vec.new() }
     let projected = model.joiner_encoder.apply_parallel(weights, encoded, frames)
     let width = model.joiner_encoder.outputs()
@@ -494,7 +494,7 @@ pub fn Model.beam_search(model: Model, weights: [u8], should_stop: () -> bool, e
     model.beam_search_by_frame(weights, should_stop, encoded, frames, language, beam_width)
 }
 
-fn Lstm.load(tensors: tinyasr.tensors.Tensors, width: u64) -> Option<Lstm> fails { tinyasr.tensors.Error } {
+priv fn Lstm.load(tensors: tinyasr.tensors.Tensors, width: u64) -> Option<Lstm> fails { tinyasr.tensors.Error } {
     if !tensors.has("decoder.lstm.weight_ih_l0") { return .None }
     let (gates_width, _) = tensors.rows_and_cols("decoder.lstm.bias_hh_l0")?
     let hidden = gates_width / 4
@@ -509,7 +509,7 @@ fn Lstm.load(tensors: tinyasr.tensors.Tensors, width: u64) -> Option<Lstm> fails
     })
 }
 
-fn SecondConv.load(tensors: tinyasr.tensors.Tensors, kernel: u64, width: u64) -> Option<SecondConv> fails { tinyasr.tensors.Error } {
+priv fn SecondConv.load(tensors: tinyasr.tensors.Tensors, kernel: u64, width: u64) -> Option<SecondConv> fails { tinyasr.tensors.Error } {
     if kernel < 2 { return .None }
     .Some(SecondConv {
         kernel,
@@ -543,14 +543,14 @@ pub fn writable_tokens(langs: [tinyasr.langs.Lang], pieces: [str], language: u64
     ids
 }
 
-pub fn threshold(tensors: tinyasr.tensors.Tensors, name: str) -> Option<f32> fails { tinyasr.tensors.Error } {
+priv fn threshold(tensors: tinyasr.tensors.Tensors, name: str) -> Option<f32> fails { tinyasr.tensors.Error } {
     let .Some(text) = tensors.texts.lookup_str(name) else { return .None }
     let value = std.num.parse_f64(text) catch { _ => fail tinyasr.tensors.Error { message: "model file: a threshold is not a number" } }
     if !(value >= 0.0 && value <= 1.0) { fail tinyasr.tensors.Error { message: "model file: a threshold is out of range" } }
     .Some(value.to_f32())
 }
 
-fn language_vectors(tensors: tinyasr.tensors.Tensors, name: str, languages: u64, width: u64) -> Vec<tinyasr.tensors.Vector> fails { tinyasr.tensors.Error } {
+priv fn language_vectors(tensors: tinyasr.tensors.Tensors, name: str, languages: u64, width: u64) -> Vec<tinyasr.tensors.Vector> fails { tinyasr.tensors.Error } {
     let (count, _) = tensors.rows_and_cols(name)?
     if count < languages * width { fail tinyasr.tensors.wrong_shape() }
     let table = tensors.vector(name, count)?
@@ -629,7 +629,7 @@ pub fn Model.load(tensors: tinyasr.tensors.Tensors) -> Model fails { tinyasr.ten
     }
 }
 
-fn lstm_step(mut gates: [f32], mut hidden: [f32], mut cell: [f32]) {
+pub fn lstm_step(mut gates: [f32], mut hidden: [f32], mut cell: [f32]) {
     let width = hidden.len()
     tinyasr.num.sigmoid_each(mut gates[0..2 * width])
     tinyasr.num.tanh_each(mut gates[2 * width..3 * width])

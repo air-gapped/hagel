@@ -2,58 +2,58 @@
 // The pinned TinyLID v1 network uses the recognisers' int4 and float kernels.
 namespace tinyasr
 
-const FINDER_WIDTH: u64 = 384
-const FINDER_LABELS: u64 = 79
-const HEADS: u64 = 6
-const HEAD_WIDTH: u64 = 64
-const BLOCKS: u64 = 4
-const WIDE_WIDTH: u64 = 1536
-const MEL_BANDS: u64 = 80
-const WEIGHTS_PER_SCALE: u64 = 32
-const FRAME_STEP_SAMPLES: u64 = 320
-const QUERY_ROWS_AT_ONCE: u64 = 64
-const GELU_COEFFICIENT: f32 = 1.453152
-const EPSILON: f32 = 0.00001
-const ATTENTION_SCALE: f32 = 0.125
-struct LayerNorm { scale: Vec<f32>, bias: Vec<f32> }
-struct TransformerBlock {
+priv const FINDER_WIDTH: u64 = 384
+priv const FINDER_LABELS: u64 = 79
+priv const HEADS: u64 = 6
+priv const HEAD_WIDTH: u64 = 64
+priv const BLOCKS: u64 = 4
+priv const WIDE_WIDTH: u64 = 1536
+priv const MEL_BANDS: u64 = 80
+priv const WEIGHTS_PER_SCALE: u64 = 32
+priv const FRAME_STEP_SAMPLES: u64 = 320
+priv const QUERY_ROWS_AT_ONCE: u64 = 64
+priv const GELU_COEFFICIENT: f32 = 1.453152
+priv const EPSILON: f32 = 0.00001
+priv const ATTENTION_SCALE: f32 = 0.125
+priv struct LayerNorm { scale: Vec<f32>, bias: Vec<f32> }
+priv struct TransformerBlock {
     first_norm: LayerNorm, queries: tinyasr.linear.Linear, keys: tinyasr.linear.Linear, values: tinyasr.linear.Linear,
     output: tinyasr.linear.Linear, second_norm: LayerNorm, widen: tinyasr.linear.Linear, narrow: tinyasr.linear.Linear
 }
-struct LanguageFinder {
+pub struct LanguageFinder {
     labels: Vec<str>, weights: Vec<u8>, mel: tinyasr.linear.FloatMatrix,
     front: tinyasr.linear.Linear, stride: tinyasr.linear.Linear, layers: Vec<TransformerBlock>,
     last_norm: LayerNorm, pool_weights: Vec<f32>, pool_bias: f32, pooled_norm: LayerNorm, head: tinyasr.linear.Linear
 }
 
-struct ModelReader { reader: tinyasr.tensors.Reader, weights: Vec<u8> }
+priv struct ModelReader { reader: tinyasr.tensors.Reader, weights: Vec<u8> }
 
-fn ModelReader.read_floats(mut loader: ModelReader, file: [u8], count: u64) -> Vec<f32> fails { tinyasr.tensors.Error } {
+priv fn ModelReader.read_floats(mut loader: ModelReader, file: [u8], count: u64) -> Vec<f32> fails { tinyasr.tensors.Error } {
     let start = loader.reader.advance(file, count * 4)?
     let values = Vec.with_capacity<f32>(count)
     for i in 0..count { values.push(hagel.read_f32(file, start + i * 4)) }
     values
 }
 
-fn ModelReader.read_expected_shape(mut loader: ModelReader, file: [u8], rows: u64, columns: u64, group: u64) fails { tinyasr.tensors.Error } {
+priv fn ModelReader.read_expected_shape(mut loader: ModelReader, file: [u8], rows: u64, columns: u64, group: u64) fails { tinyasr.tensors.Error } {
     let kind = loader.reader.read_byte(file)?
     if loader.reader.read_u32(file)? != rows || loader.reader.read_u32(file)? != columns || (if group == 0 { kind != 0 } else { kind != 1 || loader.reader.read_u32(file)? != group }) {
         fail tinyasr.tensors.wrong_shape()
     }
 }
 
-fn ModelReader.read_vector(mut loader: ModelReader, file: [u8], length: u64) -> Vec<f32> fails { tinyasr.tensors.Error } {
+priv fn ModelReader.read_vector(mut loader: ModelReader, file: [u8], length: u64) -> Vec<f32> fails { tinyasr.tensors.Error } {
     loader.read_expected_shape(file, length, 1, 0)?
     loader.read_floats(file, length)?
 }
 
-fn ModelReader.read_norm(mut loader: ModelReader, file: [u8]) -> LayerNorm fails { tinyasr.tensors.Error } {
+priv fn ModelReader.read_norm(mut loader: ModelReader, file: [u8]) -> LayerNorm fails { tinyasr.tensors.Error } {
     LayerNorm { scale: loader.read_vector(file, FINDER_WIDTH)?, bias: loader.read_vector(file, FINDER_WIDTH)? }
 }
 
 // Reorder groups of 32 for four_rows_by_panel. Four successive pairs of nibbles
 // go in separate panels, with four bytes per output in each panel.
-fn ModelReader.read_linear(mut loader: ModelReader, file: [u8], outputs: u64, inputs: u64, bias: bool = true, scale: f32 = 1.0) -> tinyasr.linear.Linear fails { tinyasr.tensors.Error } {
+priv fn ModelReader.read_linear(mut loader: ModelReader, file: [u8], outputs: u64, inputs: u64, bias: bool = true, scale: f32 = 1.0) -> tinyasr.linear.Linear fails { tinyasr.tensors.Error } {
     let group = if inputs == 3 * MEL_BANDS { 3 * MEL_BANDS } else { WEIGHTS_PER_SCALE }
     loader.read_expected_shape(file, outputs, inputs, group)?
     let groups = inputs / group
@@ -94,7 +94,7 @@ fn ModelReader.read_linear(mut loader: ModelReader, file: [u8], outputs: u64, in
     tinyasr.linear.Linear { weight: .Int(quant), bias: tinyasr.tensors.Vector { at: bias_at, length: if bias { outputs } else { 0 } } }
 }
 
-fn LanguageFinder.load(file: [u8]) -> LanguageFinder fails { tinyasr.tensors.Error } {
+pub fn LanguageFinder.load(file: [u8]) -> LanguageFinder fails { tinyasr.tensors.Error } {
     let loader = ModelReader { reader: tinyasr.tensors.Reader { at: 0 }, weights: Vec.with_capacity<u8>(5_000_000) }
     for expected in [0x44494c54u64, 1, MEL_BANDS, FINDER_WIDTH, HEADS, BLOCKS, FINDER_LABELS, WIDE_WIDTH, WIDE_WIDTH, WIDE_WIDTH, WIDE_WIDTH] {
         if loader.reader.read_u32(file)? != expected { fail tinyasr.tensors.Error { message: "expected the pinned TinyLID v1 model" } }
@@ -134,7 +134,7 @@ fn LanguageFinder.load(file: [u8]) -> LanguageFinder fails { tinyasr.tensors.Err
     LanguageFinder { labels, weights: loader.weights, mel, front, stride, layers, last_norm, pool_weights, pool_bias, pooled_norm, head }
 }
 
-fn LayerNorm.apply(norm: LayerNorm, mut rows: [f32]) {
+priv fn LayerNorm.apply(norm: LayerNorm, mut rows: [f32]) {
     let factor = 1.0f32 / FINDER_WIDTH.to_f32()
     for row in 0..rows.len() / FINDER_WIDTH {
         let start = row * FINDER_WIDTH
@@ -149,7 +149,7 @@ fn LayerNorm.apply(norm: LayerNorm, mut rows: [f32]) {
     }
 }
 
-fn multi_head_attention(queries: [f32], keys: [f32], values: [f32], frames: u64) -> Vec<f32> needs { std.tasks.Tasks } {
+priv fn multi_head_attention(queries: [f32], keys: [f32], values: [f32], frames: u64) -> Vec<f32> needs { std.tasks.Tasks } {
     let heads = std.tasks.par_map_dynamic([0u64, 64, 128, 192, 256, 320], 1) { head_at =>
         let key_rows = tinyasr.linear.FloatMatrix.from_rows_at(keys, FINDER_WIDTH, head_at, frames, HEAD_WIDTH)
         let value_columns = tinyasr.linear.FloatMatrix.from_cols_at(values, FINDER_WIDTH, head_at, frames, HEAD_WIDTH)
@@ -179,7 +179,7 @@ fn multi_head_attention(queries: [f32], keys: [f32], values: [f32], frames: u64)
     joined
 }
 
-fn TransformerBlock.forward(block: TransformerBlock, weights: [u8], mut rows: [f32], frames: u64) needs { std.tasks.Tasks } {
+priv fn TransformerBlock.forward(block: TransformerBlock, weights: [u8], mut rows: [f32], frames: u64) needs { std.tasks.Tasks } {
     let normed = rows.to_vec()
     block.first_norm.apply(mut normed)
     let mixed = multi_head_attention(block.queries.apply_parallel(weights, normed, frames), block.keys.apply_parallel(weights, normed, frames), block.values.apply_parallel(weights, normed, frames), frames)
@@ -191,7 +191,7 @@ fn TransformerBlock.forward(block: TransformerBlock, weights: [u8], mut rows: [f
     hagel.add_to(mut rows, block.narrow.apply_parallel(weights, widened, frames))
 }
 
-fn LanguageFinder.language_chances(finder: LanguageFinder, sound: [f32]) -> Vec<f32> needs { std.tasks.Tasks } {
+pub fn LanguageFinder.language_chances(finder: LanguageFinder, sound: [f32]) -> Vec<f32> needs { std.tasks.Tasks } {
     let frames = std.num.max(1, (sound.len() + FRAME_STEP_SAMPLES - 1) / FRAME_STEP_SAMPLES)
     let mel = finder.mel_features(sound, 2 * frames)
     let halfway = finder.front.apply_parallel(finder.weights, tinyasr.vad.three_frame_windows(mel, 2 * frames, MEL_BANDS, 2 * frames, 1), 2 * frames)
@@ -224,7 +224,7 @@ fn LanguageFinder.language_chances(finder: LanguageFinder, sound: [f32]) -> Vec<
     chances
 }
 
-fn LanguageFinder.likeliest(finder: LanguageFinder, chances: [f32], choices: [str]) -> (str, f32) {
+pub fn LanguageFinder.likeliest(finder: LanguageFinder, chances: [f32], choices: [str]) -> (str, f32) {
     // Spelling variants share a spoken label. Prefer the first listed.
     let best = choices[0].clone()
     let best_chance = -1.0f32

@@ -3,30 +3,30 @@
 namespace tinyasr
 
 pub struct Word { pub text: str, pub start_seconds: f64, pub end_seconds: f64, pub joins_previous: bool }
-const RECOGNIZERS: u64 = 38
-const BANKS_PER_RECOGNIZER: u64 = 3
-const QUIET_TAIL_SAMPLES: u64 = 12800
-const BEAM_WIDTH: u64 = 4
-const FIXED_WORK_MIB: u64 = 16
-const WORK_MIB_PER_SECOND: u64 = 8
-const FRAME_SECONDS: f64 = 0.04
-const QUIET_LEAD_FRAMES: u64 = 25
-const QUIET_EDGE_FRAMES: u64 = 20
-const PAUSE_FRAMES: u64 = 12
-const LOOK_AHEAD_FRAMES: u64 = 6
-const MAX_SEARCH_FRAMES: u64 = 500
-const SENTENCE_QUIET_FRAMES: u64 = 75
-const REPLAY_FRAMES_AFTER_GAP: u64 = 100
-const REPLAY_FRAMES_AFTER_SENTENCE: u64 = 25
+priv const RECOGNIZERS: u64 = 38
+priv const BANKS_PER_RECOGNIZER: u64 = 3
+priv const QUIET_TAIL_SAMPLES: u64 = 12800
+priv const BEAM_WIDTH: u64 = 4
+priv const FIXED_WORK_MIB: u64 = 16
+priv const WORK_MIB_PER_SECOND: u64 = 8
+pub const FRAME_SECONDS: f64 = 0.04
+priv const QUIET_LEAD_FRAMES: u64 = 25
+priv const QUIET_EDGE_FRAMES: u64 = 20
+priv const PAUSE_FRAMES: u64 = 12
+priv const LOOK_AHEAD_FRAMES: u64 = 6
+priv const MAX_SEARCH_FRAMES: u64 = 500
+priv const SENTENCE_QUIET_FRAMES: u64 = 75
+priv const REPLAY_FRAMES_AFTER_GAP: u64 = 100
+priv const REPLAY_FRAMES_AFTER_SENTENCE: u64 = 25
 
-struct Route { code: str, model: u64, weights_at: u64, language: u64, voice_on: f32, voice_off: f32 }
+priv struct Route { code: str, model: u64, weights_at: u64, language: u64, voice_on: f32, voice_off: f32 }
 pub struct Engine { fbank: tinyasr.fbank.Fbank, models: Vec<tinyasr.model.Model>, routes: Vec<Route>, model_bytes: u64 }
 
-fn bank_bytes(file: [u8], tensor: hagel.Tensor) -> [u8] from { file } {
+priv fn bank_bytes(file: [u8], tensor: hagel.Tensor) -> [u8] from { file } {
     file[tensor.offset..tensor.offset + if tensor.type_id == hagel.GGUF_F32 { 4 * tensor.columns } else { tensor.columns }]
 }
 
-fn recognizer_tensors(file: [u8], banks: [hagel.Tensor], first: u64) -> tinyasr.tensors.Tensors from { file } fails { tinyasr.tensors.Error } {
+priv fn recognizer_tensors(file: [u8], banks: [hagel.Tensor], first: u64) -> tinyasr.tensors.Tensors from { file } fails { tinyasr.tensors.Error } {
     let index = bank_bytes(file, banks[first])
     tinyasr.tensors.Tensors.parse(index[..index.len() - 4], bank_bytes(file, banks[first + 2]), bank_bytes(file, banks[first + 1]))?
 }
@@ -83,7 +83,7 @@ pub fn hear(engine: Engine, file: [u8], sound: [f32], speech: [bool], code: str,
     recognize(engine, file, sound, speech, code, should_stop, BEAM_WIDTH)
 }
 
-fn recognize(engine: Engine, file: [u8], sound: [f32], speech: [bool], code: str, should_stop: () -> bool, beam_width: u64) -> Vec<Word> needs { std.tasks.Tasks } {
+priv fn recognize(engine: Engine, file: [u8], sound: [f32], speech: [bool], code: str, should_stop: () -> bool, beam_width: u64) -> Vec<Word> needs { std.tasks.Tasks } {
     let words: Vec<Word> = []
     for route in engine.routes {
         if route.code != code { continue }
@@ -104,7 +104,7 @@ fn recognize(engine: Engine, file: [u8], sound: [f32], speech: [bool], code: str
     words
 }
 
-fn writing_rules(engine: Engine, code: str) -> tinyasr.langs.Lang {
+pub fn writing_rules(engine: Engine, code: str) -> tinyasr.langs.Lang {
     for route in engine.routes { if code == route.code { return engine.models[route.model].langs[route.language].clone() } }
     tinyasr.langs.Lang.new(code)
 }
@@ -127,7 +127,7 @@ pub fn finished_text(words: [Word], lang: tinyasr.langs.Lang) -> (str, Vec<u64>)
     (text, offsets)
 }
 
-fn short_language_code(code: str) -> str {
+pub fn short_language_code(code: str) -> str {
     if code == "no-Bokmål" { return "no" }
     if code == "no-Nynorsk" { return "nn" }
     if code == "zh-Hans" { return "zh" }
@@ -137,7 +137,7 @@ fn short_language_code(code: str) -> str {
     code.clone()
 }
 
-fn frames_to_decode(count: u64, speech: [bool]) -> Vec<u64> {
+pub fn frames_to_decode(count: u64, speech: [bool]) -> Vec<u64> {
     let frames: Vec<u64> = []
     let start = 0u64
     while start < count {
@@ -152,7 +152,7 @@ fn frames_to_decode(count: u64, speech: [bool]) -> Vec<u64> {
     frames
 }
 
-fn join_frames_and_quiet(sound: [f32], frames: [u64]) -> Vec<f32> {
+pub fn join_frames_and_quiet(sound: [f32], frames: [u64]) -> Vec<f32> {
     let audio = Vec.filled<f32>(frames.len() * FRAME_SAMPLES + QUIET_TAIL_SAMPLES, 0.0)
     for i in 0..frames.len() {
         let sample_at = frames[i] * FRAME_SAMPLES
@@ -162,7 +162,7 @@ fn join_frames_and_quiet(sound: [f32], frames: [u64]) -> Vec<f32> {
     audio
 }
 
-fn frame_into_next_pause(speech: [bool], first_frame: u64) -> u64 {
+pub fn frame_into_next_pause(speech: [bool], first_frame: u64) -> u64 {
     let frame = first_frame
     while frame < speech.len() {
         while frame < speech.len() && !speech[frame] { frame += 1 }
@@ -174,7 +174,7 @@ fn frame_into_next_pause(speech: [bool], first_frame: u64) -> u64 {
     0
 }
 
-fn piece_end(speech: [bool], frames: u64) -> (u64, bool) {
+pub fn piece_end(speech: [bool], frames: u64) -> (u64, bool) {
     let is_whole_piece = speech.len() < frames
     if is_whole_piece { return (frames, false) }
     let frame = 0u64
@@ -190,7 +190,7 @@ fn piece_end(speech: [bool], frames: u64) -> (u64, bool) {
     (end, false)
 }
 
-fn cut_after_sentence_or_gap(words: [tinyasr.text.Word], lang: tinyasr.langs.Lang) -> (u64, u64, u64) {
+pub fn cut_after_sentence_or_gap(words: [tinyasr.text.Word], lang: tinyasr.langs.Lang) -> (u64, u64, u64) {
     let words_before_cut = words.len() - 1
     let longest_gap_seconds = 0.0f64
     let replay_frames = REPLAY_FRAMES_AFTER_GAP
@@ -204,7 +204,7 @@ fn cut_after_sentence_or_gap(words: [tinyasr.text.Word], lang: tinyasr.langs.Lan
     (words_before_cut, ((times[times.len() - 1].1 + words[words_before_cut].first_token_seconds) / (2.0 * FRAME_SECONDS) + 0.5).to_u64(), replay_frames)
 }
 
-fn decode_words(model: tinyasr.model.Model, weights: [u8], fbank: tinyasr.fbank.Fbank, sound: [f32], speech: [bool], language: u64, beam_width: u64, should_stop: () -> bool) -> Vec<tinyasr.text.Word> needs { std.tasks.Tasks } {
+priv fn decode_words(model: tinyasr.model.Model, weights: [u8], fbank: tinyasr.fbank.Fbank, sound: [f32], speech: [bool], language: u64, beam_width: u64, should_stop: () -> bool) -> Vec<tinyasr.text.Word> needs { std.tasks.Tasks } {
     let frames = (sound.len() + FRAME_SAMPLES - 1) / FRAME_SAMPLES
     let found: Vec<tinyasr.text.Word> = []
     let first_frame = 0u64

@@ -1,6 +1,6 @@
 namespace tinyasr
 
-const SHA256_HEX_BYTES: u64 = 64
+priv const SHA256_HEX_BYTES: u64 = 64
 
 pub fn main() fails { std.sys.IoError } {
     provide { hagel.DecoderHost, hagel.Decoder.Ffmpeg, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.PoolTasks, http.SseHub.None, http.PipeLane.None } {

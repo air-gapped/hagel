@@ -12,7 +12,7 @@ pub struct Tensors {
     pub output_ids: Vec<Vec<u32>>,
 }
 
-struct Tensor {
+pub struct Tensor {
     rows: u64,
     cols: u64,
     bits: u64,
@@ -22,17 +22,17 @@ struct Tensor {
     inline_values: Vec<f32>,
 }
 
-const TRUNCATED: str = "model file: truncated"
-const BAD_HEADER: str = "model file: corrupted tensor header"
-const MISSING_TENSOR: str = "model file: a tensor is missing (corrupted or wrong version?)"
-const WRONG_SHAPE: str = "model file: a tensor has an unexpected shape (corrupted or wrong version?)"
-const BAD_SETTING: str = "model file: a setting is missing or out of range (corrupted or wrong version?)"
+priv const TRUNCATED: str = "model file: truncated"
+pub const BAD_HEADER: str = "model file: corrupted tensor header"
+pub const MISSING_TENSOR: str = "model file: a tensor is missing (corrupted or wrong version?)"
+pub const WRONG_SHAPE: str = "model file: a tensor has an unexpected shape (corrupted or wrong version?)"
+priv const BAD_SETTING: str = "model file: a setting is missing or out of range (corrupted or wrong version?)"
 
-const FLOAT_VECTOR: u64 = 0
-const INLINE_FLOATS: u64 = 1
-const FLOAT_PANELS: u64 = 32
-const ONE_SCALE_PER_OUTPUT: u64 = 0
-const TOKEN_ROWS: u64 = 1
+priv const FLOAT_VECTOR: u64 = 0
+priv const INLINE_FLOATS: u64 = 1
+priv const FLOAT_PANELS: u64 = 32
+priv const ONE_SCALE_PER_OUTPUT: u64 = 0
+priv const TOKEN_ROWS: u64 = 1
 
 pub fn wrong_shape() -> Error { Error { message: WRONG_SHAPE } }
 
@@ -126,7 +126,7 @@ pub fn Tensors.rows_and_cols(tensors: Tensors, name: str) -> (u64, u64) fails { 
     (record.rows, record.cols)
 }
 
-fn Tensors.inline_floats(tensors: Tensors, name: str) -> Vec<f32> fails { Error } {
+priv fn Tensors.inline_floats(tensors: Tensors, name: str) -> Vec<f32> fails { Error } {
     let .Some(record) = tensors.records.get_view_str(name) else { fail Error { message: MISSING_TENSOR } }
     if record.bits != INLINE_FLOATS { fail wrong_shape() }
     record.inline_values.clone()
@@ -146,9 +146,9 @@ pub fn Tensors.inline_floats_between(tensors: Tensors, name: str, shortest: u64,
 
 pub fn Tensors.scalar(tensors: Tensors, name: str) -> f32 fails { Error } { tensors.inline_floats_of_length(name, 1)?[0] }
 
-fn as_signed_32(word: u64) -> i32 { (if word >= 0x8000_0000 { word.to_i64() - 0x1_0000_0000 } else { word.to_i64() }).to_i32() }
+pub fn as_signed_32(word: u64) -> i32 { (if word >= 0x8000_0000 { word.to_i64() - 0x1_0000_0000 } else { word.to_i64() }).to_i32() }
 
-fn read_record(index: [u8], mut reader: Reader, panel_bytes: u64, value_bytes: u64) -> Tensor fails { Error } {
+priv fn read_record(index: [u8], mut reader: Reader, panel_bytes: u64, value_bytes: u64) -> Tensor fails { Error } {
     let rows = reader.read_u32(index)?
     let cols = reader.read_u32(index)?
     let bits = reader.read_u32(index)?
@@ -204,7 +204,7 @@ pub fn Tensors.linear_named(tensors: Tensors, name: str, bias_name: str, expecte
     tinyasr.linear.Linear { weight: .Int(tinyasr.linear.IntMatrix { outputs, inputs, group: record.group, four_bit: record.bits == 4, weights_at, scales_at: values_at }), bias }
 }
 
-fn Tensors.panels_at(tensors: Tensors) -> u64 { (tensors.values.len() + 31) / 32 * 32 }
+priv fn Tensors.panels_at(tensors: Tensors) -> u64 { (tensors.values.len() + 31) / 32 * 32 }
 
 @derive(Copy)
 pub struct Vector { pub at: u64 = 0, pub length: u64 = 0 }

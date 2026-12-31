@@ -4,21 +4,21 @@ namespace tinyasr.text
 pub const END_OF_SPEECH: u32 = 12
 
 /// As the authors measured it.
-const WRITING_DELAY_SECONDS: f64 = 0.32
-const FRAME_SECONDS: f64 = 0.04
-const CLOSED_GAP_FRAMES: i64 = 3
-const OPENING_MARKS: str = "«“「『《(（\""
-const OPEN_QUOTE: u32 = 0xAB
-const CLOSE_QUOTE: u32 = 0xBB
-const FIRST_CJK: u32 = 0x2E80
-const FIRST_KHMER: u32 = 0x1780
-const LAST_KHMER: u32 = 0x17FF
-const LAST_KHMER_CONSONANT: u32 = 0x17A2
-const LAST_KHMER_LETTER: u32 = 0x17B3
-const FIRST_KHMER_MARK: u32 = 0x17D4
-const LAST_KHMER_MARK: u32 = 0x17DC
-const KHMER_SHORT_VOWEL_SIGN: u32 = 0x17CB
-const KHMER_SUBSCRIPT_SIGN: u32 = 0x17D2
+priv const WRITING_DELAY_SECONDS: f64 = 0.32
+pub const FRAME_SECONDS: f64 = 0.04
+priv const CLOSED_GAP_FRAMES: i64 = 3
+priv const OPENING_MARKS: str = "«“「『《(（\""
+priv const OPEN_QUOTE: u32 = 0xAB
+priv const CLOSE_QUOTE: u32 = 0xBB
+priv const FIRST_CJK: u32 = 0x2E80
+priv const FIRST_KHMER: u32 = 0x1780
+priv const LAST_KHMER: u32 = 0x17FF
+priv const LAST_KHMER_CONSONANT: u32 = 0x17A2
+priv const LAST_KHMER_LETTER: u32 = 0x17B3
+priv const FIRST_KHMER_MARK: u32 = 0x17D4
+priv const LAST_KHMER_MARK: u32 = 0x17DC
+priv const KHMER_SHORT_VOWEL_SIGN: u32 = 0x17CB
+priv const KHMER_SUBSCRIPT_SIGN: u32 = 0x17D2
 
 pub struct Word {
     pub text: str,
@@ -29,15 +29,15 @@ pub struct Word {
     pub joins_previous: bool,
 }
 
-fn is_letter(scalar: u32) -> bool { std.text.is_alphabetic(std.text.Char(scalar)) }
-pub fn is_letter_or_digit(scalar: u32) -> bool { std.text.is_alphanumeric(std.text.Char(scalar)) }
+priv fn is_letter(scalar: u32) -> bool { std.text.is_alphabetic(std.text.Char(scalar)) }
+priv fn is_letter_or_digit(scalar: u32) -> bool { std.text.is_alphanumeric(std.text.Char(scalar)) }
 
-pub fn any_scalar(text: str, accepts: u32 -> bool) -> bool {
+priv fn any_scalar(text: str, accepts: u32 -> bool) -> bool {
     for scalar: u32 in text.chars() { if accepts(scalar) { return true } }
     false
 }
 
-fn contains_scalar(marks: str, scalar: u32) -> bool { any_scalar(marks, { mark => mark == scalar }) }
+priv fn contains_scalar(marks: str, scalar: u32) -> bool { any_scalar(marks, { mark => mark == scalar }) }
 
 pub fn join_pieces_into_words(pieces: [str], tokens: [tinyasr.model.Token], start_seconds: f64) -> Vec<Word> {
     let words = Vec.new<Word>()
@@ -57,7 +57,7 @@ pub fn join_pieces_into_words(pieces: [str], tokens: [tinyasr.model.Token], star
     without_empty_words(words)
 }
 
-fn without_empty_words(words: [Word]) -> Vec<Word> {
+priv fn without_empty_words(words: [Word]) -> Vec<Word> {
     let spoken = Vec.new<Word>()
     for word in words { if word.text.len() > 0 { spoken.push(word.clone()) } }
     spoken
@@ -75,19 +75,19 @@ pub fn split_into_units(words: [Word], units: tinyasr.langs.Units) -> Vec<Word> 
     out
 }
 
-pub fn scalars(text: str) -> Vec<u32> {
+priv fn scalars(text: str) -> Vec<u32> {
     let out = Vec.new<u32>()
     for scalar: u32 in text.chars() { out.push(scalar) }
     out
 }
 
-fn Word.seconds_at_byte(word: Word, byte_at: u64) -> f64 {
+priv fn Word.seconds_at_byte(word: Word, byte_at: u64) -> f64 {
     let seconds = word.first_token_seconds
     for (token_byte, token_seconds) in word.token_bytes_and_seconds { if token_byte <= byte_at { seconds = token_seconds } }
     seconds
 }
 
-fn cut_and_time(word: Word, scalars: [u32], cuts: [(u64, u64)], mut out: Vec<Word>) {
+priv fn cut_and_time(word: Word, scalars: [u32], cuts: [(u64, u64)], mut out: Vec<Word>) {
     let byte_offsets = Vec.new<u64>()
     let offset: u64 = 0
     for scalar in scalars {
@@ -104,11 +104,11 @@ fn cut_and_time(word: Word, scalars: [u32], cuts: [(u64, u64)], mut out: Vec<Wor
     }
 }
 
-fn is_unspaced_script(scalar: u32) -> bool { scalar >= FIRST_CJK && is_letter(scalar) }
+priv fn is_unspaced_script(scalar: u32) -> bool { scalar >= FIRST_CJK && is_letter(scalar) }
 
-fn is_spaced_letter_or_digit(scalar: u32) -> bool { is_letter_or_digit(scalar) && !is_unspaced_script(scalar) }
+priv fn is_spaced_letter_or_digit(scalar: u32) -> bool { is_letter_or_digit(scalar) && !is_unspaced_script(scalar) }
 
-fn split_characters(word: Word, mut out: Vec<Word>) {
+priv fn split_characters(word: Word, mut out: Vec<Word>) {
     let letters = scalars(word.text)
     let cuts = Vec.new<(u64, u64)>()
     let start: u64 = 0
@@ -124,22 +124,22 @@ fn split_characters(word: Word, mut out: Vec<Word>) {
     cut_and_time(word, letters, cuts, mut out)
 }
 
-fn is_khmer(scalar: u32) -> bool { scalar >= FIRST_KHMER && scalar <= LAST_KHMER }
+priv fn is_khmer(scalar: u32) -> bool { scalar >= FIRST_KHMER && scalar <= LAST_KHMER }
 
-fn is_non_khmer_letter(scalar: u32) -> bool { is_letter_or_digit(scalar) && !is_khmer(scalar) && (scalar < 128 || is_letter(scalar)) }
+priv fn is_non_khmer_letter(scalar: u32) -> bool { is_letter_or_digit(scalar) && !is_khmer(scalar) && (scalar < 128 || is_letter(scalar)) }
 
-fn is_bare_consonant(cluster: [u32]) -> bool {
+priv fn is_bare_consonant(cluster: [u32]) -> bool {
     if cluster[0] < FIRST_KHMER || cluster[0] > LAST_KHMER_CONSONANT { return false }
     for sign in cluster[1..] { if !((sign >= 0x17C9 && sign <= 0x17D1) || sign == 0x17D3 || sign == 0x17DD) { return false } }
     true
 }
 
-fn contains(cluster: [u32], wanted: u32) -> bool {
+pub fn contains(cluster: [u32], wanted: u32) -> bool {
     for sign in cluster { if sign == wanted { return true } }
     false
 }
 
-fn split_khmer_syllables(word: Word, mut out: Vec<Word>) {
+priv fn split_khmer_syllables(word: Word, mut out: Vec<Word>) {
     let letters = scalars(word.text)
     let clusters = Vec.new<(u64, u64)>()
     let start: u64 = 0
@@ -207,7 +207,7 @@ pub fn spoken_spans_in_seconds(words: [Word], start_seconds: f64, voiced: i64 ->
     spans
 }
 
-fn strip_last(text: str, drop: u32 -> bool) -> str {
+priv fn strip_last(text: str, drop: u32 -> bool) -> str {
     let kept_to: u64 = 0
     let at: u64 = 0
     for scalar: u32 in text.chars() {

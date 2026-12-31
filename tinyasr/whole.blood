@@ -2,32 +2,32 @@
 // Copyright 2026 The blood-stt authors
 namespace tinyasr
 
-const FRAME_SAMPLES: u64 = 640
-const MAX_PIECE_FRAMES: u64 = 625
-const CONTEXT_FRAMES_BEFORE: u64 = 50
-const CONTEXT_FRAMES_AFTER: u64 = 38
-const MIN_UNHEARD_FRAMES: u64 = 35
-const OVERLAP_FRAMES: u64 = 10
+pub const FRAME_SAMPLES: u64 = 640
+pub const MAX_PIECE_FRAMES: u64 = 625
+priv const CONTEXT_FRAMES_BEFORE: u64 = 50
+priv const CONTEXT_FRAMES_AFTER: u64 = 38
+pub const MIN_UNHEARD_FRAMES: u64 = 35
+priv const OVERLAP_FRAMES: u64 = 10
 
 // Fixed, so that the number of threads never changes a chance.
-const STRETCH_CHUNKS: u64 = 625
-const WARM_UP_CHUNKS: u64 = 62
-const CHUNKS_AT_ONCE: u64 = 16
+priv const STRETCH_CHUNKS: u64 = 625
+priv const WARM_UP_CHUNKS: u64 = 62
+priv const CHUNKS_AT_ONCE: u64 = 16
 
-const FRAMES_PER_SECOND: f64 = 25.0
-const LAST_RETRY_FRAMES_BEFORE: u64 = 8
-const LAST_RETRY_FRAMES_AFTER: u64 = 20
-const SPEAKER_PAUSE_FRAMES: u64 = 12
-const CLIP_EDGE_SAMPLES: u64 = 3200
-const CLIP_JOIN_CHUNKS: u64 = 4
-const MIN_CLIP_CHUNKS: u64 = 8
-const CLIP_VOICE_ON: f32 = 0.5
-const CLIP_VOICE_OFF: f32 = 0.35
-const FIRST_PASS: u64 = 0
-const RETRY: u64 = 1
-const LAST_RETRY: u64 = 2
+priv const FRAMES_PER_SECOND: f64 = 25.0
+priv const LAST_RETRY_FRAMES_BEFORE: u64 = 8
+priv const LAST_RETRY_FRAMES_AFTER: u64 = 20
+priv const SPEAKER_PAUSE_FRAMES: u64 = 12
+priv const CLIP_EDGE_SAMPLES: u64 = 3200
+priv const CLIP_JOIN_CHUNKS: u64 = 4
+priv const MIN_CLIP_CHUNKS: u64 = 8
+priv const CLIP_VOICE_ON: f32 = 0.5
+priv const CLIP_VOICE_OFF: f32 = 0.35
+priv const FIRST_PASS: u64 = 0
+priv const RETRY: u64 = 1
+priv const LAST_RETRY: u64 = 2
 
-fn voice_chances(vad: tinyasr.vad.Vad, samples: [f32], call: hagel.Call) -> Vec<f32> needs { std.tasks.Tasks } {
+pub fn voice_chances(vad: tinyasr.vad.Vad, samples: [f32], call: hagel.Call) -> Vec<f32> needs { std.tasks.Tasks } {
     let count = samples.len() / tinyasr.vad.CHUNK_SAMPLES
     let starts: Vec<u64> = []
     while starts.len() * STRETCH_CHUNKS < count { starts.push(starts.len() * STRETCH_CHUNKS) }
@@ -37,7 +37,7 @@ fn voice_chances(vad: tinyasr.vad.Vad, samples: [f32], call: hagel.Call) -> Vec<
     all
 }
 
-fn speech_by_frame(chances: [f32], voice_on: f32, voice_off: f32, sample_count: u64) -> Vec<bool> {
+priv fn speech_by_frame(chances: [f32], voice_on: f32, voice_off: f32, sample_count: u64) -> Vec<bool> {
     let by_chunk: Vec<bool> = []
     let speaking = false
     for chance in chances {
@@ -52,7 +52,7 @@ fn speech_by_frame(chances: [f32], voice_on: f32, voice_off: f32, sample_count: 
     speech
 }
 
-fn chances_of_stretch(vad: tinyasr.vad.Vad, samples: [f32], first_chunk: u64, end_chunk: u64, call: hagel.Call) -> Vec<f32> {
+priv fn chances_of_stretch(vad: tinyasr.vad.Vad, samples: [f32], first_chunk: u64, end_chunk: u64, call: hagel.Call) -> Vec<f32> {
     let state = tinyasr.vad.State.new()
     let chances: Vec<f32> = []
     let chunk_at = if first_chunk > WARM_UP_CHUNKS { first_chunk - WARM_UP_CHUNKS } else { 0 }
@@ -66,7 +66,7 @@ fn chances_of_stretch(vad: tinyasr.vad.Vad, samples: [f32], first_chunk: u64, en
     chances
 }
 
-fn cut_at_pauses(speech: [bool], first_frame: u64, end_frame: u64) -> Vec<(u64, u64)> {
+priv fn cut_at_pauses(speech: [bool], first_frame: u64, end_frame: u64) -> Vec<(u64, u64)> {
     let pieces: Vec<(u64, u64)> = []
     let frame = first_frame
     while frame < end_frame {
@@ -94,7 +94,7 @@ fn cut_at_pauses(speech: [bool], first_frame: u64, end_frame: u64) -> Vec<(u64, 
     pieces
 }
 
-fn frames_to_hear(speech: [bool], owned_from: u64, owned_to: u64, pass: u64, followed_by_word: bool = false) -> (u64, u64) {
+priv fn frames_to_hear(speech: [bool], owned_from: u64, owned_to: u64, pass: u64, followed_by_word: bool = false) -> (u64, u64) {
     let (voice_from, voice_to) = (owned_from, owned_to)
     while voice_from < owned_to && !speech[voice_from] { voice_from += 1 }
     while voice_to > voice_from && !speech[voice_to - 1] { voice_to -= 1 }
@@ -135,7 +135,7 @@ test "own long pauses without decoding them" {
     assert frames_to_hear(speech, 990, 1110, 1) == (990, 1110)
 }
 
-fn unheard_gaps(words: [Word], speech: [bool], start: u64, end: u64, pass: u64 = FIRST_PASS) -> Vec<(u64, u64, u64)> {
+pub fn unheard_gaps(words: [Word], speech: [bool], start: u64, end: u64, pass: u64 = FIRST_PASS) -> Vec<(u64, u64, u64)> {
     let gaps: Vec<(u64, u64, u64)> = []
     let from = start
     for word in 0..words.len() + 1 {
@@ -165,13 +165,13 @@ fn unheard_gaps(words: [Word], speech: [bool], start: u64, end: u64, pass: u64 =
     gaps
 }
 
-fn has_enough_voice(speech: [bool]) -> bool {
+priv fn has_enough_voice(speech: [bool]) -> bool {
     let frames = 0u64
     for voice in speech { if voice { frames += 1 } }
     frames >= MIN_UNHEARD_FRAMES
 }
 
-fn hear_owned_words(engine: Engine, model: [u8], samples: [f32], speech: [bool], code: str, owned_from: u64, owned_to: u64, heard_from: u64, heard_to: u64, call: hagel.Call) -> Vec<Word> needs { std.tasks.Tasks } {
+priv fn hear_owned_words(engine: Engine, model: [u8], samples: [f32], speech: [bool], code: str, owned_from: u64, owned_to: u64, heard_from: u64, heard_to: u64, call: hagel.Call) -> Vec<Word> needs { std.tasks.Tasks } {
     if call.should_stop() { return [] }
     let sound = samples[heard_from * FRAME_SAMPLES..std.num.min(heard_to * FRAME_SAMPLES, samples.len())]
     let words = hear(engine, model, sound, speech[heard_from..heard_to], code, { => call.should_stop() })
@@ -187,7 +187,7 @@ fn hear_owned_words(engine: Engine, model: [u8], samples: [f32], speech: [bool],
     words
 }
 
-fn hear_with_retries(engine: Engine, model: [u8], vad: tinyasr.vad.Vad, samples: [f32], speech: [bool], code: str, owned_from: u64, owned_to: u64, call: hagel.Call, pass: u64 = FIRST_PASS, frames_already_heard: u64 = 0, next_word_text: str = "") -> Vec<Word> needs { std.tasks.Tasks } {
+priv fn hear_with_retries(engine: Engine, model: [u8], vad: tinyasr.vad.Vad, samples: [f32], speech: [bool], code: str, owned_from: u64, owned_to: u64, call: hagel.Call, pass: u64 = FIRST_PASS, frames_already_heard: u64 = 0, next_word_text: str = "") -> Vec<Word> needs { std.tasks.Tasks } {
     let (heard_from, heard_to) = frames_to_hear(speech, owned_from, owned_to, pass, next_word_text != "")
     if pass == LAST_RETRY {
         heard_to = std.num.min(heard_to, heard_from + frames_already_heard - 1)
@@ -224,7 +224,7 @@ fn hear_with_retries(engine: Engine, model: [u8], vad: tinyasr.vad.Vad, samples:
     all
 }
 
-fn transcribe_pieces(engine: Engine, model: [u8], vad: tinyasr.vad.Vad, samples: [f32], chances: [f32], code: str, pieces_at_once: u64, call: hagel.Call, on_piece_heard: (u64, u64, [Word]) -> ()) -> Vec<bool> needs { std.tasks.Tasks } {
+pub fn transcribe_pieces(engine: Engine, model: [u8], vad: tinyasr.vad.Vad, samples: [f32], chances: [f32], code: str, pieces_at_once: u64, call: hagel.Call, on_piece_heard: (u64, u64, [Word]) -> ()) -> Vec<bool> needs { std.tasks.Tasks } {
     let (voice_on, voice_off) = voice_thresholds(engine, code)
     let speech = speech_by_frame(chances, voice_on, voice_off, samples.len())
     let pieces = cut_at_pauses(speech, 0, speech.len())
@@ -242,7 +242,7 @@ fn transcribe_pieces(engine: Engine, model: [u8], vad: tinyasr.vad.Vad, samples:
 }
 
 // The same stretches as TinyLID cuts.
-fn clip_of_voice(samples: [f32], chances: [f32], max_samples: u64) -> Vec<f32> {
+pub fn clip_of_voice(samples: [f32], chances: [f32], max_samples: u64) -> Vec<f32> {
     let clip: Vec<f32> = []
     let used_to = 0u64
     let first_short_stretch: Option<(u64, u64)> = .None
@@ -271,7 +271,7 @@ fn clip_of_voice(samples: [f32], chances: [f32], max_samples: u64) -> Vec<f32> {
 }
 
 // LAST_RETRY, since the cuts of the passes before it only schedule retries.
-fn unheard_spans_in_seconds(words: [Word], speech: [bool], duration_seconds: f64) -> Vec<(f64, f64)> {
+pub fn unheard_spans_in_seconds(words: [Word], speech: [bool], duration_seconds: f64) -> Vec<(f64, f64)> {
     let spans: Vec<(f64, f64)> = []
     for (_, first_frame, end_frame) in unheard_gaps(words, speech, 0, speech.len(), LAST_RETRY) {
         let start_seconds = first_frame.to_f64() / FRAMES_PER_SECOND

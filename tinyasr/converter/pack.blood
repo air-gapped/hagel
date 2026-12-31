@@ -1,8 +1,8 @@
 // Changed from blood-stt, ears/linear.blood (Apache-2.0).
 namespace tinyasr_converter
 
-const PANEL_WIDTH: u64 = 16
-struct IntMatrix {
+pub const PANEL_WIDTH: u64 = 16
+pub struct IntMatrix {
     outputs: u64
     inputs: u64
     group: u64
@@ -14,12 +14,12 @@ struct IntMatrix {
 /// Activations are packed eight floats at a time, so inside each whole run of 32
 /// the bytes of a word are 8 apart.
 @inline(always)
-fn weight_in_group(word: u64, byte: u64, group: u64) -> u64 {
+priv fn weight_in_group(word: u64, byte: u64, group: u64) -> u64 {
     let run = word / 8 * 32
     if run + 32 <= group { run + byte * 8 + word % 8 } else { word * 4 + byte }
 }
 
-fn IntMatrix.new(outputs: u64, inputs: u64, group: u64, four_bit: bool, code: (u64, u64) -> i32, scale: (u64, u64) -> f32) -> IntMatrix {
+pub fn IntMatrix.new(outputs: u64, inputs: u64, group: u64, four_bit: bool, code: (u64, u64) -> i32, scale: (u64, u64) -> f32) -> IntMatrix {
     let panels = (outputs + PANEL_WIDTH - 1) / PANEL_WIDTH
     let groups = inputs / group
     let weights_per_step: u64 = if four_bit { 8 } else { 4 }
@@ -49,7 +49,7 @@ fn IntMatrix.new(outputs: u64, inputs: u64, group: u64, four_bit: bool, code: (u
     IntMatrix { outputs, inputs, group, four_bit, weights, scales }
 }
 
-fn IntMatrix.from_rows(outputs: u64, inputs: u64, group: u64, four_bit: bool, rows: [u8], row_scales: [f32]) -> IntMatrix {
+pub fn IntMatrix.from_rows(outputs: u64, inputs: u64, group: u64, four_bit: bool, rows: [u8], row_scales: [f32]) -> IntMatrix {
     let panels = (outputs + PANEL_WIDTH - 1) / PANEL_WIDTH
     let groups = inputs / group
     let row_bytes = if four_bit { inputs / 2 } else { inputs }
@@ -69,7 +69,7 @@ fn IntMatrix.from_rows(outputs: u64, inputs: u64, group: u64, four_bit: bool, ro
 }
 
 @inline(always)
-fn transpose_16_bytes(row: [u8], at: u64, mut weights: [u8], step_at: u64) {
+priv fn transpose_16_bytes(row: [u8], at: u64, mut weights: [u8], step_at: u64) {
     let order = std.simd.u8x16.from_array([0u8, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15])
     let turned: [u8; 16] = [0u8; 16]
     std.simd.u8x16.swizzle(std.simd.u8x16.load(row, at), order).store(mut turned, 0)
@@ -77,7 +77,7 @@ fn transpose_16_bytes(row: [u8], at: u64, mut weights: [u8], step_at: u64) {
 }
 
 @inline(always)
-fn transpose_32_bytes(row: [u8], at: u64, mut weights: [u8], step_at: u64) {
+priv fn transpose_32_bytes(row: [u8], at: u64, mut weights: [u8], step_at: u64) {
     let order = std.simd.u8x16.from_array([0u8, 8, 1, 9, 2, 10, 3, 11, 4, 12, 5, 13, 6, 14, 7, 15])
     let sign_flip = std.simd.u8x16.splat(128)
     let first: [u8; 16] = [0u8; 16]
@@ -87,14 +87,14 @@ fn transpose_32_bytes(row: [u8], at: u64, mut weights: [u8], step_at: u64) {
     for step in 0..8 { std.bytes.store_u32_le_slice(mut weights, step_at + step * 64, std.bytes.load_u16_le(first, step * 2).to_u32() | (std.bytes.load_u16_le(second, step * 2).to_u32() << 16)) }
 }
 
-struct ByteMatrix {
+pub struct ByteMatrix {
     outputs: u64
     inputs: u64
     weights: Vec<u8>
     scales: Vec<f32>
 }
 
-fn ByteMatrix.from_rows(file: [u8], rows: [u32], cols: [u64], scale: u64 -> f32) -> ByteMatrix {
+pub fn ByteMatrix.from_rows(file: [u8], rows: [u32], cols: [u64], scale: u64 -> f32) -> ByteMatrix {
     let outputs = rows.len()
     let inputs = cols.len()
     let weights = Vec.filled<u8>((outputs + PANEL_WIDTH - 1) / PANEL_WIDTH * inputs * PANEL_WIDTH, 0)
@@ -108,13 +108,13 @@ fn ByteMatrix.from_rows(file: [u8], rows: [u32], cols: [u64], scale: u64 -> f32)
     ByteMatrix { outputs, inputs, weights, scales }
 }
 
-enum Weight {
+pub enum Weight {
     F32(tinyasr.linear.FloatMatrix)
     Int(IntMatrix)
     Byte(ByteMatrix)
 }
 
-struct Linear {
+pub struct Linear {
     weights: Weight
     bias: Vec<f32>
 }

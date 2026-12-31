@@ -1,23 +1,23 @@
 // Changed from blood-stt, ears/tensors.blood and ears/model.blood (Apache-2.0).
 namespace tinyasr_converter
 
-struct Banks { index: Vec<u8>, values: Vec<u8>, panels: Vec<u8> }
+priv struct Banks { index: Vec<u8>, values: Vec<u8>, panels: Vec<u8> }
 
-fn put_text(mut out: Vec<u8>, text: str) {
+pub fn put_text(mut out: Vec<u8>, text: str) {
     out.push_u16_le(text.len().to_u16())
     out.push_bytes(text)
 }
 
-fn Banks.add_record(mut banks: Banks, name: str, rows: u64, cols: u64, bits: u64, group: u64) {
+priv fn Banks.add_record(mut banks: Banks, name: str, rows: u64, cols: u64, bits: u64, group: u64) {
     put_text(mut banks.index, name)
     for number in [rows, cols, bits, group, banks.panels.len(), banks.values.len()] { banks.index.push_u32_le(number.to_u32()) }
 }
 
-fn put_floats(mut out: Vec<u8>, values: [f32]) {
+priv fn put_floats(mut out: Vec<u8>, values: [f32]) {
     for value in values { out.push_u32_le(value.to_bits()) }
 }
 
-fn Banks.add_vector(mut banks: Banks, name: str, values: [f32]) {
+priv fn Banks.add_vector(mut banks: Banks, name: str, values: [f32]) {
     if values.len() == 1 || name.ends_with("downsample.bias") || name.ends_with("downsample_output.bias") || name.ends_with("residual_scales") {
         banks.add_record(name, values.len(), 1, 1, 0)
         put_floats(mut banks.index, values)
@@ -27,7 +27,7 @@ fn Banks.add_vector(mut banks: Banks, name: str, values: [f32]) {
     put_floats(mut banks.values, values)
 }
 
-fn Banks.add_matrix(mut banks: Banks, name: str, weight: Weight) {
+priv fn Banks.add_matrix(mut banks: Banks, name: str, weight: Weight) {
     match weight {
         .F32(matrix) => {
             banks.add_record(name, matrix.outputs, matrix.inputs, 32, 0)
@@ -46,7 +46,7 @@ fn Banks.add_matrix(mut banks: Banks, name: str, weight: Weight) {
     }
 }
 
-fn pack_tensor(model: Tensors, mut banks: Banks, name: str) fails { tinyasr.tensors.Error } {
+priv fn pack_tensor(model: Tensors, mut banks: Banks, name: str) fails { tinyasr.tensors.Error } {
     let .Some(tensor) = model.tensors.get_view_str(name) else { fail tinyasr.tensors.wrong_shape() }
     let (outputs, inputs) = (tensor.rows, tensor.cols)
     if name.starts_with("joiner.output_linear.") { return }
@@ -93,7 +93,7 @@ fn pack_tensor(model: Tensors, mut banks: Banks, name: str) fails { tinyasr.tens
     }
 }
 
-fn pack_recognizer(model: Tensors) -> Banks fails { tinyasr.tensors.Error } {
+priv fn pack_recognizer(model: Tensors) -> Banks fails { tinyasr.tensors.Error } {
     let banks = Banks { index: model.header.clone(), panels: Vec.new(), values: Vec.new() }
     banks.index.push_u32_le(model.pieces.len().to_u32())
     for piece in model.pieces { put_text(mut banks.index, piece) }
@@ -115,12 +115,12 @@ fn pack_recognizer(model: Tensors) -> Banks fails { tinyasr.tensors.Error } {
     banks
 }
 
-fn put_gguf_text(mut out: Vec<u8>, name: str) {
+priv fn put_gguf_text(mut out: Vec<u8>, name: str) {
     out.push_u64_le(name.len())
     out.push_bytes(name)
 }
 
-fn put_tensor_header(mut header: Vec<u8>, name: str, bytes: u64, kind: u32, mut offset: u64) {
+priv fn put_tensor_header(mut header: Vec<u8>, name: str, bytes: u64, kind: u32, mut offset: u64) {
     put_gguf_text(mut header, name)
     header.push_u32_le(1)
     header.push_u64_le(if kind == 0 { bytes / 4 } else { bytes })
@@ -129,7 +129,7 @@ fn put_tensor_header(mut header: Vec<u8>, name: str, bytes: u64, kind: u32, mut 
     offset += (bytes + 31) / 32 * 32
 }
 
-fn write_to_stdout(bytes: [u8]) needs { std.sys.Stdio } fails { std.sys.IoError } {
+priv fn write_to_stdout(bytes: [u8]) needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out(bytes)?
     let zeros = [0u8; 32]
     std.sys.Stdio.write_out(zeros[..(32 - bytes.len() % 32) % 32])?
@@ -201,7 +201,7 @@ pub fn main() fails { std.sys.IoError, tinyasr.tensors.Error } {
     }
 }
 
-fn is_used(name: str) -> bool {
+pub fn is_used(name: str) -> bool {
     if name == "n_langs" || name == "context" || name == "dec_conv2_k" || name == "arch" || name == "n_stacks" || name == "pos_dim" || name == "output_downsampling_factor" || name == "chunk" || name == "left_context" { return true }
     for prefix in ["lang.", "encoder_dim.", "num_encoder_layers.", "downsampling_factor.", "num_heads.", "query_head_dim.", "value_head_dim.", "pos_head_dim.", "cnn_module_kernel."] {
         if name.starts_with(prefix) { return true }

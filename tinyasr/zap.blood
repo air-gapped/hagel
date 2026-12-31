@@ -2,25 +2,25 @@
 namespace tinyasr.zap
 
 @derive(Copy)
-struct RmsNorm {
+priv struct RmsNorm {
     scale: f32,
     epsilon_squared: f32,
 }
 
 @derive(Copy)
-struct SeqNorm {
+priv struct SeqNorm {
     scale: f32,
     offset: f32,
     frames: f32,
     square_sum: f32,
 }
 
-struct FeedForward {
+pub struct FeedForward {
     input: tinyasr.linear.Linear,
     output: tinyasr.linear.Linear,
 }
 
-struct Conv {
+pub struct Conv {
     input: tinyasr.linear.Linear,
     depthwise_weights: tinyasr.tensors.Vector,
     mean_weights: tinyasr.tensors.Vector,
@@ -29,7 +29,7 @@ struct Conv {
     kernel: u64,
 }
 
-struct Attention {
+priv struct Attention {
     norm: RmsNorm,
     queries_keys_positions: tinyasr.linear.Linear,
     relative_positions: tinyasr.tensors.Vector,
@@ -42,7 +42,7 @@ struct Attention {
     value_width: u64,
 }
 
-struct Layer {
+pub struct Layer {
     feed_forward1: FeedForward,
     attention: Attention,
     conv: Option<Conv>,
@@ -50,7 +50,7 @@ struct Layer {
     norm: SeqNorm,
 }
 
-struct Stack {
+pub struct Stack {
     downsampling: u64,
     channels: u64,
     proj: tinyasr.linear.Linear,
@@ -69,19 +69,19 @@ pub struct Zapformer {
     output_downsampling: u64,
 }
 
-const FREQUENCIES: u64 = 64
-const PI: f64 = 3.141592653589793
-const E: f64 = 2.718281828459045
-const BASIS_WORK: u64 = 200
-const MIN_FEATURE_FRAMES: u64 = 9
-const FRONT_SCALE: f32 = 0.15
-const CONV_INPUT_SCALE: f32 = 3.0
-const LAYER_SHARE: f32 = 0.25
-const LARGEST_ACTIVATION: f32 = 5.0
-const SMALLEST_SQUARE: f32 = 0.000000000001
-const BALLAST_UNIT_FRAMES: f32 = 100.0
+priv const FREQUENCIES: u64 = 64
+pub const PI: f64 = 3.141592653589793
+priv const E: f64 = 2.718281828459045
+priv const BASIS_WORK: u64 = 200
+pub const MIN_FEATURE_FRAMES: u64 = 9
+priv const FRONT_SCALE: f32 = 0.15
+priv const CONV_INPUT_SCALE: f32 = 3.0
+priv const LAYER_SHARE: f32 = 0.25
+priv const LARGEST_ACTIVATION: f32 = 5.0
+priv const SMALLEST_SQUARE: f32 = 0.000000000001
+priv const BALLAST_UNIT_FRAMES: f32 = 100.0
 
-fn RmsNorm.apply(norm: RmsNorm, mut rows: [f32], width: u64) {
+priv fn RmsNorm.apply(norm: RmsNorm, mut rows: [f32], width: u64) {
     let per_channel: f32 = 1.0 / width.to_f32()
     for row in 0..rows.len() / width {
         let square_sum = tinyasr.num.squared_distance(rows[row * width..(row + 1) * width], [])
@@ -89,7 +89,7 @@ fn RmsNorm.apply(norm: RmsNorm, mut rows: [f32], width: u64) {
     }
 }
 
-fn SeqNorm.apply(norm: SeqNorm, mut rows: [f32], width: u64) {
+priv fn SeqNorm.apply(norm: SeqNorm, mut rows: [f32], width: u64) {
     let per_channel: f32 = 1.0 / width.to_f32()
     let running_sum = norm.square_sum
     for row in 0..rows.len() / width {
@@ -99,7 +99,7 @@ fn SeqNorm.apply(norm: SeqNorm, mut rows: [f32], width: u64) {
     }
 }
 
-fn encode_relative_positions(frames: u64) -> Vec<f32> needs { std.tasks.Tasks } {
+priv fn encode_relative_positions(frames: u64) -> Vec<f32> needs { std.tasks.Tasks } {
     let low: f64 = 0.001
     let log_low = low.ln()
     let log_high = (1.0 + low).ln()
@@ -136,7 +136,7 @@ fn encode_relative_positions(frames: u64) -> Vec<f32> needs { std.tasks.Tasks } 
     out
 }
 
-fn FeedForward.add_to(feed_forward: FeedForward, weights: [u8], mut rows: [f32], frames: u64) needs { std.tasks.Tasks } {
+priv fn FeedForward.add_to(feed_forward: FeedForward, weights: [u8], mut rows: [f32], frames: u64) needs { std.tasks.Tasks } {
     let width = rows.len() / frames
     let block_frames = tinyasr.par.rows_per_block(frames, 2 * frames * width * feed_forward.input.outputs())
     std.tasks.par_for_chunks_mut(mut rows, block_frames * width, { _: u64, mut part: [f32] => {
@@ -147,7 +147,7 @@ fn FeedForward.add_to(feed_forward: FeedForward, weights: [u8], mut rows: [f32],
     } })
 }
 
-fn add_running_mean(mut target: [f32], rows: [f32], mean_weights: [f32]) {
+priv fn add_running_mean(mut target: [f32], rows: [f32], mean_weights: [f32]) {
     let width = mean_weights.len()
     let running_sum = Vec.filled<f32>(width, 0.0)
     for row in 0..rows.len() / width {
@@ -157,7 +157,7 @@ fn add_running_mean(mut target: [f32], rows: [f32], mean_weights: [f32]) {
     }
 }
 
-fn Conv.add_to(conv: Conv, weights: [u8], mut rows: [f32], frames: u64) needs { std.tasks.Tasks } {
+priv fn Conv.add_to(conv: Conv, weights: [u8], mut rows: [f32], frames: u64) needs { std.tasks.Tasks } {
     let channels = conv.channels
     let kernel = conv.kernel
     let louder = rows.to_vec()
@@ -189,7 +189,7 @@ fn Conv.add_to(conv: Conv, weights: [u8], mut rows: [f32], frames: u64) needs { 
     } })
 }
 
-fn Attention.add_to(attention: Attention, weights: [u8], before: [f32], mut rows: [f32], frames: u64, basis: [f32]) needs { std.tasks.Tasks } {
+priv fn Attention.add_to(attention: Attention, weights: [u8], before: [f32], mut rows: [f32], frames: u64, basis: [f32]) needs { std.tasks.Tasks } {
     let width = rows.len() / frames
     let heads = attention.heads
     let values_width = heads * attention.value_width
@@ -222,7 +222,7 @@ fn Attention.add_to(attention: Attention, weights: [u8], before: [f32], mut rows
     hagel.add_to(mut rows, attention.output.apply_parallel(weights, mixed, frames))
 }
 
-fn Attention.write_head(attention: Attention, head: u64, queries_keys_positions: [f32], relative_scores: [f32], values: [f32], frames: u64, mut out: [f32]) {
+priv fn Attention.write_head(attention: Attention, head: u64, queries_keys_positions: [f32], relative_scores: [f32], values: [f32], frames: u64, mut out: [f32]) {
     let query_width = attention.query_width
     let position_width = attention.position_width
     let queries_width = attention.heads * query_width
@@ -243,7 +243,7 @@ fn Attention.write_head(attention: Attention, head: u64, queries_keys_positions:
     tinyasr.linear.FloatMatrix.from_cols_at(values, attention.heads * attention.value_width, head * attention.value_width, frames, attention.value_width).apply_into(b"", attention_scores, frames, [], mut out)
 }
 
-fn Layer.forward(layer: Layer, weights: [u8], mut rows: [f32], frames: u64, basis: [f32]) needs { std.tasks.Tasks } {
+priv fn Layer.forward(layer: Layer, weights: [u8], mut rows: [f32], frames: u64, basis: [f32]) needs { std.tasks.Tasks } {
     let width = rows.len() / frames
     let before = rows.to_vec()
     layer.feed_forward1.add_to(weights, mut rows, frames)
@@ -255,7 +255,7 @@ fn Layer.forward(layer: Layer, weights: [u8], mut rows: [f32], frames: u64, basi
     for i in 0..rows.len() { rows[i] = rows[i].clamp(-LARGEST_ACTIVATION, LARGEST_ACTIVATION) }
 }
 
-fn Stack.forward_unless_stopped(stack: Stack, weights: [u8], mut rows: [f32], frames: u64, should_stop: () -> bool) -> bool needs { std.tasks.Tasks } {
+priv fn Stack.forward_unless_stopped(stack: Stack, weights: [u8], mut rows: [f32], frames: u64, should_stop: () -> bool) -> bool needs { std.tasks.Tasks } {
     let inner_frames = frames / stack.downsampling
     let inside = stack.proj.apply_parallel(weights, rows, inner_frames)
     let sum = inside.clone()
@@ -291,24 +291,24 @@ pub fn Zapformer.encode(zap: Zapformer, weights: [u8], should_stop: () -> bool, 
     (rows, count)
 }
 
-fn RmsNorm.load(tensors: tinyasr.tensors.Tensors, name: str) -> RmsNorm fails { tinyasr.tensors.Error } {
+priv fn RmsNorm.load(tensors: tinyasr.tensors.Tensors, name: str) -> RmsNorm fails { tinyasr.tensors.Error } {
     let epsilon = tensors.scalar("$name.eps")?
     RmsNorm { scale: tensors.scalar("$name.scale")?, epsilon_squared: (epsilon * epsilon).max(SMALLEST_SQUARE) }
 }
 
-fn SeqNorm.load(tensors: tinyasr.tensors.Tensors, name: str) -> SeqNorm fails { tinyasr.tensors.Error } {
+priv fn SeqNorm.load(tensors: tinyasr.tensors.Tensors, name: str) -> SeqNorm fails { tinyasr.tensors.Error } {
     let ballast_rms = tensors.scalar("$name.ballast_rms")?
     let frames = BALLAST_UNIT_FRAMES * tensors.scalar("$name.ballast_frames")?.abs()
     SeqNorm { scale: tensors.scalar("$name.scale")?, offset: tensors.scalar("$name.offset")?, frames, square_sum: frames * ballast_rms * ballast_rms }
 }
 
-fn FeedForward.load(tensors: tinyasr.tensors.Tensors, name: str, width: u64) -> FeedForward fails { tinyasr.tensors.Error } {
+priv fn FeedForward.load(tensors: tinyasr.tensors.Tensors, name: str, width: u64) -> FeedForward fails { tinyasr.tensors.Error } {
     let input = tensors.linear("$name.in_proj", true, 0, width)?
     let output = tensors.linear("$name.out_proj", true, width, input.outputs())?
     FeedForward { input, output }
 }
 
-fn Stack.load(tensors: tinyasr.tensors.Tensors, index: u64, width: u64) -> Stack fails { tinyasr.tensors.Error } {
+priv fn Stack.load(tensors: tinyasr.tensors.Tensors, index: u64, width: u64) -> Stack fails { tinyasr.tensors.Error } {
     let channels = tensors.setting("encoder_dim.$index", 4, 4096)?
     let layer_count = tensors.setting("num_encoder_layers.$index", 1, 64)?
     let downsampling = tensors.setting("downsampling_factor.$index", 1, 64)?
@@ -390,7 +390,7 @@ test "normalization accumulates eight separate sums of squares" {
     assert tinyasr.num.squared_distance(values, []) == 100000008.0
 }
 
-fn query_key_scores(queries_keys_positions: [f32], frames: u64, projected_width: u64, query_width: u64, queries_width: u64, head_at: u64) -> Vec<f32> {
+priv fn query_key_scores(queries_keys_positions: [f32], frames: u64, projected_width: u64, query_width: u64, queries_width: u64, head_at: u64) -> Vec<f32> {
     let queries = Vec.with_capacity<f32>(frames * query_width)
     for frame in 0..frames {
         let query_at = frame * projected_width + head_at

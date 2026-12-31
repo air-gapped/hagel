@@ -2,14 +2,14 @@
 // The order of the 16 x 5 x 5 FFT matters before integer quantisation.
 namespace tinyasr
 
-const SPECTRUM_SIZE: u64 = 400
-const SPECTRUM_BINS: u64 = SPECTRUM_SIZE / 2 + 1
-const SPECTRUM_STEP_SAMPLES: u64 = 160
-const LOG10_E: f32 = 0.43429448
-const SMALLEST_POWER: f32 = 1e-10
-const LOUDNESS_RANGE: f32 = 8.0
+priv const SPECTRUM_SIZE: u64 = 400
+pub const SPECTRUM_BINS: u64 = SPECTRUM_SIZE / 2 + 1
+priv const SPECTRUM_STEP_SAMPLES: u64 = 160
+priv const LOG10_E: f32 = 0.43429448
+priv const SMALLEST_POWER: f32 = 1e-10
+priv const LOUDNESS_RANGE: f32 = 8.0
 
-fn fft_5(mut re: [f32], mut im: [f32]) {
+priv fn fft_5(mut re: [f32], mut im: [f32]) {
     let (cos1, cos2) = (0.309017f32, -0.809017f32)
     let (sin1, sin2) = (0.9510565f32, 0.58778524f32)
     let (sum14_re, sum14_im) = (re[1] + re[4], im[1] + im[4])
@@ -30,7 +30,7 @@ fn fft_5(mut re: [f32], mut im: [f32]) {
     re[3] = mean2_re - turned2_re; im[3] = mean2_im - turned2_im
 }
 
-fn power_spectrum_400(samples: [f32], center: u64, twiddles: [(f32, f32)], hann: [f32], mut out: [f32]) {
+priv fn power_spectrum_400(samples: [f32], center: u64, twiddles: [(f32, f32)], hann: [f32], mut out: [f32]) {
     let bit_reversed = [0u64, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15]
     let (columns_re, columns_im) = ([0.0f32;400], [0.0f32;400])
     for column in 0..25u64 {
@@ -88,7 +88,7 @@ fn power_spectrum_400(samples: [f32], center: u64, twiddles: [(f32, f32)], hann:
     }
 }
 
-fn log_as_tinylid(value: f32) -> f32 {
+priv fn log_as_tinylid(value: f32) -> f32 {
     let bits = value.to_bits().to_i64()
     let exponent = (bits - 0x3f3504f3) >> 23
     let mantissa = std.f32.from_bits((bits - exponent * 0x800000).to_u32())
@@ -98,7 +98,7 @@ fn log_as_tinylid(value: f32) -> f32 {
     exponent.to_f32() * 0.69314718 + ratio * series
 }
 
-fn LanguageFinder.mel_features(finder: LanguageFinder, samples: [f32], frames: u64) -> Vec<f32> {
+pub fn LanguageFinder.mel_features(finder: LanguageFinder, samples: [f32], frames: u64) -> Vec<f32> {
     let hann: Vec<f32> = []
     let twiddles: Vec<(f32, f32)> = []
     for sample in 0..SPECTRUM_SIZE {

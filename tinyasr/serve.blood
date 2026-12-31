@@ -1,10 +1,10 @@
 namespace tinyasr
 
-const MODEL_NAME: str = "tinyasr"
+priv const MODEL_NAME: str = "tinyasr"
 
-struct Options { lang: str = "", format: str = "json", words: bool = false, unknown: Vec<str> = [] }
+pub struct Options { lang: str = "", format: str = "json", words: bool = false, unknown: Vec<str> = [] }
 
-fn requested_language(asked: str, codes: Vec<str>) -> str fails { hagel.Refusal } {
+pub fn requested_language(asked: str, codes: Vec<str>) -> str fails { hagel.Refusal } {
     for known in codes { if known.eq_ignore_ascii_case(asked) { return short_language_code(known) } }
     let parts = std.text.split(asked, "-")
     let code = std.text.ascii_lower_str(parts[0])
@@ -12,7 +12,7 @@ fn requested_language(asked: str, codes: Vec<str>) -> str fails { hagel.Refusal 
     fail hagel.Refusal.new("unknown language. Choose one of ${std.text.join(codes, ", ")}", "language")
 }
 
-fn parse_options(fields: [(str, str)], codes: Vec<str>) -> Options fails { hagel.Refusal } {
+pub fn parse_options(fields: [(str, str)], codes: Vec<str>) -> Options fails { hagel.Refusal } {
     let options = Options {}
     let asked_for_times = false
     for (name, value) in fields {
@@ -43,18 +43,18 @@ fn parse_options(fields: [(str, str)], codes: Vec<str>) -> Options fails { hagel
 }
 
 const MODEL_FILE: str = "tinyasr.gguf"
-const MODEL_REVISION: str = "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239"
-const MAX_RECORDING_SECONDS: u64 = 1800
-const SHORT_CALL_SECONDS: u64 = 5
-const MAX_EXPANDED_BYTES: u64 = 192_000_000
-const MAX_ANSWER_BYTES: u64 = 8_000_000
+priv const MODEL_REVISION: str = "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239"
+pub const MAX_RECORDING_SECONDS: u64 = 1800
+pub const SHORT_CALL_SECONDS: u64 = 5
+pub const MAX_EXPANDED_BYTES: u64 = 192_000_000
+pub const MAX_ANSWER_BYTES: u64 = 8_000_000
 /// Five seconds of 16-bit stereo at 48,000 Hz take 960,000 bytes.
-const SHORT_CALL_BODY_BYTES: u64 = 1_000_000
-const MAX_WORK_SECONDS: u64 = 300
-const MAX_PIECE_SECONDS: u64 = 30
-const SAMPLES_PER_SECOND: u64 = 16_000
-const MAX_WORKERS: u64 = 2
-const MAX_LONG_WAIT_NS: u64 = 120_000_000_000
+priv const SHORT_CALL_BODY_BYTES: u64 = 1_000_000
+priv const MAX_WORK_SECONDS: u64 = 300
+pub const MAX_PIECE_SECONDS: u64 = 30
+pub const SAMPLES_PER_SECOND: u64 = 16_000
+pub const MAX_WORKERS: u64 = 2
+priv const MAX_LONG_WAIT_NS: u64 = 120_000_000_000
 pub const MAX_ENGINE_WORK_BYTES: u64 = 320 << 20
 
 // Room for the one piece of a short call stays free while a long call runs.
@@ -96,12 +96,12 @@ pub layer SoundCallClassifier: hagel.CallClassifier {
     }
 }
 
-fn bad_request_result(refusal: hagel.Refusal) -> hagel.CallResult {
+pub fn bad_request_result(refusal: hagel.Refusal) -> hagel.CallResult {
     hagel.CallResult { response: hagel.error_response(400, refusal), logged_error: refusal.message.clone() }
 }
 
 // 400 for one that is late: clients send a call again by themselves after a 5xx.
-fn stopped_call_result(call: hagel.Call) -> hagel.CallResult {
+pub fn stopped_call_result(call: hagel.Call) -> hagel.CallResult {
     if call.is_past_work_deadline() { return bad_request_result(hagel.Refusal.new("the recording took more than $MAX_WORK_SECONDS seconds to transcribe here. Split it, or check that the language is the one spoken.", "file")) }
     hagel.CallResult { response: http.Response.status(499), logged_error: hagel.CALLER_HUNG_UP }
 }
@@ -112,7 +112,7 @@ pub layer Transcriptions(engine: Engine, vad: tinyasr.vad.Vad, codes: Vec<str>, 
     }
 }
 
-fn transcribe_call(engine: Engine, model: [u8], vad: tinyasr.vad.Vad, codes: Vec<str>, pieces_at_once: u64, call: hagel.Call, content_type: str, body: [u8], guess: LanguageGuess, ffmpeg: str = "") -> hagel.CallResult needs { std.tasks.Tasks, hagel.Decoder } {
+pub fn transcribe_call(engine: Engine, model: [u8], vad: tinyasr.vad.Vad, codes: Vec<str>, pieces_at_once: u64, call: hagel.Call, content_type: str, body: [u8], guess: LanguageGuess, ffmpeg: str = "") -> hagel.CallResult needs { std.tasks.Tasks, hagel.Decoder } {
     let form = hagel.read_form(content_type, body) catch { refusal => return bad_request_result(refusal) }
     let options = parse_options(form.fields, codes) catch { refusal => return bad_request_result(refusal) }
     if !call.try_reserve_answer(MAX_ANSWER_BYTES) { return hagel.CallResult { response: hagel.overloaded_response("file") } }
@@ -148,7 +148,7 @@ fn transcribe_call(engine: Engine, model: [u8], vad: tinyasr.vad.Vad, codes: Vec
     hagel.CallResult { response: move response, counter_increments: [1, (samples.len() + SAMPLES_PER_SECOND - 1) / SAMPLES_PER_SECOND], comma_led_log_json: fields }
 }
 
-fn configured_languages(setting: str, codes: Vec<str>) -> Vec<str> fails { hagel.Refusal } {
+pub fn configured_languages(setting: str, codes: Vec<str>) -> Vec<str> fails { hagel.Refusal } {
     let chosen: Vec<str> = []
     if setting == "" { return chosen }
     for part in std.text.split(setting, ",") {
@@ -172,7 +172,7 @@ pub fn LanguageGuess.new(engine: Engine, setting: str, finder_model: [u8]) -> La
     LanguageGuess { choices, fallback, finder }
 }
 
-fn LanguageGuess.language_of(guess: LanguageGuess, samples: [f32], chances: [f32]) -> str needs { std.tasks.Tasks } {
+priv fn LanguageGuess.language_of(guess: LanguageGuess, samples: [f32], chances: [f32]) -> str needs { std.tasks.Tasks } {
     if guess.finder is .Some(finder) {
         let clip = clip_of_voice(samples, chances, MAX_PIECE_SECONDS * SAMPLES_PER_SECOND)
         if clip.len() > 0 { return finder.likeliest(finder.language_chances(clip), guess.choices).0 }

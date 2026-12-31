@@ -2,7 +2,7 @@
 namespace tinyasr.par
 
 /// Below this many multiply-adds a step stays on its thread: waking the others would cost more.
-const MIN_WORK_TO_SPLIT: u64 = 1 << 20
+priv const MIN_WORK_TO_SPLIT: u64 = 1 << 20
 
 pub fn rows_per_block(rows: u64, work: u64) -> u64 needs { std.tasks.Tasks } {
     let threads = std.tasks.Tasks.width()

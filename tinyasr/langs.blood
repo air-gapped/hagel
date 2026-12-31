@@ -29,9 +29,9 @@ pub fn load_langs(tensors: tinyasr.tensors.Tensors, count: u64) -> Vec<Lang> fai
     langs
 }
 
-fn rule_text(tensors: tinyasr.tensors.Tensors, key: str) -> str { tensors.texts.lookup_str(key) ?? "" }
+priv fn rule_text(tensors: tinyasr.tensors.Tensors, key: str) -> str { tensors.texts.lookup_str(key) ?? "" }
 
-fn lang_from_file(tensors: tinyasr.tensors.Tensors, index: u64) -> Lang fails { tinyasr.tensors.Error } {
+priv fn lang_from_file(tensors: tinyasr.tensors.Tensors, index: u64) -> Lang fails { tinyasr.tensors.Error } {
     let code = rule_text(tensors, "lang.$index")
     if code.len() == 0 { fail tinyasr.tensors.Error { message: "model file: a language has no code" } }
     let lang = Lang.new(code)
@@ -61,7 +61,7 @@ fn lang_from_file(tensors: tinyasr.tensors.Tensors, index: u64) -> Lang fails { 
     lang
 }
 
-fn lang_from_built_in_list(tensors: tinyasr.tensors.Tensors, index: u64, count: u64) -> Lang fails { tinyasr.tensors.Error } {
+priv fn lang_from_built_in_list(tensors: tinyasr.tensors.Tensors, index: u64, count: u64) -> Lang fails { tinyasr.tensors.Error } {
     let codes = ["en", "ru", "uk", "es", "it", "pt", "uz", "fa", "km"]
     let known = index
     if tensors.optional_setting("lang.0") is .Some(_) {
@@ -82,7 +82,7 @@ fn lang_from_built_in_list(tensors: tinyasr.tensors.Tensors, index: u64, count: 
     lang
 }
 
-pub fn character_at(text: str, index: u64) -> str {
+priv fn character_at(text: str, index: u64) -> str {
     let at: u64 = 0
     for scalar in text.chars() {
         if at == index { return std.text.from_scalar(scalar) }

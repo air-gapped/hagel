@@ -1,7 +1,7 @@
 // Changed from blood-stt, ears/tensors.blood (Apache-2.0).
 namespace tinyasr_converter
 
-struct Tensors {
+pub struct Tensors {
     file: [u8],
     names: Vec<str>,
     header: Vec<u8>,
@@ -10,7 +10,7 @@ struct Tensors {
     pieces: Vec<str>,
 }
 
-struct Tensor {
+pub struct Tensor {
     rows: u64,
     cols: u64,
     bits: u64,
@@ -20,13 +20,13 @@ struct Tensor {
     scales: Vec<f32>,
 }
 
-const BAD_HEADER: str = "model file: corrupted tensor header"
-const MISSING_TENSOR: str = "model file: a tensor is missing (corrupted or wrong version?)"
-const WRONG_SHAPE: str = "model file: a tensor has an unexpected shape (corrupted or wrong version?)"
+pub const BAD_HEADER: str = "model file: corrupted tensor header"
+pub const MISSING_TENSOR: str = "model file: a tensor is missing (corrupted or wrong version?)"
+pub const WRONG_SHAPE: str = "model file: a tensor has an unexpected shape (corrupted or wrong version?)"
 /// More weights than any real file holds: keeps products of sizes far from overflowing.
-const MAX_WEIGHTS: u64 = 1 << 32
+priv const MAX_WEIGHTS: u64 = 1 << 32
 
-fn Tensors.parse(file: [u8]) -> Tensors fails { tinyasr.tensors.Error } {
+pub fn Tensors.parse(file: [u8]) -> Tensors fails { tinyasr.tensors.Error } {
     let reader = tinyasr.tensors.Reader { at: 0 }
     let magic_at = reader.advance(file, 4)?
     let version = file[magic_at + 3]
@@ -77,7 +77,7 @@ fn Tensors.parse(file: [u8]) -> Tensors fails { tinyasr.tensors.Error } {
     Tensors { file, settings: tinyasr.tensors.Tensors.from_settings(move integers, move text), tensors, pieces, names, header }
 }
 
-fn read_tensor(file: [u8], mut reader: tinyasr.tensors.Reader, may_be_quantized: bool) -> Tensor fails { tinyasr.tensors.Error } {
+pub fn read_tensor(file: [u8], mut reader: tinyasr.tensors.Reader, may_be_quantized: bool) -> Tensor fails { tinyasr.tensors.Error } {
     let quantized = may_be_quantized && reader.read_byte(file)? == 1
     let rows: u64 = 1
     let count: u64 = 1
@@ -117,7 +117,7 @@ fn read_tensor(file: [u8], mut reader: tinyasr.tensors.Reader, may_be_quantized:
 }
 
 @inline(always)
-fn integer_weight(tensor: Tensor, file: [u8], row: u64, col: u64) -> i32 {
+priv fn integer_weight(tensor: Tensor, file: [u8], row: u64, col: u64) -> i32 {
     let index = row * tensor.padded_cols + col
     if tensor.bits == 8 {
         let byte = file[tensor.at + index].to_i32()
@@ -128,17 +128,17 @@ fn integer_weight(tensor: Tensor, file: [u8], row: u64, col: u64) -> i32 {
     }
 }
 
-fn float_weight(tensor: Tensor, file: [u8], row: u64, col: u64) -> f32 {
+priv fn float_weight(tensor: Tensor, file: [u8], row: u64, col: u64) -> f32 {
     if tensor.bits == 0 { return hagel.read_f32(file, tensor.at + (row * tensor.cols + col) * 4) }
     integer_weight(tensor, file, row, col).to_f32() * tensor.scales[row * (tensor.padded_cols / tensor.group) + col / tensor.group]
 }
 
-fn Tensors.rows_and_cols(model: Tensors, name: str) -> (u64, u64) fails { tinyasr.tensors.Error } {
+pub fn Tensors.rows_and_cols(model: Tensors, name: str) -> (u64, u64) fails { tinyasr.tensors.Error } {
     let .Some(tensor) = model.tensors.get_view_str(name) else { fail tinyasr.tensors.Error { message: MISSING_TENSOR } }
     (tensor.rows, tensor.cols)
 }
 
-fn Tensors.float_values(model: Tensors, name: str) -> Vec<f32> fails { tinyasr.tensors.Error } {
+pub fn Tensors.float_values(model: Tensors, name: str) -> Vec<f32> fails { tinyasr.tensors.Error } {
     let .Some(tensor) = model.tensors.get_view_str(name) else { fail tinyasr.tensors.Error { message: MISSING_TENSOR } }
     let values = Vec.with_capacity<f32>(tensor.rows * tensor.cols)
     if tensor.bits == 0 {
@@ -164,13 +164,13 @@ fn Tensors.float_values(model: Tensors, name: str) -> Vec<f32> fails { tinyasr.t
     values
 }
 
-fn Tensors.floats_of_length(model: Tensors, name: str, length: u64) -> Vec<f32> fails { tinyasr.tensors.Error } {
+pub fn Tensors.floats_of_length(model: Tensors, name: str, length: u64) -> Vec<f32> fails { tinyasr.tensors.Error } {
     let values = model.float_values(name)?
     if values.len() != length { fail tinyasr.tensors.Error { message: WRONG_SHAPE } }
     values
 }
 
-fn Tensors.pack_rows(model: Tensors, name: str, outputs: u64, inputs: u64) -> Linear fails { tinyasr.tensors.Error } {
+pub fn Tensors.pack_rows(model: Tensors, name: str, outputs: u64, inputs: u64) -> Linear fails { tinyasr.tensors.Error } {
     let .Some(tensor) = model.tensors.get_view_str(name) else { fail tinyasr.tensors.Error { message: MISSING_TENSOR } }
     if tensor.rows == 0 || (outputs > 0 && outputs != tensor.rows) || tensor.cols != inputs || inputs == 0 { fail tinyasr.tensors.Error { message: WRONG_SHAPE } }
     let bias = Vec.new<f32>()
@@ -187,7 +187,7 @@ fn Tensors.pack_rows(model: Tensors, name: str, outputs: u64, inputs: u64) -> Li
     Linear { weights: .F32(tinyasr.linear.FloatMatrix.from_rows(model.float_values(name)?, tensor.rows, inputs)), bias }
 }
 
-fn Tensors.pack_picked(model: Tensors, name: str, rows: [u32], inputs: u64, column_of: u64 -> u64) -> Linear fails { tinyasr.tensors.Error } {
+pub fn Tensors.pack_picked(model: Tensors, name: str, rows: [u32], inputs: u64, column_of: u64 -> u64) -> Linear fails { tinyasr.tensors.Error } {
     let .Some(tensor) = model.tensors.get_view_str("$name.weight") else { fail tinyasr.tensors.Error { message: MISSING_TENSOR } }
     if tensor.cols != inputs || inputs == 0 { fail tinyasr.tensors.Error { message: WRONG_SHAPE } }
     let bias = model.floats_of_length("$name.bias", tensor.rows)?
@@ -209,7 +209,7 @@ fn Tensors.pack_picked(model: Tensors, name: str, rows: [u32], inputs: u64, colu
     Linear { weights: .F32(tinyasr.linear.FloatMatrix.from_rows(values, outputs, inputs)), bias: picked_bias }
 }
 
-fn Tensors.pack_conv(model: Tensors, name: str, channels_out: u64, channels_in: u64) -> Linear fails { tinyasr.tensors.Error } {
+pub fn Tensors.pack_conv(model: Tensors, name: str, channels_out: u64, channels_in: u64) -> Linear fails { tinyasr.tensors.Error } {
     let .Some(tensor) = model.tensors.get_view_str("$name.weight") else { fail tinyasr.tensors.Error { message: MISSING_TENSOR } }
     let inputs = 9 * channels_in
     if tensor.rows != channels_out || tensor.cols != inputs { fail tinyasr.tensors.Error { message: WRONG_SHAPE } }
@@ -224,4 +224,4 @@ fn Tensors.pack_conv(model: Tensors, name: str, channels_out: u64, channels_in: 
     Linear { weights: .F32(tinyasr.linear.FloatMatrix.from_rows(values, channels_out, inputs)), bias }
 }
 
-fn as_signed_32(word: u64) -> i32 { (if word >= 0x8000_0000 { word.to_i64() - 0x1_0000_0000 } else { word.to_i64() }).to_i32() }
+pub fn as_signed_32(word: u64) -> i32 { (if word >= 0x8000_0000 { word.to_i64() - 0x1_0000_0000 } else { word.to_i64() }).to_i32() }
