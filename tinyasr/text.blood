@@ -39,7 +39,7 @@ pub fn any_scalar(text: str, accepts: u32 -> bool) -> bool {
 
 fn contains_scalar(marks: str, scalar: u32) -> bool { any_scalar(marks, { mark => mark == scalar }) }
 
-pub fn join_pieces(pieces: [str], tokens: [tinyasr.model.Token], start_seconds: f64) -> Vec<Word> {
+pub fn join_pieces_into_words(pieces: [str], tokens: [tinyasr.model.Token], start_seconds: f64) -> Vec<Word> {
     let words = Vec.new<Word>()
     for token in tokens {
         if token.id == END_OF_SPEECH { continue }
@@ -54,10 +54,10 @@ pub fn join_pieces(pieces: [str], tokens: [tinyasr.model.Token], start_seconds: 
             words.push(Word { text: piece.replace("▁", ""), first_token_seconds: at_seconds, last_sound_seconds: at_seconds, token_bytes_and_seconds: [(0u64, at_seconds)].to_vec(), joins_previous: false })
         }
     }
-    drop_empty(words)
+    without_empty_words(words)
 }
 
-fn drop_empty(words: [Word]) -> Vec<Word> {
+fn without_empty_words(words: [Word]) -> Vec<Word> {
     let spoken = Vec.new<Word>()
     for word in words { if word.text.len() > 0 { spoken.push(word.clone()) } }
     spoken
@@ -81,7 +81,7 @@ pub fn scalars(text: str) -> Vec<u32> {
     out
 }
 
-fn Word.time_of_byte(word: Word, byte_at: u64) -> f64 {
+fn Word.seconds_at_byte(word: Word, byte_at: u64) -> f64 {
     let seconds = word.first_token_seconds
     for (token_byte, token_seconds) in word.token_bytes_and_seconds { if token_byte <= byte_at { seconds = token_seconds } }
     seconds
@@ -98,8 +98,8 @@ fn cut_and_time(word: Word, scalars: [u32], cuts: [(u64, u64)], mut out: Vec<Wor
         let (from, to) = cuts[index]
         let text = ""
         for i in from..to { text.push(std.text.from_scalar(scalars[i])) }
-        let first_token_seconds = word.time_of_byte(byte_offsets[from])
-        let last_sound_seconds = word.time_of_byte(byte_offsets[to - 1])
+        let first_token_seconds = word.seconds_at_byte(byte_offsets[from])
+        let last_sound_seconds = word.seconds_at_byte(byte_offsets[to - 1])
         out.push(Word { text, first_token_seconds, last_sound_seconds, token_bytes_and_seconds: [(0u64, first_token_seconds)].to_vec(), joins_previous: index > 0 || word.joins_previous })
     }
 }
@@ -183,7 +183,7 @@ fn split_khmer_syllables(word: Word, mut out: Vec<Word>) {
     cut_and_time(word, letters, cuts, mut out)
 }
 
-pub fn spoken_spans(words: [Word], start_seconds: f64, voiced: i64 -> Option<bool>) -> Vec<(f64, f64)> {
+pub fn spoken_spans_in_seconds(words: [Word], start_seconds: f64, voiced: i64 -> Option<bool>) -> Vec<(f64, f64)> {
     let previous_end_seconds = start_seconds
     let frames = Vec.new<(i64, i64)>()
     for word in words {

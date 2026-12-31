@@ -87,7 +87,7 @@ fn Model.new_memory(model: Model, weights: [u8], language: u64) -> Memory {
     let memory = Memory { context: Vec.filled<u32>(model.context_length, 0), decoded: Vec.new(), hidden: Vec.filled<f32>(width, 0.0), cell: Vec.filled<f32>(width, 0.0), language }
     // the LSTM learned to start from a blank
     if model.lstm is .Some(layer) { layer.step(weights, model.token_vector(weights, 0), mut memory.hidden, mut memory.cell) }
-    memory.decoded = model.decode(weights, memory.context, memory.hidden, language)
+    memory.decoded = model.run_decoder(weights, memory.context, memory.hidden, language)
     memory
 }
 
@@ -152,7 +152,7 @@ fn grouped_conv_relu(weights: [u8], rows: [f32], channels: u64, taps: u64) -> Ve
     out
 }
 
-fn Model.decode(model: Model, weights: [u8], context: [u32], hidden: [f32], language: u64) -> Vec<f32> {
+fn Model.run_decoder(model: Model, weights: [u8], context: [u32], hidden: [f32], language: u64) -> Vec<f32> {
     let decoded = model.context_vector(weights, context)
     if model.lstm is .Some(layer) { tinyasr.num.add_scaled(mut decoded, layer.gate, layer.proj.apply_here(weights, hidden, 1)) }
     if language < model.decoder_language.len() { hagel.add_to(mut decoded, model.decoder_language[language].to_floats(weights)) }
@@ -162,7 +162,7 @@ fn Model.decode(model: Model, weights: [u8], context: [u32], hidden: [f32], lang
 fn Model.add_token(model: Model, weights: [u8], mut memory: Memory, id: u32) {
     memory.slide_context(id)
     if model.lstm is .Some(layer) { layer.step(weights, model.token_vector(weights, id), mut memory.hidden, mut memory.cell) }
-    memory.decoded = model.decode(weights, memory.context, memory.hidden, memory.language)
+    memory.decoded = model.run_decoder(weights, memory.context, memory.hidden, memory.language)
 }
 
 fn Memory.slide_context(mut memory: Memory, id: u32) {
@@ -191,7 +191,7 @@ fn Model.add_waiting_tokens(model: Model, weights: [u8], mut hypotheses: Vec<Hyp
         let hidden = Vec.new<f32>()
         for i in waiting { hidden.append_copy(hypotheses[i].memory.hidden) }
         let gates = Vec.new<f32>()
-        for i in waiting { tinyasr.num.append(mut gates, seen.product_of(weights, model, layer, hypotheses[i].tokens[hypotheses[i].tokens.len() - 1].id)) }
+        for i in waiting { tinyasr.num.append(mut gates, seen.find_or_compute(weights, model, layer, hypotheses[i].tokens[hypotheses[i].tokens.len() - 1].id)) }
         hagel.add_to(mut gates, layer.from_hidden.apply_here(weights, hidden, count))
         hidden.clear()
         let gates_width = 4 * layer.hidden
@@ -212,7 +212,7 @@ fn Model.add_waiting_tokens(model: Model, weights: [u8], mut hypotheses: Vec<Hyp
     for row in 0..count { hypotheses[waiting[row]].memory.decoded = projected[row * projected_width..(row + 1) * projected_width].to_vec() }
 }
 
-fn TokenProducts.product_of(mut seen: TokenProducts, weights: [u8], model: Model, layer: Lstm, id: u32) -> Vec<f32> {
+fn TokenProducts.find_or_compute(mut seen: TokenProducts, weights: [u8], model: Model, layer: Lstm, id: u32) -> Vec<f32> {
     for i in 0..seen.ids.len() { if seen.ids[i] == id { return seen.rows[i].clone() } }
     if seen.ids.len() == MAX_KEPT_TOKEN_PRODUCTS {
         seen.ids.drop_front(1)
@@ -296,7 +296,7 @@ struct Choice {
     token_log_probability: f32,
 }
 
-fn put_or_merge(mut hypotheses: Vec<Hypothesis>, move hypothesis: Hypothesis) {
+fn merge_or_push(mut hypotheses: Vec<Hypothesis>, move hypothesis: Hypothesis) {
     for i in 0..hypotheses.len() {
         if same_tokens(hypotheses[i].tokens, hypothesis.tokens) {
             let larger = hypotheses[i].log_probability.max(hypothesis.log_probability)
@@ -323,7 +323,7 @@ fn Hypothesis.extended(hypothesis: Hypothesis, choice: Choice, id: u32, frame: u
     next
 }
 
-fn keep_best(mut best: Vec<Choice>, choice: Choice, max_kept: u64) {
+fn insert_if_among_best(mut best: Vec<Choice>, choice: Choice, max_kept: u64) {
     if best.len() == max_kept {
         if !(choice.score > best[max_kept - 1].score) { return }
         best.truncate(max_kept - 1)
@@ -342,7 +342,7 @@ fn blank_output(ids: [u32]) -> u64 {
     0
 }
 
-fn keep_best_outputs(mut best: Vec<Choice>, logits: [f32], log_sum: f32, log_probability: f32, hypothesis: u64, max_kept: u64) {
+fn insert_outputs_among_best(mut best: Vec<Choice>, logits: [f32], log_sum: f32, log_probability: f32, hypothesis: u64, max_kept: u64) {
     let start: u64 = 0
     while start < logits.len() {
         let end = std.num.min(start + OUTPUTS_AT_ONCE, logits.len())
@@ -350,7 +350,7 @@ fn keep_best_outputs(mut best: Vec<Choice>, logits: [f32], log_sum: f32, log_pro
             start = end
             continue
         }
-        for output in start..end { keep_best(mut best, Choice { score: log_probability + logits[output] - log_sum, hypothesis, output, token_log_probability: logits[output] - log_sum }, max_kept) }
+        for output in start..end { insert_if_among_best(mut best, Choice { score: log_probability + logits[output] - log_sum, hypothesis, output, token_log_probability: logits[output] - log_sum }, max_kept) }
         start = end
     }
 }
@@ -368,8 +368,7 @@ fn Model.beam_search_by_frame(model: Model, weights: [u8], should_stop: () -> bo
         let logits = model.outputs[language].linear.apply_here(weights, joiner_inputs(projected[frame * width..(frame + 1) * width], hypotheses), count)
         let outputs = logits.len() / count
         let log_sums: Vec<f32> = []
-        // whether no text has anything to add here. The likeliest one does not speak for the others: it can be
-        // the one that missed the voice.
+        // Ask every text: the likeliest one can be the one that missed the voice.
         let all_blank = true
         for index in 0..count {
             let own_logits = logits[index * outputs..(index + 1) * outputs]
@@ -381,9 +380,9 @@ fn Model.beam_search_by_frame(model: Model, weights: [u8], should_stop: () -> bo
             continue
         }
         let best = Vec.new<Choice>()
-        for index in 0..count { keep_best_outputs(mut best, logits[index * outputs..(index + 1) * outputs], log_sums[index], hypotheses[index].log_probability, index, beam_width) }
+        for index in 0..count { insert_outputs_among_best(mut best, logits[index * outputs..(index + 1) * outputs], log_sums[index], hypotheses[index].log_probability, index, beam_width) }
         let next = Vec.new<Hypothesis>()
-        for choice in best { if choice.score >= best[0].score - GIVE_UP_MARGIN { put_or_merge(mut next, hypotheses[choice.hypothesis].extended(choice, model.outputs[language].ids[choice.output], frame)) } }
+        for choice in best { if choice.score >= best[0].score - GIVE_UP_MARGIN { merge_or_push(mut next, hypotheses[choice.hypothesis].extended(choice, model.outputs[language].ids[choice.output], frame)) } }
         model.add_waiting_tokens(weights, mut next, mut products)
         hypotheses = next
     }
@@ -438,30 +437,30 @@ fn Model.beam_search_by_duration(model: Model, weights: [u8], should_stop: () ->
                 let own_logits = logits[index * outputs..(index + 1) * outputs]
                 let duration_log_probabilities = log_softmax(duration_logits[index * durations..(index + 1) * durations])
                 let best_outputs = Vec.new<Choice>()
-                keep_best_outputs(mut best_outputs, own_logits, tinyasr.num.log_sum_exp(own_logits, tinyasr.num.largest(own_logits)), 0.0, index, beam_width)
+                insert_outputs_among_best(mut best_outputs, own_logits, tinyasr.num.log_sum_exp(own_logits, tinyasr.num.largest(own_logits)), 0.0, index, beam_width)
                 let best = Vec.new<Choice>()
                 for choice in best_outputs {
                     for duration_frames in 0..durations {
                         if model.outputs[language].ids[choice.output] == 0 && duration_frames == 0 { continue }
-                        keep_best(mut best, Choice { score: current[index].log_probability + choice.token_log_probability + duration_log_probabilities[duration_frames], hypothesis: index, duration_frames, output: choice.output, token_log_probability: choice.token_log_probability }, beam_width)
+                        insert_if_among_best(mut best, Choice { score: current[index].log_probability + choice.token_log_probability + duration_log_probabilities[duration_frames], hypothesis: index, duration_frames, output: choice.output, token_log_probability: choice.token_log_probability }, beam_width)
                     }
                 }
                 for choice in best {
                     let next = current[index].extended(choice, model.outputs[language].ids[choice.output], frame)
                     if choice.duration_frames == 0 {
-                        put_or_merge(mut same_frame, next)
+                        merge_or_push(mut same_frame, next)
                     } else if frame + choice.duration_frames >= frames {
-                        put_or_merge(mut finished, next)
+                        merge_or_push(mut finished, next)
                     } else {
                         best_by_frame[frame + choice.duration_frames] = best_by_frame[frame + choice.duration_frames].max(next.log_probability)
-                        put_or_merge(mut waiting_by_frame[frame + choice.duration_frames], next)
+                        merge_or_push(mut waiting_by_frame[frame + choice.duration_frames], next)
                     }
                 }
             }
             current = same_frame
         }
         model.add_waiting_tokens(weights, mut current, mut products)
-        for next in current { if frame + 1 >= frames { put_or_merge(mut finished, next.clone()) } else { put_or_merge(mut waiting_by_frame[frame + 1], next.clone()) } }
+        for next in current { if frame + 1 >= frames { merge_or_push(mut finished, next.clone()) } else { merge_or_push(mut waiting_by_frame[frame + 1], next.clone()) } }
     }
     likeliest_tokens(finished)
 }
@@ -474,7 +473,7 @@ pub fn Model.encode(model: Model, weights: [u8], fbank: tinyasr.fbank.Fbank, sho
     let language_vector = model.encoder_language[language].to_floats(weights)
     match model.encoder {
         .Zipformer(encoder) => {
-            let (front_rows, front_count) = encoder.front(weights, should_stop, features, frames)
+            let (front_rows, front_count) = encoder.run_front_end(weights, should_stop, features, frames)
             if front_count == 0 { return .None }
             add_to_each_row(mut front_rows, language_vector)
             let rows = encoder.encode(weights, should_stop, front_rows, front_count)
@@ -560,8 +559,6 @@ fn language_vectors(tensors: tinyasr.tensors.Tensors, name: str, languages: u64,
     out
 }
 
-/// The recognizer from its file. Every size is checked here, so that a damaged file is an error now
-/// and never a crash later.
 pub fn Model.load(tensors: tinyasr.tensors.Tensors) -> Model fails { tinyasr.tensors.Error } {
     let context_length = tensors.setting("context", 1, 16)?
     let zap = (tensors.texts.lookup_str("arch") ?? "") == "zapformer" || (tensors.optional_setting("arch") ?? 0) == 1
@@ -579,7 +576,7 @@ pub fn Model.load(tensors: tinyasr.tensors.Tensors) -> Model fails { tinyasr.ten
         .Zipformer(loaded)
     }
     let language_count = tensors.setting("n_langs", 1, 256)?
-    let langs = tinyasr.langs.load(tensors, language_count)?
+    let langs = tinyasr.langs.load_langs(tensors, language_count)?
     let encoder_language = language_vectors(tensors, "lang_embed.weight", language_count, encoder_input)?
     let (tokens, decoder_width) = tensors.rows_and_cols("decoder.embedding.weight")?
     if decoder_width == 0 || decoder_width % CONV_GROUP != 0 || tokens == 0 { fail tinyasr.tensors.wrong_shape() }

@@ -37,7 +37,7 @@ fn voice_chances(vad: tinyasr.vad.Vad, samples: [f32], call: hagel.Call) -> Vec<
     all
 }
 
-fn speech_frames(chances: [f32], voice_on: f32, voice_off: f32, sample_count: u64) -> Vec<bool> {
+fn speech_by_frame(chances: [f32], voice_on: f32, voice_off: f32, sample_count: u64) -> Vec<bool> {
     let by_chunk: Vec<bool> = []
     let speaking = false
     for chance in chances {
@@ -66,7 +66,6 @@ fn chances_of_stretch(vad: tinyasr.vad.Vad, samples: [f32], first_chunk: u64, en
     chances
 }
 
-// Even an entirely missed recording can be longer than 30 seconds.
 fn cut_at_pauses(speech: [bool], first_frame: u64, end_frame: u64) -> Vec<(u64, u64)> {
     let pieces: Vec<(u64, u64)> = []
     let frame = first_frame
@@ -95,20 +94,18 @@ fn cut_at_pauses(speech: [bool], first_frame: u64, end_frame: u64) -> Vec<(u64, 
     pieces
 }
 
-// Ownership spans the pauses. Only hear the usual context around voice,
-// with less padding on the last retry. Context never changes ownership.
-fn frames_to_hear(speech: [bool], start: u64, end: u64, pass: u64, followed_by_word: bool = false) -> (u64, u64) {
-    let (voice_from, voice_to) = (start, end)
-    while voice_from < end && !speech[voice_from] { voice_from += 1 }
+fn frames_to_hear(speech: [bool], owned_from: u64, owned_to: u64, pass: u64, followed_by_word: bool = false) -> (u64, u64) {
+    let (voice_from, voice_to) = (owned_from, owned_to)
+    while voice_from < owned_to && !speech[voice_from] { voice_from += 1 }
     while voice_to > voice_from && !speech[voice_to - 1] { voice_to -= 1 }
     if pass == LAST_RETRY {
-        let from = std.num.max(start, std.u64.saturating_sub(voice_from, LAST_RETRY_FRAMES_BEFORE))
-        let latest_end = if followed_by_word { std.num.min(end + OVERLAP_FRAMES, speech.len()) } else { end }
+        let from = std.num.max(owned_from, std.u64.saturating_sub(voice_from, LAST_RETRY_FRAMES_BEFORE))
+        let latest_end = if followed_by_word { std.num.min(owned_to + OVERLAP_FRAMES, speech.len()) } else { owned_to }
         return (from, std.num.min(voice_to + LAST_RETRY_FRAMES_AFTER, latest_end))
     }
     let from = std.u64.saturating_sub(voice_from, CONTEXT_FRAMES_BEFORE)
     let to = std.num.min(voice_to + CONTEXT_FRAMES_AFTER, speech.len())
-    if pass == RETRY { (std.num.max(start, from), std.num.min(end, to)) } else { (from, to) }
+    if pass == RETRY { (std.num.max(owned_from, from), std.num.min(owned_to, to)) } else { (from, to) }
 }
 
 test "pieces are cut at the longest silence" {
@@ -146,7 +143,6 @@ fn unheard_gaps(words: [Word], speech: [bool], start: u64, end: u64, pass: u64 =
         let (voiced_frames, last_voice_end, longest_pause, cut, voiced_frames_before_cut) = (0u64, from, 0u64, from, 0u64)
         for frame in from..to {
             if !speech[frame] { continue }
-            // On the last retry separate speakers at their longest pause.
             if voiced_frames > 0 && frame - last_voice_end > longest_pause {
                 longest_pause = frame - last_voice_end
                 cut = last_voice_end + longest_pause / 2
@@ -155,8 +151,8 @@ fn unheard_gaps(words: [Word], speech: [bool], start: u64, end: u64, pass: u64 =
             voiced_frames += 1
             last_voice_end = frame + 1
         }
-        if pass == FIRST_PASS && voiced_frames < MIN_UNHEARD_FRAMES && longest_pause >= MIN_UNHEARD_FRAMES && word > 0 && word < words.len() {
-            // Scattered marks after a long pause need a fresh detector reading.
+        let scattered_after_long_pause = voiced_frames < MIN_UNHEARD_FRAMES && longest_pause >= MIN_UNHEARD_FRAMES && word > 0 && word < words.len()
+        if pass == FIRST_PASS && scattered_after_long_pause {
             gaps.push((word, cut, std.num.min(to, last_voice_end + CONTEXT_FRAMES_AFTER)))
         } else if pass == RETRY && longest_pause >= SPEAKER_PAUSE_FRAMES && (voiced_frames_before_cut >= MIN_UNHEARD_FRAMES || voiced_frames - voiced_frames_before_cut >= MIN_UNHEARD_FRAMES) {
             if voiced_frames_before_cut >= MIN_UNHEARD_FRAMES { gaps.push((word, from, cut)) }
@@ -169,13 +165,13 @@ fn unheard_gaps(words: [Word], speech: [bool], start: u64, end: u64, pass: u64 =
     gaps
 }
 
-fn enough_voice(speech: [bool]) -> bool {
+fn has_enough_voice(speech: [bool]) -> bool {
     let frames = 0u64
     for voice in speech { if voice { frames += 1 } }
     frames >= MIN_UNHEARD_FRAMES
 }
 
-fn words_owned_by(engine: Engine, model: [u8], samples: [f32], speech: [bool], code: str, owned_from: u64, owned_to: u64, heard_from: u64, heard_to: u64, call: hagel.Call) -> Vec<Word> needs { std.tasks.Tasks } {
+fn hear_owned_words(engine: Engine, model: [u8], samples: [f32], speech: [bool], code: str, owned_from: u64, owned_to: u64, heard_from: u64, heard_to: u64, call: hagel.Call) -> Vec<Word> needs { std.tasks.Tasks } {
     if call.should_stop() { return [] }
     let sound = samples[heard_from * FRAME_SAMPLES..std.num.min(heard_to * FRAME_SAMPLES, samples.len())]
     let words = hear(engine, model, sound, speech[heard_from..heard_to], code, { => call.should_stop() })
@@ -191,13 +187,11 @@ fn words_owned_by(engine: Engine, model: [u8], samples: [f32], speech: [bool], c
     words
 }
 
-fn words_with_retries(engine: Engine, model: [u8], vad: tinyasr.vad.Vad, samples: [f32], speech: [bool], code: str, owned_from: u64, owned_to: u64, call: hagel.Call, pass: u64 = FIRST_PASS, frames_already_heard: u64 = 0, next_word_text: str = "") -> Vec<Word> needs { std.tasks.Tasks } {
+fn hear_with_retries(engine: Engine, model: [u8], vad: tinyasr.vad.Vad, samples: [f32], speech: [bool], code: str, owned_from: u64, owned_to: u64, call: hagel.Call, pass: u64 = FIRST_PASS, frames_already_heard: u64 = 0, next_word_text: str = "") -> Vec<Word> needs { std.tasks.Tasks } {
     let (heard_from, heard_to) = frames_to_hear(speech, owned_from, owned_to, pass, next_word_text != "")
-    // Never decode the same window twice. If the whole piece was missed,
-    // go straight to the narrower retry.
     if pass == LAST_RETRY {
         heard_to = std.num.min(heard_to, heard_from + frames_already_heard - 1)
-        let words = words_owned_by(engine, model, samples, speech, code, owned_from, owned_to, heard_from, heard_to, call)
+        let words = hear_owned_words(engine, model, samples, speech, code, owned_from, owned_to, heard_from, heard_to, call)
         // The next word can move a few frames earlier on replay.
         let count = words.len()
         if heard_to > owned_to && count > 0 && words[count - 1].text == next_word_text && words[count - 1].end_seconds * FRAMES_PER_SECOND + OVERLAP_FRAMES.to_f64() >= owned_to.to_f64() {
@@ -205,39 +199,40 @@ fn words_with_retries(engine: Engine, model: [u8], vad: tinyasr.vad.Vad, samples
         }
         return words
     }
-    let first_heard = if pass == RETRY && heard_to - heard_from >= frames_already_heard { [] } else { words_owned_by(engine, model, samples, speech, code, owned_from, owned_to, heard_from, heard_to, call) }
+    let same_window_again = pass == RETRY && heard_to - heard_from >= frames_already_heard
+    let first_heard = if same_window_again { [] } else { hear_owned_words(engine, model, samples, speech, code, owned_from, owned_to, heard_from, heard_to, call) }
     let gaps = unheard_gaps(first_heard, speech, owned_from, owned_to, pass)
     if gaps.len() == 0 { return first_heard }
     let all: Vec<Word> = []
     let copied = 0u64
     for (words_before_gap, gap_from, gap_to) in gaps {
         let speech_read_again: Vec<bool> = []
-        if pass == FIRST_PASS && !enough_voice(speech[gap_from..gap_to]) {
-            let (voice_on, voice_off) = voice_limits(engine, code)
+        if pass == FIRST_PASS && !has_enough_voice(speech[gap_from..gap_to]) {
+            let (voice_on, voice_off) = voice_thresholds(engine, code)
             let gap_samples = samples[gap_from * FRAME_SAMPLES..std.num.min(gap_to * FRAME_SAMPLES, samples.len())]
-            let voice_marks = speech_frames(voice_chances(vad, gap_samples, call), voice_on, voice_off, gap_samples.len())
-            if !enough_voice(voice_marks) { continue }
+            let voice_marks = speech_by_frame(voice_chances(vad, gap_samples, call), voice_on, voice_off, gap_samples.len())
+            if !has_enough_voice(voice_marks) { continue }
             speech_read_again = speech.to_vec()
             for index in 0..voice_marks.len() { speech_read_again[gap_from + index] = voice_marks[index] }
         }
         let speech_now = if speech_read_again.len() > 0 { speech_read_again[..] } else { speech }
         while copied < words_before_gap { all.push(first_heard[copied].clone()); copied += 1 }
         let text_after_gap = if words_before_gap < first_heard.len() { first_heard[words_before_gap].text } else if gap_to == owned_to { next_word_text } else { "" }
-        for word in words_with_retries(engine, model, vad, samples, speech_now, code, gap_from, gap_to, call, pass + 1, heard_to - heard_from, text_after_gap) { all.push(word.clone()) }
+        for word in hear_with_retries(engine, model, vad, samples, speech_now, code, gap_from, gap_to, call, pass + 1, heard_to - heard_from, text_after_gap) { all.push(word.clone()) }
     }
     while copied < first_heard.len() { all.push(first_heard[copied].clone()); copied += 1 }
     all
 }
 
-fn transcribe(engine: Engine, model: [u8], vad: tinyasr.vad.Vad, samples: [f32], chances: [f32], code: str, pieces_at_once: u64, call: hagel.Call, on_piece_heard: (u64, u64, [Word]) -> ()) -> Vec<bool> needs { std.tasks.Tasks } {
-    let (voice_on, voice_off) = voice_limits(engine, code)
-    let speech = speech_frames(chances, voice_on, voice_off, samples.len())
+fn transcribe_pieces(engine: Engine, model: [u8], vad: tinyasr.vad.Vad, samples: [f32], chances: [f32], code: str, pieces_at_once: u64, call: hagel.Call, on_piece_heard: (u64, u64, [Word]) -> ()) -> Vec<bool> needs { std.tasks.Tasks } {
+    let (voice_on, voice_off) = voice_thresholds(engine, code)
+    let speech = speech_by_frame(chances, voice_on, voice_off, samples.len())
     let pieces = cut_at_pauses(speech, 0, speech.len())
     let next = 0u64
     while next < pieces.len() {
         if call.should_stop() { return speech }
         let batch_end = std.num.min(next + pieces_at_once, pieces.len())
-        let batch = std.tasks.par_map_dynamic(pieces[next..batch_end], 1) { piece => words_with_retries(engine, model, vad, samples, speech, code, piece.0, piece.1, call) }
+        let batch = std.tasks.par_map_dynamic(pieces[next..batch_end], 1) { piece => hear_with_retries(engine, model, vad, samples, speech, code, piece.0, piece.1, call) }
         for words in batch {
             on_piece_heard(pieces[next].0, pieces[next].1, words)
             next += 1
@@ -246,9 +241,8 @@ fn transcribe(engine: Engine, model: [u8], vad: tinyasr.vad.Vad, samples: [f32],
     speech
 }
 
-// TinyLID's Silero ranges. Join 200 ms edges before concatenating them.
-// Keep even a very short utterance if there are no longer stretches.
-fn voice_clip(samples: [f32], chances: [f32], max_samples: u64) -> Vec<f32> {
+// The same stretches as TinyLID cuts.
+fn clip_of_voice(samples: [f32], chances: [f32], max_samples: u64) -> Vec<f32> {
     let clip: Vec<f32> = []
     let used_to = 0u64
     let first_short_stretch: Option<(u64, u64)> = .None
@@ -276,8 +270,8 @@ fn voice_clip(samples: [f32], chances: [f32], max_samples: u64) -> Vec<f32> {
     clip
 }
 
-// Pass 2 skips the provisional cuts used only to schedule retries.
-fn unheard_spans(words: [Word], speech: [bool], duration_seconds: f64) -> Vec<(f64, f64)> {
+// LAST_RETRY, since the cuts of the passes before it only schedule retries.
+fn unheard_spans_in_seconds(words: [Word], speech: [bool], duration_seconds: f64) -> Vec<(f64, f64)> {
     let spans: Vec<(f64, f64)> = []
     for (_, first_frame, end_frame) in unheard_gaps(words, speech, 0, speech.len(), LAST_RETRY) {
         let start_seconds = first_frame.to_f64() / FRAMES_PER_SECOND

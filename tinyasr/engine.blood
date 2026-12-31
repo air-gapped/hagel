@@ -70,15 +70,13 @@ pub fn languages(engine: Engine, variants: bool = false) -> Vec<str> {
     codes
 }
 
-pub fn voice_limits(engine: Engine, code: str) -> (f32, f32) {
+pub fn voice_thresholds(engine: Engine, code: str) -> (f32, f32) {
     for route in engine.routes { if code == route.code { return (route.voice_on, route.voice_off) } }
     (tinyasr.model.DEFAULT_VOICE_ON, tinyasr.model.DEFAULT_VOICE_OFF)
 }
 
-/// Upper bound for 0..30 s. The front convolution can hold 50 rows/s of
-/// 19 × 9 × 64 floats plus its input and result. Attention uses up to
-/// 8 heads of 50 × 50 scores per second squared. These peaks do not overlap.
-/// Allow another 16 MiB for decoder hypotheses, feature tables and padding.
+/// The convolution peaks at 50 rows of 19 × 9 × 64 floats a second, attention at 8 heads of 50 × 50 scores
+/// a second squared, never both at once.
 pub fn work_bytes(seconds: u64) -> u64 { (FIXED_WORK_MIB + std.num.min(seconds, MAX_PIECE_SECONDS) * WORK_MIB_PER_SECOND) << 20 }
 
 pub fn hear(engine: Engine, file: [u8], sound: [f32], speech: [bool], code: str, should_stop: () -> bool) -> Vec<Word> needs { std.tasks.Tasks } {
@@ -95,8 +93,8 @@ fn recognize(engine: Engine, file: [u8], sound: [f32], speech: [bool], code: str
         let language = route.language
         let weights = file[route.weights_at..]
         let rules = model.langs[language]
-        let heard = tinyasr.text.split_into_units(search(model, weights, engine.fbank, sound, speech, language, beam_width, should_stop), rules.units)
-        let spans = tinyasr.text.spoken_spans(heard, 0.0, { i => if i >= 0 && i.to_u64() < speech.len() { .Some(speech[i.to_u64()]) } else { .None } })
+        let heard = tinyasr.text.split_into_units(decode_words(model, weights, engine.fbank, sound, speech, language, beam_width, should_stop), rules.units)
+        let spans = tinyasr.text.spoken_spans_in_seconds(heard, 0.0, { i => if i >= 0 && i.to_u64() < speech.len() { .Some(speech[i.to_u64()]) } else { .None } })
         let sound_seconds = sound.len().to_f64() / SAMPLES_PER_SECOND.to_f64()
         for i in 0..heard.len() {
             words.push(Word { text: heard[i].text.clone(), start_seconds: std.f64.min(spans[i].0, sound_seconds), end_seconds: std.f64.min(spans[i].1, sound_seconds), joins_previous: heard[i].joins_previous })
@@ -164,7 +162,7 @@ fn join_frames_and_quiet(sound: [f32], frames: [u64]) -> Vec<f32> {
     audio
 }
 
-fn frame_after_pause(speech: [bool], first_frame: u64) -> u64 {
+fn frame_into_next_pause(speech: [bool], first_frame: u64) -> u64 {
     let frame = first_frame
     while frame < speech.len() {
         while frame < speech.len() && !speech[frame] { frame += 1 }
@@ -176,9 +174,9 @@ fn frame_after_pause(speech: [bool], first_frame: u64) -> u64 {
     0
 }
 
-/// An absent mask means the caller supplied a whole piece.
 fn piece_end(speech: [bool], frames: u64) -> (u64, bool) {
-    if speech.len() < frames { return (frames, false) }
+    let is_whole_piece = speech.len() < frames
+    if is_whole_piece { return (frames, false) }
     let frame = 0u64
     while frame < frames && !speech[frame] { frame += 1 }
     if frame == frames { return (0, false) }
@@ -192,7 +190,7 @@ fn piece_end(speech: [bool], frames: u64) -> (u64, bool) {
     (end, false)
 }
 
-fn split_at_sentence_or_gap(words: [tinyasr.text.Word], lang: tinyasr.langs.Lang) -> (u64, u64, u64) {
+fn cut_after_sentence_or_gap(words: [tinyasr.text.Word], lang: tinyasr.langs.Lang) -> (u64, u64, u64) {
     let words_before_cut = words.len() - 1
     let longest_gap_seconds = 0.0f64
     let replay_frames = REPLAY_FRAMES_AFTER_GAP
@@ -206,7 +204,7 @@ fn split_at_sentence_or_gap(words: [tinyasr.text.Word], lang: tinyasr.langs.Lang
     (words_before_cut, ((times[times.len() - 1].1 + words[words_before_cut].first_token_seconds) / (2.0 * FRAME_SECONDS) + 0.5).to_u64(), replay_frames)
 }
 
-fn search(model: tinyasr.model.Model, weights: [u8], fbank: tinyasr.fbank.Fbank, sound: [f32], speech: [bool], language: u64, beam_width: u64, should_stop: () -> bool) -> Vec<tinyasr.text.Word> needs { std.tasks.Tasks } {
+fn decode_words(model: tinyasr.model.Model, weights: [u8], fbank: tinyasr.fbank.Fbank, sound: [f32], speech: [bool], language: u64, beam_width: u64, should_stop: () -> bool) -> Vec<tinyasr.text.Word> needs { std.tasks.Tasks } {
     let frames = (sound.len() + FRAME_SAMPLES - 1) / FRAME_SAMPLES
     let found: Vec<tinyasr.text.Word> = []
     let first_frame = 0u64
@@ -218,7 +216,7 @@ fn search(model: tinyasr.model.Model, weights: [u8], fbank: tinyasr.fbank.Fbank,
         let speech_ahead = speech[std.num.min(first_frame, speech.len())..std.num.min(frames, speech.len())]
         let (frames_to_piece_end, ends_in_quiet) = piece_end(speech_ahead, frames - first_frame)
         if frames_to_piece_end == 0 { break }
-        let frames_to_pause = if model.has_end_head() { frame_after_pause(speech_ahead, pause_search_from) } else { 0 }
+        let frames_to_pause = if model.has_end_head() { frame_into_next_pause(speech_ahead, pause_search_from) } else { 0 }
         if frames_to_pause > frames_to_piece_end { frames_to_pause = 0 }
         let start_frame = first_frame - std.num.min(first_frame, replay_frames)
         let end_frame = first_frame + if frames_to_pause > 0 { frames_to_pause } else { frames_to_piece_end }
@@ -235,7 +233,7 @@ fn search(model: tinyasr.model.Model, weights: [u8], fbank: tinyasr.fbank.Fbank,
         let tokens = model.beam_search(weights, should_stop, encoded, encoded_frames, language, beam_width)
         if should_stop() { return Vec.new() }
         for index in 0..tokens.len() { tokens[index].frame = start_frame + frames_to_read[std.num.min(tokens[index].frame, frames_to_read.len() - 1)] }
-        let words = tinyasr.text.join_pieces(model.pieces, tokens, 0.0)
+        let words = tinyasr.text.join_pieces_into_words(model.pieces, tokens, 0.0)
         let repeated = 0u64
         while repeated < words.len() && words[repeated].first_token_seconds < first_frame.to_f64() * FRAME_SECONDS - FRAME_SECONDS / 2.0 { repeated += 1 }
         let fresh = words[repeated..]
@@ -247,7 +245,7 @@ fn search(model: tinyasr.model.Model, weights: [u8], fbank: tinyasr.fbank.Fbank,
                 let last = words[words.len() - 1].text
                 if !tinyasr.text.ends_sentence(last, lang) { words[words.len() - 1].text = "${tinyasr.text.strip_trailing_marks(last, lang)}${lang.full_stop}" }
             } else if end_frame < frames && fresh_count > 1 {
-                let (words_before_cut, cut_frame, replay_after_cut) = split_at_sentence_or_gap(fresh, lang)
+                let (words_before_cut, cut_frame, replay_after_cut) = cut_after_sentence_or_gap(fresh, lang)
                 fresh_count = words_before_cut
                 next_frame = cut_frame
                 replay_frames = replay_after_cut

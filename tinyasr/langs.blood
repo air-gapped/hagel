@@ -23,15 +23,15 @@ pub fn Lang.new(code: str) -> Lang {
     Lang { code: code.clone(), full_stop: ".", open_quote: "", close_quote: "", own_letters: "", units: .WholeWords, sentence_ends: "", trailing_marks: "" }
 }
 
-pub fn load(tensors: tinyasr.tensors.Tensors, count: u64) -> Vec<Lang> fails { tinyasr.tensors.Error } {
+pub fn load_langs(tensors: tinyasr.tensors.Tensors, count: u64) -> Vec<Lang> fails { tinyasr.tensors.Error } {
     let langs = Vec.new<Lang>()
-    for index in 0..count { langs.push(if tensors.texts.len() == 0 { from_built_in_list(tensors, index, count)? } else { from_file(tensors, index)? }) }
+    for index in 0..count { langs.push(if tensors.texts.len() == 0 { lang_from_built_in_list(tensors, index, count)? } else { lang_from_file(tensors, index)? }) }
     langs
 }
 
 fn rule_text(tensors: tinyasr.tensors.Tensors, key: str) -> str { tensors.texts.lookup_str(key) ?? "" }
 
-fn from_file(tensors: tinyasr.tensors.Tensors, index: u64) -> Lang fails { tinyasr.tensors.Error } {
+fn lang_from_file(tensors: tinyasr.tensors.Tensors, index: u64) -> Lang fails { tinyasr.tensors.Error } {
     let code = rule_text(tensors, "lang.$index")
     if code.len() == 0 { fail tinyasr.tensors.Error { message: "model file: a language has no code" } }
     let lang = Lang.new(code)
@@ -61,7 +61,7 @@ fn from_file(tensors: tinyasr.tensors.Tensors, index: u64) -> Lang fails { tinya
     lang
 }
 
-fn from_built_in_list(tensors: tinyasr.tensors.Tensors, index: u64, count: u64) -> Lang fails { tinyasr.tensors.Error } {
+fn lang_from_built_in_list(tensors: tinyasr.tensors.Tensors, index: u64, count: u64) -> Lang fails { tinyasr.tensors.Error } {
     let codes = ["en", "ru", "uk", "es", "it", "pt", "uz", "fa", "km"]
     let known = index
     if tensors.optional_setting("lang.0") is .Some(_) {

@@ -106,7 +106,7 @@ fn row_by_panel(row: [f32], inputs: u64, panel: [u8], panel_bias: [f32], mut til
 }
 
 @inline(always)
-fn load_panel_bias(bias: [u8], first_output: u64, panel_outputs: u64, mut panel_bias: [f32]) {
+fn copy_panel_bias(bias: [u8], first_output: u64, panel_outputs: u64, mut panel_bias: [f32]) {
     panel_bias.fill(0.0)
     if bias.len() > 0 { for column in 0..panel_outputs { panel_bias[column] = hagel.read_f32(bias, 4 * (first_output + column)) } }
 }
@@ -149,7 +149,7 @@ pub fn FloatMatrix.apply_into(matrix: FloatMatrix, weights: [u8], input: [f32], 
         for panel in 0..(outputs + PANEL_WIDTH - 1) / PANEL_WIDTH {
             let first_output = panel * PANEL_WIDTH
             let panel_outputs = if outputs - first_output < PANEL_WIDTH { outputs - first_output } else { PANEL_WIDTH }
-            load_panel_bias(bias, first_output, panel_outputs, mut panel_bias)
+            copy_panel_bias(bias, first_output, panel_outputs, mut panel_bias)
             rows_by_panel(input[first_row * inputs..end_row * inputs], end_row - first_row, inputs, panels[panel * inputs * PANEL_ROW_BYTES..(panel + 1) * inputs * PANEL_ROW_BYTES], panel_bias, mut out[first_row * outputs..end_row * outputs], first_output, panel_outputs, outputs)
         }
         first_row = end_row
@@ -223,7 +223,7 @@ fn quantize_group(values: [f32], mut words: [i32]) -> (f32, i32) {
 }
 
 @inline(never)
-fn QuantizedRows.quantize_and_get_scale(mut activations: QuantizedRows, input: [f32], rows: u64, inputs: u64, group: u64) {
+fn QuantizedRows.quantize(mut activations: QuantizedRows, input: [f32], rows: u64, inputs: u64, group: u64) {
     let groups = inputs / group
     for row in 0..rows {
         for index in 0..groups {
@@ -327,8 +327,8 @@ fn IntMatrix.four_rows_by_panel(matrix: IntMatrix, weights: [u8], activations: Q
             let weight_scales = std.simd.f32x8.load(scales, index * PANEL_ROW_BYTES + half * HALF_ROW_BYTES)
             let dots = {
                 // Constant panel sizes let the compiler unroll the two common groups.
-                if matrix.four_bit && group == 64 { group_dot_products(panel[index * BYTES_IN_GROUP_OF_64..(index + 1) * BYTES_IN_GROUP_OF_64], half, pairs0, pairs1, pairs2, pairs3, true) }
-                else if matrix.four_bit && group == 32 { group_dot_products(panel[index * BYTES_IN_GROUP_OF_32..(index + 1) * BYTES_IN_GROUP_OF_32], half, pairs0, pairs1, pairs2, pairs3, true) }
+                if matrix.four_bit && group == 64 { group_dot_products(panel[index * BYTES_IN_GROUP_OF_64..index * BYTES_IN_GROUP_OF_64 + BYTES_IN_GROUP_OF_64], half, pairs0, pairs1, pairs2, pairs3, true) }
+                else if matrix.four_bit && group == 32 { group_dot_products(panel[index * BYTES_IN_GROUP_OF_32..index * BYTES_IN_GROUP_OF_32 + BYTES_IN_GROUP_OF_32], half, pairs0, pairs1, pairs2, pairs3, true) }
                 else if matrix.four_bit { group_dot_products(group_panel, half, pairs0, pairs1, pairs2, pairs3, true) }
                 else { group_dot_products(group_panel, half, pairs0, pairs1, pairs2, pairs3, false) }
             }
@@ -352,11 +352,11 @@ pub fn IntMatrix.apply_into(matrix: IntMatrix, weights: [u8], input: [f32], rows
     let first_row: u64 = 0
     while first_row < rows {
         let block_rows = if first_row + INTEGER_ROWS_AT_ONCE < rows { INTEGER_ROWS_AT_ONCE } else { rows - first_row }
-        activations.quantize_and_get_scale(input[first_row * inputs..(first_row + block_rows) * inputs], block_rows, inputs, matrix.group)
+        activations.quantize(input[first_row * inputs..(first_row + block_rows) * inputs], block_rows, inputs, matrix.group)
         for panel in 0..panels {
             let first_output = panel * PANEL_WIDTH
             let panel_outputs = if outputs - first_output < PANEL_WIDTH { outputs - first_output } else { PANEL_WIDTH }
-            load_panel_bias(bias, first_output, panel_outputs, mut panel_bias)
+            copy_panel_bias(bias, first_output, panel_outputs, mut panel_bias)
             let row: u64 = 0
             while row < block_rows {
                 let rows_left = block_rows - row
@@ -485,7 +485,7 @@ fn ByteMatrix.apply_to_many(matrix: ByteMatrix, weights: [u8], input: [f32], row
     for panel_index in 0..(outputs + PANEL_WIDTH - 1) / PANEL_WIDTH {
         let first_output = panel_index * PANEL_WIDTH
         let panel_outputs = if outputs - first_output < PANEL_WIDTH { outputs - first_output } else { PANEL_WIDTH }
-        load_panel_bias(bias, first_output, panel_outputs, mut panel_bias)
+        copy_panel_bias(bias, first_output, panel_outputs, mut panel_bias)
         let panel = weights[matrix.weights_at..][panel_index * inputs * PANEL_WIDTH..(panel_index + 1) * inputs * PANEL_WIDTH]
         let scales_low = std.simd.f32x8.load(weights[matrix.scales_at..], 4 * first_output)
         let scales_high = std.simd.f32x8.load(weights[matrix.scales_at..], 4 * first_output + HALF_ROW_BYTES)
@@ -508,7 +508,7 @@ fn ByteMatrix.apply_to_few(matrix: ByteMatrix, weights: [u8], input: [f32], rows
     for panel in 0..panels {
         let first_output = panel * PANEL_WIDTH
         let panel_outputs = if outputs - first_output < PANEL_WIDTH { outputs - first_output } else { PANEL_WIDTH }
-        load_panel_bias(bias, first_output, panel_outputs, mut panel_bias)
+        copy_panel_bias(bias, first_output, panel_outputs, mut panel_bias)
         let row: u64 = 0
         while row < tiled_rows {
             four_rows_by_byte_panel(input[row * inputs..(row + TILE_ROWS) * inputs], inputs, weights[matrix.weights_at..][panel * inputs * PANEL_WIDTH..(panel + 1) * inputs * PANEL_WIDTH], mut tile)
@@ -531,7 +531,7 @@ fn ByteMatrix.apply_to_few(matrix: ByteMatrix, weights: [u8], input: [f32], rows
                 let first_output = (first_panel + tile_row) * PANEL_WIDTH
                 if first_output >= outputs { break }
                 let panel_outputs = if outputs - first_output < PANEL_WIDTH { outputs - first_output } else { PANEL_WIDTH }
-                load_panel_bias(bias, first_output, panel_outputs, mut panel_bias)
+                copy_panel_bias(bias, first_output, panel_outputs, mut panel_bias)
                 scale_and_add_bias(mut tile[tile_row * PANEL_WIDTH..(tile_row + 1) * PANEL_WIDTH], panel_bias, weights[matrix.scales_at..][4 * first_output..4 * first_output + PANEL_ROW_BYTES])
                 copy_tile_to_output(tile[tile_row * PANEL_WIDTH..(tile_row + 1) * PANEL_WIDTH], 1, panel_outputs, mut out, row, first_output, outputs)
             }

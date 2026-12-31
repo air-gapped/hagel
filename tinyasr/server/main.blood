@@ -32,7 +32,7 @@ pub fn main() fails { std.sys.IoError } {
                 return std.sys.Process.exit(2)
             }
         }
-        let pieces_at_once = most_pieces_at_once(threads)
+        let pieces_at_once = max_pieces_at_once(threads)
         if pieces_at_once == 0 {
             hagel.log_error("engine needs more than $MAX_ENGINE_WORK_BYTES bytes for a long and a short piece")
             hagel.close_maps(move program_maps)

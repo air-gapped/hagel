@@ -28,34 +28,34 @@ struct LanguageFinder {
 
 struct ModelReader { reader: tinyasr.tensors.Reader, weights: Vec<u8> }
 
-fn ModelReader.floats(mut loader: ModelReader, file: [u8], count: u64) -> Vec<f32> fails { tinyasr.tensors.Error } {
+fn ModelReader.read_floats(mut loader: ModelReader, file: [u8], count: u64) -> Vec<f32> fails { tinyasr.tensors.Error } {
     let start = loader.reader.advance(file, count * 4)?
     let values = Vec.with_capacity<f32>(count)
     for i in 0..count { values.push(hagel.read_f32(file, start + i * 4)) }
     values
 }
 
-fn ModelReader.expect_shape(mut loader: ModelReader, file: [u8], rows: u64, columns: u64, group: u64) fails { tinyasr.tensors.Error } {
-    let kind = loader.reader.byte(file)?
-    if loader.reader.word(file)? != rows || loader.reader.word(file)? != columns || (if group == 0 { kind != 0 } else { kind != 1 || loader.reader.word(file)? != group }) {
+fn ModelReader.read_expected_shape(mut loader: ModelReader, file: [u8], rows: u64, columns: u64, group: u64) fails { tinyasr.tensors.Error } {
+    let kind = loader.reader.read_byte(file)?
+    if loader.reader.read_u32(file)? != rows || loader.reader.read_u32(file)? != columns || (if group == 0 { kind != 0 } else { kind != 1 || loader.reader.read_u32(file)? != group }) {
         fail tinyasr.tensors.wrong_shape()
     }
 }
 
-fn ModelReader.vector(mut loader: ModelReader, file: [u8], length: u64) -> Vec<f32> fails { tinyasr.tensors.Error } {
-    loader.expect_shape(file, length, 1, 0)?
-    loader.floats(file, length)?
+fn ModelReader.read_vector(mut loader: ModelReader, file: [u8], length: u64) -> Vec<f32> fails { tinyasr.tensors.Error } {
+    loader.read_expected_shape(file, length, 1, 0)?
+    loader.read_floats(file, length)?
 }
 
-fn ModelReader.norm(mut loader: ModelReader, file: [u8]) -> LayerNorm fails { tinyasr.tensors.Error } {
-    LayerNorm { scale: loader.vector(file, FINDER_WIDTH)?, bias: loader.vector(file, FINDER_WIDTH)? }
+fn ModelReader.read_norm(mut loader: ModelReader, file: [u8]) -> LayerNorm fails { tinyasr.tensors.Error } {
+    LayerNorm { scale: loader.read_vector(file, FINDER_WIDTH)?, bias: loader.read_vector(file, FINDER_WIDTH)? }
 }
 
 // Reorder groups of 32 for four_rows_by_panel. Four successive pairs of nibbles
 // go in separate panels, with four bytes per output in each panel.
-fn ModelReader.linear(mut loader: ModelReader, file: [u8], outputs: u64, inputs: u64, bias: bool = true, scale: f32 = 1.0) -> tinyasr.linear.Linear fails { tinyasr.tensors.Error } {
+fn ModelReader.read_linear(mut loader: ModelReader, file: [u8], outputs: u64, inputs: u64, bias: bool = true, scale: f32 = 1.0) -> tinyasr.linear.Linear fails { tinyasr.tensors.Error } {
     let group = if inputs == 3 * MEL_BANDS { 3 * MEL_BANDS } else { WEIGHTS_PER_SCALE }
-    loader.expect_shape(file, outputs, inputs, group)?
+    loader.read_expected_shape(file, outputs, inputs, group)?
     let groups = inputs / group
     let file_scales = loader.reader.advance(file, outputs * groups * 2)?
     let file_weights = loader.reader.advance(file, outputs * inputs / 2)?
@@ -89,7 +89,7 @@ fn ModelReader.linear(mut loader: ModelReader, file: [u8], outputs: u64, inputs:
         }
     }
     let bias_at = loader.weights.len()
-    if bias { for value in loader.vector(file, outputs)? { loader.weights.push_u32_le((value * scale).to_bits()) } }
+    if bias { for value in loader.read_vector(file, outputs)? { loader.weights.push_u32_le((value * scale).to_bits()) } }
     let quant = tinyasr.linear.IntMatrix { outputs, inputs, group, four_bit: true, weights_at, scales_at }
     tinyasr.linear.Linear { weight: .Int(quant), bias: tinyasr.tensors.Vector { at: bias_at, length: if bias { outputs } else { 0 } } }
 }
@@ -97,28 +97,28 @@ fn ModelReader.linear(mut loader: ModelReader, file: [u8], outputs: u64, inputs:
 fn LanguageFinder.load(file: [u8]) -> LanguageFinder fails { tinyasr.tensors.Error } {
     let loader = ModelReader { reader: tinyasr.tensors.Reader { at: 0 }, weights: Vec.with_capacity<u8>(5_000_000) }
     for expected in [0x44494c54u64, 1, MEL_BANDS, FINDER_WIDTH, HEADS, BLOCKS, FINDER_LABELS, WIDE_WIDTH, WIDE_WIDTH, WIDE_WIDTH, WIDE_WIDTH] {
-        if loader.reader.word(file)? != expected { fail tinyasr.tensors.Error { message: "expected the pinned TinyLID v1 model" } }
+        if loader.reader.read_u32(file)? != expected { fail tinyasr.tensors.Error { message: "expected the pinned TinyLID v1 model" } }
     }
     let labels: Vec<str> = []
     for _ in 0..FINDER_LABELS {
-        let length = loader.reader.byte(file)?
+        let length = loader.reader.read_byte(file)?
         let start = loader.reader.advance(file, length)?
         let code = std.text.from_utf8_slice(file[start..start + length]) catch { _ => fail tinyasr.tensors.wrong_shape() }
         let language = std.text.split(code, "\0")[0]
         labels.push(if language == "kmr" { "ku" } else { language.clone() })
     }
-    let mel = tinyasr.linear.FloatMatrix.from_rows(loader.floats(file, MEL_BANDS * SPECTRUM_BINS)?, MEL_BANDS, SPECTRUM_BINS)
-    let front = loader.linear(file, FINDER_WIDTH, 3 * MEL_BANDS)?
-    let stride = loader.linear(file, FINDER_WIDTH, 3 * FINDER_WIDTH)?
+    let mel = tinyasr.linear.FloatMatrix.from_rows(loader.read_floats(file, MEL_BANDS * SPECTRUM_BINS)?, MEL_BANDS, SPECTRUM_BINS)
+    let front = loader.read_linear(file, FINDER_WIDTH, 3 * MEL_BANDS)?
+    let stride = loader.read_linear(file, FINDER_WIDTH, 3 * FINDER_WIDTH)?
     let layers: Vec<TransformerBlock> = []
     for _ in 0..BLOCKS {
         layers.push(TransformerBlock {
-            first_norm: loader.norm(file)?, queries: loader.linear(file, FINDER_WIDTH, FINDER_WIDTH, true, ATTENTION_SCALE)?, keys: loader.linear(file, FINDER_WIDTH, FINDER_WIDTH, false)?, values: loader.linear(file, FINDER_WIDTH, FINDER_WIDTH)?,
-            output: loader.linear(file, FINDER_WIDTH, FINDER_WIDTH)?, second_norm: loader.norm(file)?, widen: loader.linear(file, WIDE_WIDTH, FINDER_WIDTH)?, narrow: loader.linear(file, FINDER_WIDTH, WIDE_WIDTH)?
+            first_norm: loader.read_norm(file)?, queries: loader.read_linear(file, FINDER_WIDTH, FINDER_WIDTH, true, ATTENTION_SCALE)?, keys: loader.read_linear(file, FINDER_WIDTH, FINDER_WIDTH, false)?, values: loader.read_linear(file, FINDER_WIDTH, FINDER_WIDTH)?,
+            output: loader.read_linear(file, FINDER_WIDTH, FINDER_WIDTH)?, second_norm: loader.read_norm(file)?, widen: loader.read_linear(file, WIDE_WIDTH, FINDER_WIDTH)?, narrow: loader.read_linear(file, FINDER_WIDTH, WIDE_WIDTH)?
         })
     }
-    let last_norm = loader.norm(file)?
-    loader.expect_shape(file, 1, FINDER_WIDTH, WEIGHTS_PER_SCALE)?
+    let last_norm = loader.read_norm(file)?
+    loader.read_expected_shape(file, 1, FINDER_WIDTH, WEIGHTS_PER_SCALE)?
     let scales_at = loader.reader.advance(file, FINDER_WIDTH / 16)?
     let weights_at = loader.reader.advance(file, FINDER_WIDTH / 2)?
     let pool_weights: Vec<f32> = []
@@ -127,9 +127,9 @@ fn LanguageFinder.load(file: [u8]) -> LanguageFinder fails { tinyasr.tensors.Err
         let code = if i % 2 == 0 { pair & 15 } else { pair >> 4 }
         pool_weights.push((code.to_f32() - 8.0) * hagel.read_f16(file, scales_at + i / WEIGHTS_PER_SCALE * 2))
     }
-    let pool_bias = loader.vector(file, 1)?[0]
-    let pooled_norm = loader.norm(file)?
-    let head = loader.linear(file, FINDER_LABELS, FINDER_WIDTH)?
+    let pool_bias = loader.read_vector(file, 1)?[0]
+    let pooled_norm = loader.read_norm(file)?
+    let head = loader.read_linear(file, FINDER_LABELS, FINDER_WIDTH)?
     if loader.reader.at != file.len() { fail tinyasr.tensors.wrong_shape() }
     LanguageFinder { labels, weights: loader.weights, mel, front, stride, layers, last_norm, pool_weights, pool_bias, pooled_norm, head }
 }
@@ -149,7 +149,6 @@ fn LayerNorm.apply(norm: LayerNorm, mut rows: [f32]) {
     }
 }
 
-// Limit the score matrix to 64 rows per head, even for 30 seconds.
 fn multi_head_attention(queries: [f32], keys: [f32], values: [f32], frames: u64) -> Vec<f32> needs { std.tasks.Tasks } {
     let heads = std.tasks.par_map_dynamic([0u64, 64, 128, 192, 256, 320], 1) { head_at =>
         let key_rows = tinyasr.linear.FloatMatrix.from_rows_at(keys, FINDER_WIDTH, head_at, frames, HEAD_WIDTH)
@@ -194,7 +193,7 @@ fn TransformerBlock.forward(block: TransformerBlock, weights: [u8], mut rows: [f
 
 fn LanguageFinder.language_chances(finder: LanguageFinder, sound: [f32]) -> Vec<f32> needs { std.tasks.Tasks } {
     let frames = std.num.max(1, (sound.len() + FRAME_STEP_SAMPLES - 1) / FRAME_STEP_SAMPLES)
-    let mel = finder.features(sound, 2 * frames)
+    let mel = finder.mel_features(sound, 2 * frames)
     let halfway = finder.front.apply_parallel(finder.weights, tinyasr.vad.three_frame_windows(mel, 2 * frames, MEL_BANDS, 2 * frames, 1), 2 * frames)
     tinyasr.model.gelu(mut halfway, GELU_COEFFICIENT)
     let rows = finder.stride.apply_parallel(finder.weights, tinyasr.vad.three_frame_windows(halfway, 2 * frames, FINDER_WIDTH, frames, 2), frames)

@@ -64,7 +64,7 @@ test "a quiet gap after a change of speaker still gets its words" {
             let samples = hagel.read_sound(clip("tinyasr/speech/$lang.flac")?, 30, 30)?
             let words: Vec<Word> = []
             let part = samples[start * FRAME_SAMPLES..end * FRAME_SAMPLES]
-            transcribe(engine, model, vad, part, voice_chances(vad, part, call), lang, 1, call) { _start, _end, heard => for word in heard { words.push(word.clone()) } }
+            transcribe_pieces(engine, model, vad, part, voice_chances(vad, part, call), lang, 1, call) { _start, _end, heard => for word in heard { words.push(word.clone()) } }
             let text = finished_text(words, writing_rules(engine, lang)).0
             assert std.text.split(text, phrase).len() == 2
         }
@@ -89,7 +89,7 @@ fn recordings(files: [(str,str)], missed: str = "") needs { hagel.Decoder, std.s
         assert requested_language(name, codes)? == code
     }
     let vad = tinyasr.vad.Vad.from_onnx(std.sys.Fs.read("models/silero_vad.onnx")?)?
-    let width = most_pieces_at_once(std.tasks.Tasks.width())
+    let width = max_pieces_at_once(std.tasks.Tasks.width())
     assert width > 0 && width * work_bytes(30) + work_bytes(SHORT_CALL_SECONDS) <= MAX_ENGINE_WORK_BYTES
     let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: program_facts("", width, codes).limits })
     defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
@@ -190,7 +190,7 @@ test "the queue, two decoders and the engine fit in one GB" {
 
 const SECOND: u64 = 1_000_000_000
 
-fn waits(mut traffic: hagel.Traffic, number: u64, kind: hagel.CallKind, since: u64) fails { http.Rejected } {
+fn add_waiting_call(mut traffic: hagel.Traffic, number: u64, kind: hagel.CallKind, since: u64) fails { http.Rejected } {
     let head = "POST / HTTP/1.1\r\nHost: x\r\n\r\n"
     let received = std.bytes.Bytes.new()
     received.push_str(head)
@@ -200,40 +200,40 @@ fn waits(mut traffic: hagel.Traffic, number: u64, kind: hagel.CallKind, since: u
     traffic.enqueue(hagel.WaitingCall { conn, meta: http.RequestMeta { conn_id: conn, start_ns: since }, request: move request, body: .Buffered, kind })
 }
 
-fn queued() -> hagel.Traffic {
+fn traffic_with_queue() -> hagel.Traffic {
     let info = program_facts("", 1, ["en"])
     hagel.Traffic { limits: info.limits.clone(), queue_counts_only_waiting: info.queue_counts_only_waiting, short_calls_first: info.short_calls_first }
 }
 
-fn turn(mut traffic: hagel.Traffic, now: u64) -> u32 { if traffic.start_next_call(2, now) is .Some(one) { one.conn.slot } else { 0 } }
+fn start_next_slot(mut traffic: hagel.Traffic, now: u64) -> u32 { if traffic.start_next_call(2, now) is .Some(one) { one.conn.slot } else { 0 } }
 
 test "waiting short calls leave the long queue available" {
-    let traffic = queued()
-    for number in 1..39u64 { waits(mut traffic, number, .Short, 0)? }
+    let traffic = traffic_with_queue()
+    for number in 1..39u64 { add_waiting_call(mut traffic, number, .Short, 0)? }
     assert traffic.is_queue_full(2, false)
     for number in 39..58u64 {
         assert !traffic.is_queue_full(2, true)
-        waits(mut traffic, number, .Long, 0)?
+        add_waiting_call(mut traffic, number, .Long, 0)?
     }
     assert traffic.is_queue_full(2, true)
 }
 
 test "a long call goes next after five seconds, but never takes the worker of short ones" {
-    let traffic = queued()
-    waits(mut traffic, 1, .Long, SECOND)?
-    waits(mut traffic, 2, .Long, SECOND)?
-    for number in 3..6u64 { waits(mut traffic, number, .Short, SECOND)? }
-    assert turn(mut traffic, 6 * SECOND - 1) == 3
-    assert turn(mut traffic, 6 * SECOND) == 1
-    assert turn(mut traffic, 6 * SECOND) == 4
+    let traffic = traffic_with_queue()
+    add_waiting_call(mut traffic, 1, .Long, SECOND)?
+    add_waiting_call(mut traffic, 2, .Long, SECOND)?
+    for number in 3..6u64 { add_waiting_call(mut traffic, number, .Short, SECOND)? }
+    assert start_next_slot(mut traffic, 6 * SECOND - 1) == 3
+    assert start_next_slot(mut traffic, 6 * SECOND) == 1
+    assert start_next_slot(mut traffic, 6 * SECOND) == 4
     traffic.short_calls_first = false
     traffic.long_calls_at_work = 0
-    waits(mut traffic, 6, .Long, SECOND)?
-    assert turn(mut traffic, 7 * SECOND) == 5
+    add_waiting_call(mut traffic, 6, .Long, SECOND)?
+    assert start_next_slot(mut traffic, 7 * SECOND) == 5
 }
 
 test "a call of 1 MB can use the extra room, and one byte more cannot" {
-    let traffic = queued()
+    let traffic = traffic_with_queue()
     for (fd, bytes) in [(1i32, 25_000_000u64), (2i32, 25_000_000u64), (3i32, 2_000_000u64)] { assert traffic.try_hold_received_bytes(fd, bytes) }
     assert !traffic.try_hold_received_bytes(4, 1_000_001)
     for fd in 5..9i32 { assert traffic.try_hold_received_bytes(fd, 1_000_000) }
@@ -241,12 +241,12 @@ test "a call of 1 MB can use the extra room, and one byte more cannot" {
 }
 
 test "work on a call stops 300 seconds after it began, however long it waited" {
-    let one = queued()
-    waits(mut one, 1, .Long, 0)?
+    let one = traffic_with_queue()
+    add_waiting_call(mut one, 1, .Long, 0)?
     let traffic_lock = std.sync.Mutex.new(move one)
     defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
     let call = hagel.Call.new(traffic_lock, http.ConnId { slot: 1, gen: 1 }, 1)
-    assert traffic_lock.with({ mut traffic => { traffic.mark_overdue_work(100 * SECOND); turn(mut traffic, 100 * SECOND) } }) == 1
+    assert traffic_lock.with({ mut traffic => { traffic.mark_overdue_work(100 * SECOND); start_next_slot(mut traffic, 100 * SECOND) } }) == 1
     traffic_lock.with({ mut traffic => traffic.mark_overdue_work(400 * SECOND) })
     assert !call.should_stop() && !call.is_out_of_time()
     traffic_lock.with({ mut traffic => traffic.mark_overdue_work(400 * SECOND + 1) })
@@ -266,20 +266,20 @@ test "a sentence continues in the next cue and a late full stop makes a cut" {
 
 test "unheard joins a gap crossing a piece boundary" {
     let speech = Vec.filled<bool>(MAX_PIECE_FRAMES * 2, true)
-    assert unheard_spans([], speech, 50.0) == [(0.0, 50.0)]
+    assert unheard_spans_in_seconds([], speech, 50.0) == [(0.0, 50.0)]
 }
 
 test "unheard ends at the recording even with a partial frame" {
     let speech = Vec.filled<bool>(50, true)
     let heard = Word { text: "once", start_seconds: 0.0, end_seconds: 0.36, joins_previous: false }
-    assert unheard_spans([heard], speech, 1.99) == [(0.4, 1.99)]
+    assert unheard_spans_in_seconds([heard], speech, 1.99) == [(0.4, 1.99)]
 }
 
 test "unheard drops a gap filled by a retry" {
     let speech = Vec.filled<bool>(MIN_UNHEARD_FRAMES, true)
-    assert unheard_spans([], speech[..MIN_UNHEARD_FRAMES - 1], 1.36) == []
-    assert unheard_spans([], speech, 1.4) == [(0.0, 1.4)]
-    assert unheard_spans([word("recovered")], speech, 1.4) == []
+    assert unheard_spans_in_seconds([], speech[..MIN_UNHEARD_FRAMES - 1], 1.36) == []
+    assert unheard_spans_in_seconds([], speech, 1.4) == [(0.0, 1.4)]
+    assert unheard_spans_in_seconds([word("recovered")], speech, 1.4) == []
 }
 
 test "times are printed with three decimals at most and stay in order" {

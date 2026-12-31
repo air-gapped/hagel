@@ -48,16 +48,16 @@ pub fn Reader.advance(mut reader: Reader, bytes: [u8], count: u64) -> u64 fails 
     start
 }
 
-pub fn Reader.align(mut reader: Reader, bytes: [u8]) {
+pub fn Reader.skip_to_four_bytes(mut reader: Reader, bytes: [u8]) {
     let aligned = (reader.at + 3) / 4 * 4
     reader.at = if aligned < bytes.len() { aligned } else { bytes.len() }
 }
 
-pub fn Reader.byte(mut reader: Reader, bytes: [u8]) -> u64 fails { Error } { bytes[reader.advance(bytes, 1)?].to_u64() }
+pub fn Reader.read_byte(mut reader: Reader, bytes: [u8]) -> u64 fails { Error } { bytes[reader.advance(bytes, 1)?].to_u64() }
 
-pub fn Reader.word(mut reader: Reader, bytes: [u8]) -> u64 fails { Error } { std.bytes.load_u32_le(bytes, reader.advance(bytes, 4)?).to_u64() }
+pub fn Reader.read_u32(mut reader: Reader, bytes: [u8]) -> u64 fails { Error } { std.bytes.load_u32_le(bytes, reader.advance(bytes, 4)?).to_u64() }
 
-pub fn Reader.text(mut reader: Reader, bytes: [u8]) -> str fails { Error } {
+pub fn Reader.read_text(mut reader: Reader, bytes: [u8]) -> str fails { Error } {
     let length_at = reader.advance(bytes, 2)?
     let length = bytes[length_at].to_u64() | (bytes[length_at + 1].to_u64() << 8)
     let start = reader.advance(bytes, length)?
@@ -76,36 +76,36 @@ pub fn Tensors.parse(index: [u8], panels: [u8], values: [u8]) -> Tensors fails {
         fail Error { message: "not a tinyasr model file (TZF1/TZF2/TZF3/TZF4/TZF5/TZF6/TZF7)" }
     }
     let integers = Map.new<str, i32>()
-    for _ in 0..reader.word(index)? {
-        let name = reader.text(index)?
-        let value = reader.word(index)?
+    for _ in 0..reader.read_u32(index)? {
+        let name = reader.read_text(index)?
+        let value = reader.read_u32(index)?
         integers.insert(name, as_signed_32(value))
     }
     let texts = Map.new<str, str>()
     if version >= '3' {
-        for _ in 0..reader.word(index)? {
-            let name = reader.text(index)?
-            let value = reader.text(index)?
+        for _ in 0..reader.read_u32(index)? {
+            let name = reader.read_text(index)?
+            let value = reader.read_text(index)?
             texts.insert(name, value)
         }
     }
     let records = Map.new<str, Tensor>()
     let pieces = Vec.new<str>()
     let output_ids = Vec.new<Vec<u32>>()
-    for _ in 0..reader.word(index)? { pieces.push(reader.text(index)?) }
+    for _ in 0..reader.read_u32(index)? { pieces.push(reader.read_text(index)?) }
     let languages = integers.lookup_str("n_langs") ?? 0
     if languages < 1 || languages > 256 { fail wrong_shape() }
     for _ in 0..languages.to_u64() {
         let ids: Vec<u32> = []
-        for _ in 0..reader.word(index)? { ids.push(reader.word(index)?.to_u32()) }
+        for _ in 0..reader.read_u32(index)? { ids.push(reader.read_u32(index)?.to_u32()) }
         output_ids.push(ids)
         for _ in 0..2u64 {
-            let name = reader.text(index)?
+            let name = reader.read_text(index)?
             records.insert(name, read_record(index, mut reader, panels.len(), values.len())?)
         }
     }
     while reader.at < index.len() {
-        let name = reader.text(index)?
+        let name = reader.read_text(index)?
         records.insert(name, read_record(index, mut reader, panels.len(), values.len())?)
     }
     Tensors { integers, texts, records, pieces, output_ids, values }
@@ -149,17 +149,17 @@ pub fn Tensors.scalar(tensors: Tensors, name: str) -> f32 fails { Error } { tens
 fn as_signed_32(word: u64) -> i32 { (if word >= 0x8000_0000 { word.to_i64() - 0x1_0000_0000 } else { word.to_i64() }).to_i32() }
 
 fn read_record(index: [u8], mut reader: Reader, panel_bytes: u64, value_bytes: u64) -> Tensor fails { Error } {
-    let rows = reader.word(index)?
-    let cols = reader.word(index)?
-    let bits = reader.word(index)?
-    let group = reader.word(index)?
-    let panels_at = reader.word(index)?
-    let values_at = reader.word(index)?
+    let rows = reader.read_u32(index)?
+    let cols = reader.read_u32(index)?
+    let bits = reader.read_u32(index)?
+    let group = reader.read_u32(index)?
+    let panels_at = reader.read_u32(index)?
+    let values_at = reader.read_u32(index)?
     if rows == 0 || cols == 0 || rows > 1 << 24 || cols > 1 << 20 { fail wrong_shape() }
     if bits == INLINE_FLOATS {
         if cols != 1 || rows > 128 { fail wrong_shape() }
         let inline_values: Vec<f32> = []
-        for _ in 0..rows { inline_values.push(std.f32.from_bits(reader.word(index)?.to_u32())) }
+        for _ in 0..rows { inline_values.push(std.f32.from_bits(reader.read_u32(index)?.to_u32())) }
         return Tensor { rows, cols, bits, group, panels_at, values_at, inline_values }
     }
     let padded_rows = (rows + 15) / 16 * 16

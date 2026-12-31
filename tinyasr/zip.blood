@@ -101,21 +101,21 @@ const POSITION_WORK: u64 = 32
 pub fn BiasNorm.apply(norm: BiasNorm, weights: [u8], mut rows: [f32]) {
     let channels = norm.bias.length
     let bias = norm.bias.to_floats(weights)
-    for row in 0..rows.len() / channels { norm_row(bias, norm.scale, mut rows[row * channels..(row + 1) * channels]) }
+    for row in 0..rows.len() / channels { normalize_row(bias, norm.scale, mut rows[row * channels..(row + 1) * channels]) }
 }
 
-fn norm_row(bias: [f32], scale: f32, mut row: [f32]) {
+fn normalize_row(bias: [f32], scale: f32, mut row: [f32]) {
     let channels = row.len()
     let mean_square = tinyasr.num.squared_distance(row, bias) * (1.0 / channels.to_f32())
     tinyasr.num.scale(mut row, scale / mean_square.sqrt())
 }
 
-pub fn bypass(orig: [f32], mut rows: [f32], scale: [f32]) {
+pub fn apply_bypass(orig: [f32], mut rows: [f32], scale: [f32]) {
     let channels = scale.len()
-    for row in 0..rows.len() / channels { bypass_row(orig[row * channels..(row + 1) * channels], mut rows[row * channels..(row + 1) * channels], scale) }
+    for row in 0..rows.len() / channels { apply_bypass_to_row(orig[row * channels..(row + 1) * channels], mut rows[row * channels..(row + 1) * channels], scale) }
 }
 
-fn bypass_row(orig: [f32], mut row: [f32], scale: [f32]) {
+fn apply_bypass_to_row(orig: [f32], mut row: [f32], scale: [f32]) {
     let channels = scale.len()
     let channel: u64 = 0
     while channel + tinyasr.num.LANES <= channels {
@@ -187,7 +187,7 @@ pub fn add_tap_sums(mut out: [f32], weights: [u8], rows: [f32], taps: u64) {
     }
 }
 
-fn add_linear(weights: [u8], mut rows: [f32], frames: u64, input: [f32], linear: tinyasr.linear.Linear) needs { std.tasks.Tasks } {
+fn add_linear_output(weights: [u8], mut rows: [f32], frames: u64, input: [f32], linear: tinyasr.linear.Linear) needs { std.tasks.Tasks } {
     let channels = rows.len() / frames
     let inputs = linear.inputs()
     let block_frames = tinyasr.par.rows_per_block(frames, frames * inputs * channels)
@@ -263,7 +263,7 @@ fn mix_values(attention: [f32], heads: u64, frames: u64, values: [f32], width: u
 fn SelfAttention.add_to(layer: SelfAttention, weights: [u8], mut rows: [f32], frames: u64, attention: [f32]) needs { std.tasks.Tasks } {
     let values = layer.input.apply_parallel(weights, rows, frames)
     let mixed = mix_values(attention, layer.heads, frames, values, layer.input.outputs() / layer.heads)
-    add_linear(weights, mut rows, frames, mixed, layer.output)
+    add_linear_output(weights, mut rows, frames, mixed, layer.output)
 }
 
 fn NonlinAttention.add_to(layer: NonlinAttention, weights: [u8], mut rows: [f32], frames: u64, attention: [f32]) needs { std.tasks.Tasks } {
@@ -275,7 +275,7 @@ fn NonlinAttention.add_to(layer: NonlinAttention, weights: [u8], mut rows: [f32]
     for frame in 0..frames { tinyasr.num.multiply_each(mut values[frame * hidden..(frame + 1) * hidden], projected[(frame * 3 + 1) * hidden..(frame * 3 + 2) * hidden]) }
     let mixed = mix_values(attention[0..frames * frames], 1, frames, values, hidden)
     for frame in 0..frames { tinyasr.num.multiply_each(mut mixed[frame * hidden..(frame + 1) * hidden], projected[(frame * 3 + 2) * hidden..(frame * 3 + 3) * hidden]) }
-    add_linear(weights, mut rows, frames, mixed, layer.output)
+    add_linear_output(weights, mut rows, frames, mixed, layer.output)
 }
 
 fn Conv.add_to(conv: Conv, weights: [u8], mut rows: [f32], frames: u64) needs { std.tasks.Tasks } {
@@ -338,12 +338,12 @@ fn Layer.forward(layer: Layer, weights: [u8], mut rows: Vec<f32>, frames: u64, p
     layer.self_attention1.add_to(weights, mut rows, frames, attention)
     layer.conv1.add_to(weights, mut rows, frames)
     layer.feed_forward2.add_to(weights, mut rows, frames)
-    bypass(orig, mut rows, layer.bypass_mid.to_floats(weights))
+    apply_bypass(orig, mut rows, layer.bypass_mid.to_floats(weights))
     layer.self_attention2.add_to(weights, mut rows, frames, attention)
     layer.conv2.add_to(weights, mut rows, frames)
     layer.feed_forward3.add_to(weights, mut rows, frames)
     layer.norm.apply(weights, mut rows)
-    bypass(orig, mut rows, layer.bypass.to_floats(weights))
+    apply_bypass(orig, mut rows, layer.bypass.to_floats(weights))
 }
 
 pub fn downsample(rows: [f32], frames: u64, channels: u64, shares: [f32]) -> Vec<f32> {
@@ -359,20 +359,20 @@ pub fn downsample(rows: [f32], frames: u64, channels: u64, shares: [f32]) -> Vec
     out
 }
 
-fn Stack.forward(stack: Stack, weights: [u8], should_stop: () -> bool, mut rows: Vec<f32>, frames: u64, position_features: u64) -> bool needs { std.tasks.Tasks } {
-    if stack.downsampling == 1 { return stack.run_layers(weights, should_stop, mut rows, frames, position_features) }
+fn Stack.forward_unless_stopped(stack: Stack, weights: [u8], should_stop: () -> bool, mut rows: Vec<f32>, frames: u64, position_features: u64) -> bool needs { std.tasks.Tasks } {
+    if stack.downsampling == 1 { return stack.run_layers_unless_stopped(weights, should_stop, mut rows, frames, position_features) }
     let frames_inside = (frames + stack.downsampling - 1) / stack.downsampling
     let channels = stack.channels
     let inside = downsample(rows, frames, channels, stack.downsample_shares)
-    if !stack.run_layers(weights, should_stop, mut inside, frames_inside, position_features) { return false }
+    if !stack.run_layers_unless_stopped(weights, should_stop, mut inside, frames_inside, position_features) { return false }
     let upsampled = Vec.with_capacity<f32>(frames * channels)
     for frame in 0..frames { tinyasr.num.append(mut upsampled, inside[frame / stack.downsampling * channels..(frame / stack.downsampling + 1) * channels]) }
-    bypass(rows, mut upsampled, stack.combine_scale.to_floats(weights))
+    apply_bypass(rows, mut upsampled, stack.combine_scale.to_floats(weights))
     rows = upsampled
     true
 }
 
-fn Stack.run_layers(stack: Stack, weights: [u8], should_stop: () -> bool, mut rows: Vec<f32>, frames: u64, position_features: u64) -> bool needs { std.tasks.Tasks } {
+fn Stack.run_layers_unless_stopped(stack: Stack, weights: [u8], should_stop: () -> bool, mut rows: Vec<f32>, frames: u64, position_features: u64) -> bool needs { std.tasks.Tasks } {
     let distances = 2 * frames - 1
     let positions = Vec.filled<f32>(distances * position_features, 0.0)
     let block_distances = tinyasr.par.rows_per_block(distances, distances * position_features * POSITION_WORK)
@@ -415,19 +415,19 @@ fn conv_3x3(weights: [u8], swash: bool, image: [f32], frames: u64, bands: u64, c
     (out, frames_out, bands_out)
 }
 
-pub fn ConvFrontEnd.front(embed: ConvFrontEnd, weights: [u8], should_stop: () -> bool, features: [f32], frames: u64) -> (Vec<f32>, u64) needs { std.tasks.Tasks } {
+pub fn ConvFrontEnd.run_front_end(embed: ConvFrontEnd, weights: [u8], should_stop: () -> bool, features: [f32], frames: u64) -> (Vec<f32>, u64) needs { std.tasks.Tasks } {
     let (image0, frames0, bands0) = conv_3x3(weights, embed.swash, features, frames, tinyasr.fbank.BANDS, embed.conv0.inputs() / CONV_TAPS, embed.conv0, 1, 1, 1, 0)
     if should_stop() { return (Vec.new(), 0) }
     let (image1, frames1, bands1) = conv_3x3(weights, embed.swash, image0, frames0, bands0, embed.conv1.inputs() / CONV_TAPS, embed.conv1, 2, 2, 0, 0)
     if should_stop() { return (Vec.new(), 0) }
     let (image2, frames2, _) = conv_3x3(weights, embed.swash, image1, frames1, bands1, embed.conv2.inputs() / CONV_TAPS, embed.conv2, 1, 2, 0, CONVNEXT_SIDE)
     if should_stop() { return (Vec.new(), 0) }
-    let mixed = embed.convnext(weights, image2, frames2 + 2 * CONVNEXT_SIDE)
+    let mixed = embed.apply_convnext(weights, image2, frames2 + 2 * CONVNEXT_SIDE)
     if should_stop() { return (Vec.new(), 0) }
     (embed.output.apply_parallel(weights, mixed, frames2), frames2)
 }
 
-fn ConvFrontEnd.convnext(embed: ConvFrontEnd, weights: [u8], rows: [f32], padded_frames: u64) -> Vec<f32> needs { std.tasks.Tasks } {
+fn ConvFrontEnd.apply_convnext(embed: ConvFrontEnd, weights: [u8], rows: [f32], padded_frames: u64) -> Vec<f32> needs { std.tasks.Tasks } {
     let frames = padded_frames - 2 * CONVNEXT_SIDE
     let bias = embed.depthwise_bias.to_floats(weights)
     let row_size = BANDS_AFTER_CONVS * FRONT_CHANNELS
@@ -483,8 +483,8 @@ pub fn Zipformer.output_width(zip: Zipformer) -> u64 {
     widest
 }
 
-pub fn Zipformer.front(zip: Zipformer, weights: [u8], should_stop: () -> bool, features: [f32], frames: u64) -> (Vec<f32>, u64) needs { std.tasks.Tasks } {
-    let (rows, rows_count) = zip.embed.front(weights, should_stop, features, frames)
+pub fn Zipformer.run_front_end(zip: Zipformer, weights: [u8], should_stop: () -> bool, features: [f32], frames: u64) -> (Vec<f32>, u64) needs { std.tasks.Tasks } {
+    let (rows, rows_count) = zip.embed.run_front_end(weights, should_stop, features, frames)
     zip.embed_norm.apply(weights, mut rows)
     (rows, rows_count)
 }
@@ -501,7 +501,7 @@ pub fn Zipformer.encode(zip: Zipformer, weights: [u8], should_stop: () -> bool, 
             rows = resized
             current_width = width
         }
-        if !zip.stacks[index].forward(weights, should_stop, mut rows, frames, zip.position_features) { return Vec.new() }
+        if !zip.stacks[index].forward_unless_stopped(weights, should_stop, mut rows, frames, zip.position_features) { return Vec.new() }
         stack_outputs.push(rows.clone())
     }
     let output_width = zip.output_width()
@@ -596,13 +596,13 @@ fn Stack.load(tensors: tinyasr.tensors.Tensors, index: u64, move layers: Vec<Lay
     let combine_scale = tinyasr.tensors.Vector {}
     if downsampling > 1 {
         downsample_shares = tensors.inline_floats_of_length("encoder.encoders.$index.downsample.bias", downsampling)?
-        shares(mut downsample_shares)
+        softmax_in_order(mut downsample_shares)
         combine_scale = tensors.vector("encoder.encoders.$index.out_combiner.bypass_scale", channels)?
     }
     Stack { layers, channels, downsampling, downsample_shares, combine_scale }
 }
 
-pub fn shares(mut values: [f32]) {
+pub fn softmax_in_order(mut values: [f32]) {
     let largest = tinyasr.num.largest(values)
     tinyasr.num.exp_shifted_each(mut values, largest)
     let sum = tinyasr.num.sum_in_order(values)
@@ -620,7 +620,7 @@ pub fn Zipformer.load(tensors: tinyasr.tensors.Tensors) -> Zipformer fails { tin
     }
     let width = stacks[0].channels
     let output_shares = tensors.inline_floats_between("encoder.downsample_output.bias", 1, 64)?
-    shares(mut output_shares)
+    softmax_in_order(mut output_shares)
     Zipformer {
         embed: ConvFrontEnd.load(tensors, width, ["0", "4", "7"], [8, 32], false)?,
         embed_norm: BiasNorm.load(tensors, "encoder_embed.out_norm", width)?,

@@ -35,8 +35,8 @@ test "the model lists each language once and stops between layers" {
             for j in 0..i { assert codes[i] != codes[j] }
         }
         for code in ["en", "sv", "zh", "pt", "ckb"] { assert codes.any({ known => known == code }) }
-        assert voice_limits(engine, "ar") == (0.10f32, 0.06f32)
-        assert voice_limits(engine, "sv") == (0.5f32, 0.35f32)
+        assert voice_thresholds(engine, "ar") == (0.10f32, 0.06f32)
+        assert voice_thresholds(engine, "sv") == (0.5f32, 0.35f32)
         let sound = Vec.filled<f32>(8000, 0.0)
         for code in ["en", "sv"] {
             let calls = 0u64
@@ -72,9 +72,9 @@ test "the end head needs 240 ms quiet with another 240 ms of lookahead" {
     let speech = Vec.filled<bool>(25, false)
     speech[0] = true
     speech[12] = true
-    assert frame_after_pause(speech, 0) == 19
-    assert frame_after_pause(speech[..7], 0) == 7
-    assert frame_after_pause(speech[..6], 0) == 0
+    assert frame_into_next_pause(speech, 0) == 19
+    assert frame_into_next_pause(speech[..7], 0) == 7
+    assert frame_into_next_pause(speech[..6], 0) == 0
 }
 
 test "the limit starts at the first voice and three seconds of quiet ends a sentence" {
@@ -96,8 +96,8 @@ test "the last sentence takes priority over a longer gap at the time limit" {
         tinyasr.model.Token { id: 2, frame: 20 },
         tinyasr.model.Token { id: 3, frame: 60 },
     ]
-    let words = tinyasr.text.join_pieces(["▁One", ".", "▁Two", "▁three"], tokens, 0.0)
-    assert split_at_sentence_or_gap(words, lang) == (1u64, 15u64, 25u64)
+    let words = tinyasr.text.join_pieces_into_words(["▁One", ".", "▁Two", "▁three"], tokens, 0.0)
+    assert cut_after_sentence_or_gap(words, lang) == (1u64, 15u64, 25u64)
     words[0].text = "One"
-    assert split_at_sentence_or_gap(words, lang) == (2u64, 40u64, 100u64)
+    assert cut_after_sentence_or_gap(words, lang) == (2u64, 40u64, 100u64)
 }

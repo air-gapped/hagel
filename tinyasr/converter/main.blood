@@ -98,7 +98,7 @@ fn pack_recognizer(model: Tensors) -> Banks fails { tinyasr.tensors.Error } {
     banks.index.push_u32_le(model.pieces.len().to_u32())
     for piece in model.pieces { put_text(mut banks.index, piece) }
     let languages = model.settings.setting("n_langs", 1, 256)?
-    let langs = tinyasr.langs.load(model.settings, languages)?
+    let langs = tinyasr.langs.load_langs(model.settings, languages)?
     let shared = model.settings.setting("shared", 0, 1 << 16)?
     let block_size = model.settings.setting("lang_size", 0, 1 << 16)?
     let (_, width) = model.rows_and_cols("joiner.output_linear.weight")?

@@ -8,12 +8,12 @@ test "voice joins nearby edges, skips long silence and keeps short speech" {
     let chances = Vec.filled<f32>(100, 0.0)
     for i in 10..20u64 { chances[i] = 0.6 }
     for i in 80..90u64 { chances[i] = 0.6 }
-    let clip = voice_clip(samples, chances, 480000)
+    let clip = clip_of_voice(samples, chances, 480000)
     assert clip.len() == 2 * (512 * 10 + 6400)
-    assert voice_clip(samples, chances, 16000).len() == 16000
-    assert voice_clip(samples, chances[..12], 480000).len() > 0
+    assert clip_of_voice(samples, chances, 16000).len() == 16000
+    assert clip_of_voice(samples, chances[..12], 480000).len() > 0
     for i in 25..35u64 { chances[i] = 0.6 }
-    assert voice_clip(samples, chances[..40], 480000).len() == 25 * 512 + 6400
+    assert clip_of_voice(samples, chances[..40], 480000).len() == 25 * 512 + 6400
 }
 
 test "all five formats return the language" {
@@ -41,7 +41,7 @@ test "two simultaneous guesses agree with TinyLID on one second and whole speech
             let samples = hagel.read_sound(clip(path)?, 60, 60)?
             let state = tinyasr.vad.State.new()
             let chances = vad.speech_chances(mut state, samples[..samples.len() / 512 * 512])
-            sounds.push(voice_clip(samples, chances, 480000))
+            sounds.push(clip_of_voice(samples, chances, 480000))
         }
         assert sounds[0].len() == 183552 && sounds[1].len() == 126208
         for samples_used in [16000u64, 480000u64] {

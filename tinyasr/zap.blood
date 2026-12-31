@@ -255,7 +255,7 @@ fn Layer.forward(layer: Layer, weights: [u8], mut rows: [f32], frames: u64, basi
     for i in 0..rows.len() { rows[i] = rows[i].clamp(-LARGEST_ACTIVATION, LARGEST_ACTIVATION) }
 }
 
-fn Stack.forward(stack: Stack, weights: [u8], mut rows: [f32], frames: u64, should_stop: () -> bool) -> bool needs { std.tasks.Tasks } {
+fn Stack.forward_unless_stopped(stack: Stack, weights: [u8], mut rows: [f32], frames: u64, should_stop: () -> bool) -> bool needs { std.tasks.Tasks } {
     let inner_frames = frames / stack.downsampling
     let inside = stack.proj.apply_parallel(weights, rows, inner_frames)
     let sum = inside.clone()
@@ -277,14 +277,14 @@ pub fn Zapformer.output_width(zap: Zapformer) -> u64 { zap.width * zap.output_do
 pub fn Zapformer.encode(zap: Zapformer, weights: [u8], should_stop: () -> bool, features: [f32], frames: u64, language: [f32]) -> (Vec<f32>, u64) needs { std.tasks.Tasks } {
     if frames < MIN_FEATURE_FRAMES { return (Vec.new<f32>(), 0) }
     let width = zap.width
-    let (rows, front_rows) = zap.embed.front(weights, should_stop, features, frames)
+    let (rows, front_rows) = zap.embed.run_front_end(weights, should_stop, features, frames)
     if front_rows == 0 { return (Vec.new(), 0) }
     tinyasr.num.scale(mut rows, FRONT_SCALE)
     tinyasr.model.add_to_each_row(mut rows, language)
     let padded_rows = (front_rows + zap.largest_downsampling - 1) / zap.largest_downsampling * zap.largest_downsampling
     let last = rows[(front_rows - 1) * width..front_rows * width].to_vec()
     for _ in front_rows..padded_rows { rows.append_copy(last) }
-    for stack in zap.stacks { if !stack.forward(weights, mut rows, padded_rows, should_stop) { return (Vec.new(), 0) } }
+    for stack in zap.stacks { if !stack.forward_unless_stopped(weights, mut rows, padded_rows, should_stop) { return (Vec.new(), 0) } }
     let count = (front_rows + zap.output_downsampling - 1) / zap.output_downsampling
     rows.truncate(count * zap.output_width())
     zap.norm.apply(mut rows, zap.output_width())

@@ -48,7 +48,8 @@ const MAX_RECORDING_SECONDS: u64 = 1800
 const SHORT_CALL_SECONDS: u64 = 5
 const MAX_EXPANDED_BYTES: u64 = 192_000_000
 const MAX_ANSWER_BYTES: u64 = 8_000_000
-/// Work on one call stops after this long, so that nobody can keep the place for long calls.
+/// Five seconds of 16-bit stereo at 48,000 Hz take 960,000 bytes.
+const SHORT_CALL_BODY_BYTES: u64 = 1_000_000
 const MAX_WORK_SECONDS: u64 = 300
 const MAX_PIECE_SECONDS: u64 = 30
 const SAMPLES_PER_SECOND: u64 = 16_000
@@ -56,9 +57,8 @@ const MAX_WORKERS: u64 = 2
 const MAX_LONG_WAIT_NS: u64 = 120_000_000_000
 pub const MAX_ENGINE_WORK_BYTES: u64 = 320 << 20
 
-// There are at most two workers, of which at most one runs a long call.
-// A short call has just one piece. Keep room for it while a long call runs.
-pub fn most_pieces_at_once(threads: u64) -> u64 {
+// Room for the one piece of a short call stays free while a long call runs.
+pub fn max_pieces_at_once(threads: u64) -> u64 {
     let short_piece_bytes = work_bytes(SHORT_CALL_SECONDS)
     let long_piece_bytes = work_bytes(MAX_PIECE_SECONDS)
     if short_piece_bytes > MAX_ENGINE_WORK_BYTES / 2 || long_piece_bytes > MAX_ENGINE_WORK_BYTES - short_piece_bytes { return 0 }
@@ -79,8 +79,7 @@ pub fn program_facts(model_sha256: str, pieces_at_once: u64, codes: Vec<str>, th
             call_stall_timeout_ms: 5_000, call_arrival_timeout_ms: 60_000, answer_read_timeout_ns: 60_000_000_000, answer_stall_timeout_ns: 10_000_000_000,
             max_short_call_wait_ns: 30_000_000_000, max_long_call_wait_ns: MAX_LONG_WAIT_NS, max_media_call_wait_ns: MAX_LONG_WAIT_NS,
             queue_places: 19, short_call_extra_places: 19, max_connections: 45, refused_caller_keep_open_ns: 3_000_000_000,
-            // Five seconds of 16-bit stereo at 48,000 Hz take 960,000 bytes.
-            small_body_bytes: 1_000_000, max_work_ns: MAX_WORK_SECONDS * 1_000_000_000
+                small_body_bytes: SHORT_CALL_BODY_BYTES, max_work_ns: MAX_WORK_SECONDS * 1_000_000_000
         },
         drain_ms: 45_000, max_answer_bytes: MAX_ANSWER_BYTES,
         counters: [("hagel_calls_total", "Recordings transcribed"), ("hagel_seconds_total", "Seconds of sound, rounded up per recording")]
@@ -129,14 +128,14 @@ fn transcribe_call(engine: Engine, model: [u8], vad: tinyasr.vad.Vad, codes: Vec
     if options.lang == "" { options.lang = guess.language_of(samples, chances) }
     let words: Vec<Word> = []
     let lang = writing_rules(engine, options.lang)
-    let speech = transcribe(engine, model, vad, samples, chances, options.lang, pieces_at_once, call) { _start, _end, heard =>
+    let speech = transcribe_pieces(engine, model, vad, samples, chances, options.lang, pieces_at_once, call) { _start, _end, heard =>
         let count = words.len()
         for word in heard { words.push(word.clone()) }
         if heard.len() > 0 && (count == 0 || tinyasr.text.ends_sentence(words[count - 1].text, lang)) { words[count].text = tinyasr.text.capitalized(words[count].text) }
     }
     if call.should_stop() { return stopped_call_result(call) }
     let seconds = samples.len().to_f64() / SAMPLES_PER_SECOND.to_f64()
-    let gaps = unheard_spans(words, speech, seconds)
+    let gaps = unheard_spans_in_seconds(words, speech, seconds)
     let response = transcription_response(words, options, seconds, lang, gaps)
     if hagel.response_body_bytes(response) > MAX_ANSWER_BYTES {
         return hagel.CallResult { response: hagel.error_response(413, hagel.Refusal.new("the answer exceeds $MAX_ANSWER_BYTES bytes. Split the recording.", "file")) }
@@ -175,7 +174,7 @@ pub fn LanguageGuess.new(engine: Engine, setting: str, finder_model: [u8]) -> La
 
 fn LanguageGuess.language_of(guess: LanguageGuess, samples: [f32], chances: [f32]) -> str needs { std.tasks.Tasks } {
     if guess.finder is .Some(finder) {
-        let clip = voice_clip(samples, chances, MAX_PIECE_SECONDS * SAMPLES_PER_SECOND)
+        let clip = clip_of_voice(samples, chances, MAX_PIECE_SECONDS * SAMPLES_PER_SECOND)
         if clip.len() > 0 { return finder.likeliest(finder.language_chances(clip), guess.choices).0 }
     }
     guess.fallback.clone()

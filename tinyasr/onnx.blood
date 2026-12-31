@@ -31,9 +31,9 @@ pub fn float_tensors(model: [u8]) -> Map<str, Vec<f32>> fails { tinyasr.onnx.Err
     let found = false
     let reader = Reader { at: 0 }
     while reader.at < model.len() {
-        let field = reader.field(model)?
+        let field = reader.read_field(model)?
         if field.number == MODEL_GRAPH {
-            read_graph(field_bytes(model, field)?, 0, mut tensors)?
+            read_graph(bytes_of_field(model, field)?, 0, mut tensors)?
             found = true
         }
     }
@@ -46,10 +46,10 @@ fn read_graph(message: [u8], depth: u64, mut tensors: Map<str, Vec<f32>>) fails 
     if depth > MAX_SUBGRAPH_DEPTH { fail tinyasr.onnx.Error { message: "ONNX model: subgraphs nested too deep" } }
     let reader = Reader { at: 0 }
     while reader.at < message.len() {
-        let field = reader.field(message)?
-        if field.number == GRAPH_NODE { read_node(field_bytes(message, field)?, depth, mut tensors)? }
+        let field = reader.read_field(message)?
+        if field.number == GRAPH_NODE { read_node(bytes_of_field(message, field)?, depth, mut tensors)? }
         if field.number == GRAPH_INITIALIZER {
-            let found = read_tensor(field_bytes(message, field)?)?
+            let found = read_tensor(bytes_of_field(message, field)?)?
             if found.values is .Some(values) { tensors.insert(found.name.clone(), values.clone()) }
         }
     }
@@ -61,16 +61,16 @@ fn read_node(message: [u8], depth: u64, mut tensors: Map<str, Vec<f32>>) fails {
     let value: Option<Vec<f32>> = .None
     let reader = Reader { at: 0 }
     while reader.at < message.len() {
-        let field = reader.field(message)?
-        if field.number == NODE_OUTPUT && output is .None { output = .Some(utf8_text(field_bytes(message, field)?)?) }
-        if field.number == NODE_OPERATOR { constant = utf8_text(field_bytes(message, field)?)? == "Constant" }
+        let field = reader.read_field(message)?
+        if field.number == NODE_OUTPUT && output is .None { output = .Some(utf8_text(bytes_of_field(message, field)?)?) }
+        if field.number == NODE_OPERATOR { constant = utf8_text(bytes_of_field(message, field)?)? == "Constant" }
         if field.number != NODE_ATTRIBUTE { continue }
-        let attribute = field_bytes(message, field)?
+        let attribute = bytes_of_field(message, field)?
         let attribute_reader = Reader { at: 0 }
         while attribute_reader.at < attribute.len() {
-            let inner = attribute_reader.field(attribute)?
-            if inner.number == ATTRIBUTE_TENSOR { value = read_tensor(field_bytes(attribute, inner)?)?.values }
-            if inner.number == ATTRIBUTE_GRAPH { read_graph(field_bytes(attribute, inner)?, depth + 1, mut tensors)? }
+            let inner = attribute_reader.read_field(attribute)?
+            if inner.number == ATTRIBUTE_TENSOR { value = read_tensor(bytes_of_field(attribute, inner)?)?.values }
+            if inner.number == ATTRIBUTE_GRAPH { read_graph(bytes_of_field(attribute, inner)?, depth + 1, mut tensors)? }
         }
     }
     if constant && output is .Some(output_name) && value is .Some(values) { tensors.insert(output_name.clone(), values.clone()) }
@@ -88,23 +88,23 @@ fn read_tensor(message: [u8]) -> Tensor fails { tinyasr.onnx.Error } {
     let values = Vec.new<f32>()
     let reader = Reader { at: 0 }
     while reader.at < message.len() {
-        let field = reader.field(message)?
+        let field = reader.read_field(message)?
         if field.number == TENSOR_DIMENSIONS {
             if field.kind == VARINT {
                 count = checked_product(count, field.value)?
             } else {
-                let packed = field_bytes(message, field)?
+                let packed = bytes_of_field(message, field)?
                 let dims = Reader { at: 0 }
-                while dims.at < packed.len() { count = checked_product(count, dims.varint(packed)?)? }
+                while dims.at < packed.len() { count = checked_product(count, dims.read_varint(packed)?)? }
             }
         }
         if field.number == TENSOR_TYPE { element_type = field.value }
         if field.number == TENSOR_FLOATS && field.kind == FIXED_32 { values.push(hagel.read_f32(message, field.at)) }
         if (field.number == TENSOR_FLOATS && field.kind == LENGTH_DELIMITED) || field.number == TENSOR_RAW_BYTES {
-            let packed = field_bytes(message, field)?
+            let packed = bytes_of_field(message, field)?
             for at in 0..packed.len() / 4 { values.push(hagel.read_f32(packed, at * 4)) }
         }
-        if field.number == TENSOR_NAME { called = utf8_text(field_bytes(message, field)?)? }
+        if field.number == TENSOR_NAME { called = utf8_text(bytes_of_field(message, field)?)? }
     }
     if element_type != FLOAT_TYPE { return Tensor { name: called, values: .None } }
     if values.len() != count { fail tinyasr.onnx.Error { message: "ONNX model: tensor size does not match its shape" } }
@@ -125,7 +125,7 @@ struct Field {
     len: u64,
 }
 
-fn field_bytes(message: [u8], field: Field) -> [u8] fails { tinyasr.onnx.Error } {
+fn bytes_of_field(message: [u8], field: Field) -> [u8] fails { tinyasr.onnx.Error } {
     if field.kind != LENGTH_DELIMITED { fail tinyasr.onnx.Error { message: "ONNX model: unexpected field type" } }
     message[field.at..field.at + field.len]
 }
@@ -137,7 +137,7 @@ fn utf8_text(bytes: [u8]) -> str fails { tinyasr.onnx.Error } {
 @derive(Copy)
 struct Reader { at: u64 }
 
-fn Reader.varint(mut reader: Reader, message: [u8]) -> u64 fails { tinyasr.onnx.Error } {
+fn Reader.read_varint(mut reader: Reader, message: [u8]) -> u64 fails { tinyasr.onnx.Error } {
     let value: u64 = 0
     for i in 0..10 {
         if reader.at >= message.len() { fail tinyasr.onnx.Error { message: "ONNX model: truncated" } }
@@ -149,15 +149,15 @@ fn Reader.varint(mut reader: Reader, message: [u8]) -> u64 fails { tinyasr.onnx.
     fail tinyasr.onnx.Error { message: "ONNX model: bad varint" }
 }
 
-fn Reader.field(mut reader: Reader, message: [u8]) -> Field fails { tinyasr.onnx.Error } {
-    let key = reader.varint(message)?
+fn Reader.read_field(mut reader: Reader, message: [u8]) -> Field fails { tinyasr.onnx.Error } {
+    let key = reader.read_varint(message)?
     let kind = key & 7
     let field = Field { number: key >> 3, kind, value: 0, at: reader.at, len: 0 }
     if kind == VARINT {
-        field.value = reader.varint(message)?
+        field.value = reader.read_varint(message)?
         return field
     }
-    field.len = if kind == FIXED_64 { 8 } else if kind == FIXED_32 { 4 } else if kind == LENGTH_DELIMITED { reader.varint(message)? } else {
+    field.len = if kind == FIXED_64 { 8 } else if kind == FIXED_32 { 4 } else if kind == LENGTH_DELIMITED { reader.read_varint(message)? } else {
         fail tinyasr.onnx.Error { message: "ONNX model: unsupported field type" }
     }
     field.at = reader.at
