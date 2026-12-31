@@ -42,11 +42,14 @@ spec:
             - { name: http, containerPort: 8080 }
           resources:
             # A pod works on as many requests at a time as it has CPUs, so one with 8 answers twice as many as one with 4.
-            # Few large pods or many small ones: choose what suits the nodes. A lower CPU request borrows idle CPU.
+            # Few large pods or many small ones: choose what suits the nodes.
             # More CPUs need more memory for as many long calls at once. hagel starts no more of them than the memory
             # limit has room for, and its start line says how many.
             # Room for 1400 MB of work and the 867 MB program in the file cache.
-            requests: { cpu: "4", memory: 500Mi }
+            # The CPU limit decides how many threads it starts. The request is what the node keeps free for it, busy or
+            # not, so it is low: at rest hagel uses next to nothing, and at work it borrows idle CPU up to the limit.
+            # On a node that is always busy, raise the request to the limit.
+            requests: { cpu: "1", memory: 500Mi }
             limits: { cpu: "4", memory: 2300Mi }
           readinessProbe:
             httpGet: { path: /health, port: http }

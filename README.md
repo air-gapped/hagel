@@ -42,7 +42,7 @@ The `embeddinggemma-2` image is the media build: it takes text, pictures, sound 
 | Lupe | everything (it takes only text) | nothing |
 | TinyASR | WAV, FLAC | MP3, M4A, Ogg, WebM and the sound of MP4 films |
 
-In Kubernetes, apply the program's `deploy.yaml`. It needs no special rights. It has four CPUs in both `requests` and `limits`. The limit decides how many threads it starts, the request what a node must have free. On a small cluster lower the request, or both; one CPU works, but slower. Then try it with `kubectl port-forward deploy/hagel 8080:8080` and the calls above (`hagel-lupe` and `hagel-tinyasr` for the others).
+In Kubernetes, apply the program's `deploy.yaml`. It needs no special rights. It asks for one CPU in `requests` and may use four, its `limits`. The limit decides how many threads it starts; the request is what the node keeps free for it, also when it rests. On a node that is always busy, raise the request to the limit, or calls get slower. A limit of one CPU works too, but slower. Then try it with `kubectl port-forward deploy/hagel 8080:8080` and the calls above (`hagel-lupe` and `hagel-tinyasr` for the others).
 
 Its NetworkPolicy lets nothing out, but every pod in the cluster in, and there is no login. Narrow `ingress` if that is too open. The tag `0.1` moves with each build, so a restart can bring a newer one. To stay on one, use its long tag, `0.1.` and a date and time, listed with the image on GitHub.
 

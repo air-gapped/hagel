@@ -37,7 +37,10 @@ spec:
             # Thus 2, 4 and 8 CPUs run at most 1, 3 and 7 long calls at once.
             # Room for the model, admitted calls and work on four CPUs. With more CPUs, Lupe works on no more calls
             # at once than the memory limit has room for. Its start line says how many.
-            requests: { cpu: "4", memory: 320Mi }
+            # The CPU limit decides how many threads it starts. The request is what the node keeps free for it, busy or
+            # not, so it is low: at rest hagel uses next to nothing, and at work it borrows idle CPU up to the limit.
+            # On a node that is always busy, raise the request to the limit.
+            requests: { cpu: "1", memory: 320Mi }
             limits: { cpu: "4", memory: 1024Mi }
           readinessProbe:
             httpGet: { path: /health, port: http }
