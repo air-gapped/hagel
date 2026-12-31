@@ -38,7 +38,7 @@
    If it links in more than Blood and musl, write `take_program_texts` to bring those licence texts to the image.
    Keep the file names and sums with the program. See [the EmbeddingGemma 2 build](../embeddinggemma-2/build.sh).
 
-6. Put `deploy.yaml`, `LICENSE`, `MODEL` and `README.md` in the program folder. Put the media image name and tag
+6. Put `deploy.yaml`, `MODEL`, `README.md` and the model's own `LICENSE` in the program folder. Put the media image name and tag
    on one plain `image:` line in the manifest. For a program with one build, use its only image name.
    If there are two builds, set `media_binary` in the program's `build.sh` to the media file name in `dist/`.
    The text image then gets `-text` at the end of its name. Say which files each image holds in `MODEL`.

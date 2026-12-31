@@ -1,11 +1,12 @@
 All pictures, sounds and films here are made for this project. No private film, picture or recording is among them, whole or cut.
 
 known.json  ten answers from testdata/gemma2-goldens.json of embeddinggemma.c, https://github.com/QuixiAI/embeddinggemma.c
-            at 6f4c2e713ed1d71519334ce159c57f5e592f76e1, under the MIT licence in LICENSE-embeddinggemma.c
+            at 6f4c2e713ed1d71519334ce159c57f5e592f76e1, under its maker's own MIT licence, LICENSE-embeddinggemma.c in this folder
 pictures/   a drawn house and sun
 sound/      tones, noise and silence; the .f32 files are SoXR's answers for the noise at other rates
 video/      small films and stills of drawn shapes and flat colours, some with the index changed by hand
-films/      FFmpeg's own test pictures (testsrc2, testsrc) and sine tones
+films/      FFmpeg's own test pictures (testsrc2, testsrc) and sine tones; ours, under the MIT licence in LICENSE at the
+            root of the repository
 
 FILMS
 scripts/films.sh record holds the command of each, but for these five, made in the same way with FFmpeg 8.1.4:

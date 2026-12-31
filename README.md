@@ -139,3 +139,12 @@ Run them from the root, with the models of all programs in `models/`. `scripts/f
 Before committing, run `sh scripts/hooks.sh install LIST`. LIST is your own file of names that must not get out. The hooks need gitleaks. They look for those names and for secrets, build every program and run the quick tests. `main` moves only to a commit that has passed. After a rebase, run `sh scripts/hooks.sh check` first.
 
 See [how to add a program](docs/many-models.md).
+
+## Licence
+
+Our own code and the 19 films in `embeddinggemma-2/tests/films` are under [MIT](LICENSE). These are not ours and keep their own licences:
+
+- The models. `MODEL` and `LICENSE` in each program's folder say which.
+- The parts of TinyASR adapted from blood-stt and TinyASR, under Apache 2.0. The first lines of each such file say so, and [THIRD-PARTY.md](tinyasr/THIRD-PARTY.md) lists what we changed.
+- The [six speech clips](tinyasr/speech/ORIGIN), under CC BY 4.0.
+- [Ten known answers](embeddinggemma-2/tests/ORIGIN) from embeddinggemma.c, under its maker's MIT licence.
