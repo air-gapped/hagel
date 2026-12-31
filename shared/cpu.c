@@ -22,7 +22,7 @@ PLAIN static void require_cpu(void) {
     is_enough = is_enough && __get_cpuid_count(7, 0, &eax, &ebx, &ecx, &edx) && (ebx & bit_AVX2) && (ebx & bit_BMI) && (ebx & bit_BMI2);
     is_enough = is_enough && __get_cpuid(0x80000001, &eax, &ebx, &extended_ecx, &edx) && (extended_ecx & bit_LZCNT);
     if (is_enough) return;
-    static const char message[] = "{\"level\":\"error\",\"msg\":\"this CPU lacks AVX2, FMA or BMI2, which hagel needs (x86-64-v3); run it on another machine\"}\n";
+    static const char message[] = "{\"level\":\"error\",\"msg\":\"this CPU lacks one of AVX2, FMA, F16C, BMI1, BMI2 and LZCNT, which hagel needs (x86-64-v3); run it on another machine\"}\n";
     system_call(WRITE, 1, (long)message, sizeof message - 1);
     system_call(EXIT_GROUP, 1, 0, 0);
 }

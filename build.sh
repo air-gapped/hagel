@@ -14,7 +14,7 @@ build_bare() {
     [ -n "$entry" ] || { echo "build.sh: no entry in $program/package.blood" >&2; exit 1; }
     mkdir -p dist
     (out=$PWD/$1 && cd "${2:-.}" && blood build "$entry" --release --target x86_64-linux-musl -o "$out")
-    grep -aq "this CPU lacks AVX2" "$1" || {
+    grep -aq "this CPU lacks one of AVX2" "$1" || {
         echo "build.sh: cpu.c is not in the program; see allow_ffi in $program/package.blood" >&2
         exit 1
     }
