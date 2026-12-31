@@ -1,6 +1,6 @@
 namespace hagel
 
-pub fn map_for_each_worker(fd: std.os.Fd, count: u64) -> Vec<std.ReadMap> needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn open_map_for_each_worker(fd: std.os.Fd, count: u64) -> Vec<std.ReadMap> needs { std.sys.Fs } fails { std.sys.IoError } {
     let maps: Vec<std.ReadMap> = Vec.new_linear<std.ReadMap>()
     errdefer close_maps(move maps)
     for _ in 0..count { maps.push_linear(std.sys.Fs.mmap_ro_fd(fd)?) }

@@ -57,8 +57,8 @@ test "MP4 ffmpeg reads a seekable file and returns exactly the selected frames" 
             std.sys.Stdio.eprintln("SKIP MP4 ffmpeg reads a seekable file: no ffmpeg")
             return
         }
-        assert hagel.check_ffmpeg(path)?.contains("\"ffmpeg_landlock\":")
-        assert Result.err(try hagel.check_ffmpeg("/no/such/ffmpeg")) is .Some(err) && err.message.contains("cannot open")
+        assert hagel.check_ffmpeg_and_get_log_fields(path)?.contains("\"ffmpeg_landlock\":")
+        assert Result.err(try hagel.check_ffmpeg_and_get_log_fields("/no/such/ffmpeg")) is .Some(err) && err.message.contains("cannot open")
         let b = std.sys.Fs.read("embeddinggemma-2/tests/video/short.mp4")?
         let v = mp4(b, "url")?
         let frames = decode_mp4(path, b, v, "url", { => false })?
@@ -240,9 +240,9 @@ test "MP4 memory leaves out cached files but counts memory files" {
     provide { hagel.DecoderHost } {
         let mib = 1024u64 * 1024
         for limit in [2300u64, 2700u64] {
-            let left = hagel.DecoderHost.free_memory(limit * mib, 2250 * mib, 867 * mib, 17 * mib)
+            let left = hagel.DecoderHost.memory_left_bytes(limit * mib, 2250 * mib, 867 * mib, 17 * mib)
             assert left == (limit - 1400) * mib
-            assert hagel.DecoderHost.free_memory(limit * mib, 2250 * mib, 0, 0) == (limit - 2250) * mib
+            assert hagel.DecoderHost.memory_left_bytes(limit * mib, 2250 * mib, 0, 0) == (limit - 2250) * mib
         }
     }
 }
@@ -379,7 +379,7 @@ test "MP4 takes only a static ffmpeg" {
         }
         let path = temp.join("robot")?
         write_program(path, std.enc.base64_decode_vec(ROBOT, .Standard)?)?
-        assert Result.err(try hagel.check_ffmpeg(path)) is .Some(err) && err.message.contains("-version")
+        assert Result.err(try hagel.check_ffmpeg_and_get_log_fields(path)) is .Some(err) && err.message.contains("-version")
     }
 }
 
@@ -416,14 +416,14 @@ test "film listing and decoding timeouts return 504" {
 test "MP4 names the step that stopped ffmpeg at startup and how it is shut in" {
     for (code, word) in [(-4i64, "Containerfile.ffmpeg"), (-121, "oom_score_adj"), (-124, "Landlock"), (-125, "seccomp"), (-126, "execveat"), (-2, "-version")] {
         provide { EndedDecoder(code) } {
-            assert Result.err(try hagel.check_ffmpeg("/ffmpeg")) is .Some(err) && err.message.contains(word)
+            assert Result.err(try hagel.check_ffmpeg_and_get_log_fields("/ffmpeg")) is .Some(err) && err.message.contains(word)
         }
     }
     provide { EndedDecoder(-2) } {
-        let .Err(w) = try hagel.check_ffmpeg("/ffmpeg", 1_000_005_000) else { assert false; return }
+        let .Err(w) = try hagel.check_ffmpeg_and_get_log_fields("/ffmpeg", 1_000_005_000) else { assert false; return }
         assert w.message.contains("1399996416") && w.message.contains("1400005000")
         // What the kernel makes of 1400M.
-        assert Result.err(try hagel.check_ffmpeg("/ffmpeg", 1_000_000_000)) is .Some(err) && err.message.contains("-version")
+        assert Result.err(try hagel.check_ffmpeg_and_get_log_fields("/ffmpeg", 1_000_000_000)) is .Some(err) && err.message.contains("-version")
     }
     let line = hagel.sandbox_log_fields(hagel.FfmpegChild { has_landlock: 1 })
     assert line.contains("\"ffmpeg_landlock\":true") && line.contains("no cgroup v2 limit")

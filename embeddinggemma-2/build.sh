@@ -9,7 +9,7 @@ take_program_texts() { take_texts aws-lc "$library/licenses/NOTICE.aws-lc" "$lib
 # shellcheck source=shared/build-model.sh
 . ./shared/build-model.sh
 model_file() {
-    file=$(blood_string "$1" serve.blood)
+    file=$(read_blood_constant "$1" serve.blood)
     printf 'models/%s\n' "${file##*/}"
 }
 
@@ -19,12 +19,12 @@ test_model=$(model_file MODEL_FILE)
 model_sources() {
     for name in MODEL MEDIA; do
         file=$(model_file "${name}_FILE")
-        echo "$(blood_string "${name}_SHA256" serve.blood) $file $(at_revision "${file##*/}")"
+        echo "$(read_blood_constant "${name}_SHA256" serve.blood) $file $(huggingface_address "${file##*/}")"
     done
 }
 
 check() {
-    printf '%s  %s\n' "$(blood_string "$1" serve.blood)" "$2" | sha256sum -c --quiet
+    printf '%s  %s\n' "$(read_blood_constant "$1" serve.blood)" "$2" | sha256sum -c --quiet
 }
 
 # Blood's tls.awslc has no library for musl, refuses to build without one, and may not be replaced under its own name.
@@ -74,10 +74,10 @@ build_program() {
     build_bare "$bare" dist/musl
     cat "$bare" "$test_model" > "$out.new"
     [ -z "$media" ] || cat "$media" >> "$out.new"
-    length "$test_model" >> "$out.new"
+    print_size_as_u64_le "$test_model" >> "$out.new"
     if [ -n "$media" ]; then
-        length "$media" >> "$out.new"
-        printf '%s' "$(blood_string MEDIA_MARK main.blood)" >> "$out.new"
+        print_size_as_u64_le "$media" >> "$out.new"
+        printf '%s' "$(read_blood_constant MEDIA_MARK main.blood)" >> "$out.new"
     fi
     chmod 755 "$out.new"
     mv "$out.new" "$out"

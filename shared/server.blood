@@ -231,10 +231,10 @@ pub fn serve_until_stopped(free_maps: std.sync.Mutex<Vec<std.ReadMap>>, model_st
     let threads = std.tasks.Tasks.width()
     let limits = facts.limits
     let workers = std.num.min(facts.max_workers, std.num.min(threads, http.WorkerPool.max_workers()))
-    let memory_limit_bytes = lowest_cgroup_memory_limit()
+    let memory_limit_bytes = lowest_cgroup_memory_limit_bytes()
     let work_memory_budget = if facts.memory_needs is .Some(needs_memory) && memory_limit_bytes is .Some(limit) { needs_memory.work_memory_within(limit, model_end - model_start) } else { WorkMemory {} }
-    let calls_at_once = work_memory_budget.max_calls_at_once(workers)
-    workers = calls_at_once.0
+    let max_calls_and_long_calls = work_memory_budget.max_calls_and_long_calls(workers)
+    workers = max_calls_and_long_calls.0
     let pool = open_worker_pool(workers, facts) catch {
         _ => {
             log_error("cannot start the worker")
@@ -253,7 +253,7 @@ pub fn serve_until_stopped(free_maps: std.sync.Mutex<Vec<std.ReadMap>>, model_st
     defer signals.close() ?? ()
     let (server, handle) = http.BoundServer.bind(http_server_config(limits, ip.bits(), port.to_u16(), facts.drain_ms))?
     defer handle.release()
-    log_server_start(settings, threads, facts, calls_at_once, memory_limit_bytes)
+    log_server_start(settings, threads, facts, max_calls_and_long_calls, memory_limit_bytes)
     let traffic_lock = std.sync.Mutex.new(Traffic { limits: limits.clone(), work_memory_budget })
     defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
     run_server(move server, signals, pool, free_maps, model_start, model_end, facts, meters, traffic_lock, workers)?
@@ -326,7 +326,7 @@ fn queue_test_client(handle: http.ServerHandle, traffic_lock: std.sync.Mutex<Tra
     (queue_test_read(first_caller)?, second_answer, too_large_answer)
 }
 
-fn queue_test_about(limits: Limits) -> ProgramFacts {
+fn queue_test_facts(limits: Limits) -> ProgramFacts {
     ProgramFacts {
         model_name: "test", model_owner: "", model_origin: "", model_file_name: "", model_format: "", model_sha256: "", model_license: "",
         program_version: "", accepted_input: "", call_paths: ["/call"], refusal_param: "documents", limits: limits.clone(), drain_ms: 250, max_answer_bytes: 4096
@@ -342,12 +342,12 @@ fn check_short_queue(refuse: bool) needs { std.sys.Host, std.os.Libc, LingerOpti
             max_short_call_wait_ns: 3 * second, max_long_call_wait_ns: second, max_media_call_wait_ns: second,
             queue_places: 1, short_call_extra_places: 1, max_connections: 16, refused_caller_keep_open_ns: second
         }
-        let about = queue_test_about(limits)
+        let facts = queue_test_facts(limits)
         let pool = if refuse {
-            http.WorkerPool.new(http.WorkerConfig { offload: http.OffloadOptions { max_in_flight: 1 }, workers: 2, max_response_bytes: about.max_answer_bytes })?
-        } else { open_worker_pool(2, about)? }
+            http.WorkerPool.new(http.WorkerConfig { offload: http.OffloadOptions { max_in_flight: 1 }, workers: 2, max_response_bytes: facts.max_answer_bytes })?
+        } else { open_worker_pool(2, facts)? }
         defer pool.release()
-        let meters = Meters.new(2, about)?
+        let meters = Meters.new(2, facts)?
         defer Meters.close(move meters)
         let traffic_lock = std.sync.Mutex.new(Traffic { limits: limits.clone() })
         defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
@@ -357,12 +357,12 @@ fn check_short_queue(refuse: bool) needs { std.sys.Host, std.os.Libc, LingerOpti
         defer gate.release()
         let signals = std.sys.Signals.open([.Term])?
         defer signals.close() ?? ()
-        let (server, handle) = http.BoundServer.bind(http_server_config(limits, http.LOOPBACK, 0, about.drain_ms))?
+        let (server, handle) = http.BoundServer.bind(http_server_config(limits, http.LOOPBACK, 0, facts.drain_ms))?
         defer handle.release()
         scope {
             let caller = fork { try queue_test_client(handle, traffic_lock, gate) }
             let served = provide { WaitAtGate(gate) } {
-                try { run_server(move server, signals, pool, free, 0, 0, about, meters, traffic_lock, 2)?; true } catch {
+                try { run_server(move server, signals, pool, free, 0, 0, facts, meters, traffic_lock, 2)?; true } catch {
                     _ => { std.sys.Stdio.eprintln("the queue test server failed"); false }
                 }
             }
@@ -403,7 +403,7 @@ layer ReportFdOfEachCall(fds: std.sync.Channel<i32>): CallHandler {
 const CALL_PAIRS: u64 = 200
 const NEW_CONNECTIONS: u64 = 50
 
-fn many_new_callers_all_get_an_answer(port: u16) -> bool needs { std.sys.Net } fails { std.sys.IoError } {
+fn send_new_callers_and_tell_if_all_answered(port: u16) -> bool needs { std.sys.Net } fails { std.sys.IoError } {
     let address = std.sys.SocketAddr.localhost(port)
     let busy = std.sys.Net.connect(address, .None)?
     defer std.sys.Net.close_quiet(move busy)
@@ -456,7 +456,7 @@ fn send_call_pairs_beside_a_busy_caller(handle: http.ServerHandle) -> str needs 
             if std.text.split(answers.to_str() ?? "", "\r\n\r\nok\n").len() == 2 * pair + 3 { break }
         }
     }
-    if many_new_callers_all_get_an_answer(handle.port())? { answers.to_str() ?? "" } else { "a new caller got no answer" }
+    if send_new_callers_and_tell_if_all_answered(handle.port())? { answers.to_str() ?? "" } else { "a new caller got no answer" }
 }
 
 test "each call is booked on its own connection, also the second in a packet and the first of many at once" {
@@ -468,10 +468,10 @@ test "each call is booked on its own connection, also the second in a packet and
             max_short_call_wait_ns: 20 * second, max_long_call_wait_ns: second, max_media_call_wait_ns: second,
             queue_places: 64, short_call_extra_places: 4, max_connections: 128, refused_caller_keep_open_ns: second
         }
-        let about = queue_test_about(limits)
-        let pool = open_worker_pool(2, about)?
+        let facts = queue_test_facts(limits)
+        let pool = open_worker_pool(2, facts)?
         defer pool.release()
-        let meters = Meters.new(2, about)?
+        let meters = Meters.new(2, facts)?
         defer Meters.close(move meters)
         let traffic_lock = std.sync.Mutex.new(Traffic { limits: limits.clone() })
         defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
@@ -481,12 +481,12 @@ test "each call is booked on its own connection, also the second in a packet and
         defer fds.release()
         let signals = std.sys.Signals.open([.Term])?
         defer signals.close() ?? ()
-        let (server, handle) = http.BoundServer.bind(http_server_config(limits, http.LOOPBACK, 0, about.drain_ms))?
+        let (server, handle) = http.BoundServer.bind(http_server_config(limits, http.LOOPBACK, 0, facts.drain_ms))?
         defer handle.release()
         scope {
             let caller = fork { try send_call_pairs_beside_a_busy_caller(handle) }
             let served = provide { ReportFdOfEachCall(fds) } {
-                try { run_server(move server, signals, pool, free, 0, 0, about, meters, traffic_lock, 2)?; true } catch {
+                try { run_server(move server, signals, pool, free, 0, 0, facts, meters, traffic_lock, 2)?; true } catch {
                     _ => { std.sys.Stdio.eprintln("the server failed"); false }
                 }
             }

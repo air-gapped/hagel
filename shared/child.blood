@@ -20,9 +20,9 @@ pub const CHILD_MEMORY_BYTES: u64 = 400_000_000
 pub shareable extern service DecoderHost {
     fn start_clock(mut child: FfmpegChild) = "hagel_video_begin"
     fn close(fd: i32) = "hagel_video_close"
-    fn open(mut child: FfmpegChild, path: [u8], probe: bool) -> i32 = "hagel_video_open"
+    fn open(mut child: FfmpegChild, path: [u8], is_version_check: bool) -> i32 = "hagel_video_open"
     fn set_input(mut child: FfmpegChild, bytes: [u8]) -> i32 = "hagel_video_file"
-    fn free_memory(limit: u64, used: u64, file: u64, shmem: u64) -> u64 = "hagel_video_left"
+    fn memory_left_bytes(limit_bytes: u64, used_bytes: u64, file_bytes: u64, shmem_bytes: u64) -> u64 = "hagel_video_left"
     fn start(mut child: FfmpegChild, timestamp: i64) -> i32 = "hagel_video_start"
     fn read(mut child: FfmpegChild, mut bytes: [u8]) -> i64 = "hagel_video_read"
     fn stop(mut child: FfmpegChild) = "hagel_video_stop"
@@ -32,7 +32,7 @@ pub shareable service Decoder {
     fn try_begin_film(mut child: FfmpegChild, workers: u64) -> bool;
     fn end_film();
     fn close(fd: i32);
-    fn open(mut child: FfmpegChild, path: [u8], probe: bool) -> i32;
+    fn open(mut child: FfmpegChild, path: [u8], is_version_check: bool) -> i32;
     fn set_input(mut child: FfmpegChild, bytes: [u8]) -> i32;
     fn start(mut child: FfmpegChild, timestamp: i64) -> i32;
     fn read(mut child: FfmpegChild, mut bytes: [u8]) -> i64;
@@ -55,7 +55,7 @@ pub layer Decoder.Ffmpeg: Decoder needs { DecoderHost } {
     }
     fn end_film() { films_open.with({ mut films => films -= 1 }) }
     fn close(fd: i32) { DecoderHost.close(fd) }
-    fn open(mut child: FfmpegChild, path: [u8], probe: bool) -> i32 { DecoderHost.open(mut child, path, probe) }
+    fn open(mut child: FfmpegChild, path: [u8], is_version_check: bool) -> i32 { DecoderHost.open(mut child, path, is_version_check) }
     fn set_input(mut child: FfmpegChild, bytes: [u8]) -> i32 { DecoderHost.set_input(mut child, bytes) }
     fn start(mut child: FfmpegChild, timestamp: i64) -> i32 { DecoderHost.start(mut child, timestamp) }
     fn read(mut child: FfmpegChild, mut bytes: [u8]) -> i64 { DecoderHost.read(mut child, mut bytes) }
@@ -84,7 +84,7 @@ pub fn sandbox_log_fields(child: FfmpegChild) -> str {
     ",\"ffmpeg_landlock\":${child.has_landlock != 0},\"ffmpeg_memory\":\"$memory\""
 }
 
-pub fn check_ffmpeg(path: str, server_bytes: u64 = 0) -> str needs { Decoder } fails { Refusal } {
+pub fn check_ffmpeg_and_get_log_fields(path: str, server_bytes: u64 = 0) -> str needs { Decoder } fails { Refusal } {
     let child = FfmpegChild {}
     let code = Decoder.open(mut child, path, true)
     defer { if code == 0 { Decoder.stop(mut child) } }

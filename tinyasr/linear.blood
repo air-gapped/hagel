@@ -211,7 +211,7 @@ fn quantize_group(values: [f32], mut words: [i32]) -> (f32, i32) {
 }
 
 @inline(never)
-fn QuantizedRows.quantize(mut activations: QuantizedRows, input: [f32], rows: u64, inputs: u64, group: u64) {
+fn QuantizedRows.quantize_and_get_scale(mut activations: QuantizedRows, input: [f32], rows: u64, inputs: u64, group: u64) {
     let groups = inputs / group
     for row in 0..rows {
         for index in 0..groups {
@@ -340,7 +340,7 @@ pub fn IntMatrix.apply_into(matrix: IntMatrix, weights: [u8], input: [f32], rows
     let first_row: u64 = 0
     while first_row < rows {
         let block_rows = if first_row + ROWS_AT_ONCE < rows { ROWS_AT_ONCE } else { rows - first_row }
-        activations.quantize(input[first_row * inputs..(first_row + block_rows) * inputs], block_rows, inputs, matrix.group)
+        activations.quantize_and_get_scale(input[first_row * inputs..(first_row + block_rows) * inputs], block_rows, inputs, matrix.group)
         for panel in 0..panels {
             let first_output = panel * PANEL_WIDTH
             let panel_outputs = if outputs - first_output < PANEL_WIDTH { outputs - first_output } else { PANEL_WIDTH }

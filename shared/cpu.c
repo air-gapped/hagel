@@ -6,21 +6,21 @@ enum { WRITE = 1, EXIT_GROUP = 231, SAVES_WIDE_REGISTERS = 6 };
 
 #define PLAIN __attribute__((target("arch=x86-64"), used))
 
-PLAIN static long system_call(long number, long a, long b, long c) {
-    long r;
-    __asm__ volatile("syscall" : "=a"(r) : "a"(number), "D"(a), "S"(b), "d"(c) : "rcx", "r11", "memory");
-    return r;
+PLAIN static long system_call(long number, long first, long second, long third) {
+    long result;
+    __asm__ volatile("syscall" : "=a"(result) : "a"(number), "D"(first), "S"(second), "d"(third) : "rcx", "r11", "memory");
+    return result;
 }
 
 PLAIN static void require_cpu(void) {
-    unsigned a, b = 0, c = 0, d, low = 0, high, more = 0;
-    int is_enough = __get_cpuid(1, &a, &b, &c, &d) && (c & bit_FMA) && (c & bit_F16C) && (c & bit_OSXSAVE);
+    unsigned eax, ebx = 0, ecx = 0, edx, saved_registers = 0, unused, extended_ecx = 0;
+    int is_enough = __get_cpuid(1, &eax, &ebx, &ecx, &edx) && (ecx & bit_FMA) && (ecx & bit_F16C) && (ecx & bit_OSXSAVE);
     if (is_enough) {
-        __asm__ volatile("xgetbv" : "=a"(low), "=d"(high) : "c"(0));
-        is_enough = (low & SAVES_WIDE_REGISTERS) == SAVES_WIDE_REGISTERS;
+        __asm__ volatile("xgetbv" : "=a"(saved_registers), "=d"(unused) : "c"(0));
+        is_enough = (saved_registers & SAVES_WIDE_REGISTERS) == SAVES_WIDE_REGISTERS;
     }
-    is_enough = is_enough && __get_cpuid_count(7, 0, &a, &b, &c, &d) && (b & bit_AVX2) && (b & bit_BMI) && (b & bit_BMI2);
-    is_enough = is_enough && __get_cpuid(0x80000001, &a, &b, &more, &d) && (more & bit_LZCNT);
+    is_enough = is_enough && __get_cpuid_count(7, 0, &eax, &ebx, &ecx, &edx) && (ebx & bit_AVX2) && (ebx & bit_BMI) && (ebx & bit_BMI2);
+    is_enough = is_enough && __get_cpuid(0x80000001, &eax, &ebx, &extended_ecx, &edx) && (extended_ecx & bit_LZCNT);
     if (is_enough) return;
     static const char message[] = "{\"level\":\"error\",\"msg\":\"this CPU lacks AVX2, FMA or BMI2, which hagel needs (x86-64-v3); run it on another machine\"}\n";
     system_call(WRITE, 1, (long)message, sizeof message - 1);

@@ -33,7 +33,7 @@ priv fn Reader.read_int(mut reader: Reader, file: [u8], byte_count: u64) -> u64 
     value
 }
 
-priv fn Reader.skip_text(mut reader: Reader, file: [u8]) -> u64 {
+priv fn Reader.skip_text_and_get_start(mut reader: Reader, file: [u8]) -> u64 {
     let start = reader.at
     let text_bytes = reader.read_int(file, 8)
     reader.at = reader.at + text_bytes
@@ -63,15 +63,15 @@ priv fn read_file(file: [u8], start: u64, mut model: Model) fails { UnsupportedT
     let (tensor_count, key_count) = (reader.read_int(file, 8), reader.read_int(file, 8))
     let first_new_tensor = model.tensors.len()
     for _ in 0..key_count {
-        let key = text_at(file, reader.skip_text(file))
+        let key = text_at(file, reader.skip_text_and_get_start(file))
         let value_type = reader.read_int(file, 4)
         if value_type == GGUF_VALUE_TEXT {
-            let _ = reader.skip_text(file)
+            let _ = reader.skip_text_and_get_start(file)
         } else if value_type == GGUF_VALUE_ARRAY {
             let (item_type, item_count) = (reader.read_int(file, 4), reader.read_int(file, 8))
             if item_type == GGUF_VALUE_TEXT {
                 let text_offsets: Vec<u64> = Vec.with_capacity(item_count)
-                for _ in 0..item_count { text_offsets.push(reader.skip_text(file)) }
+                for _ in 0..item_count { text_offsets.push(reader.skip_text_and_get_start(file)) }
                 if key == std.bytes.of_str("tokenizer.ggml.tokens") { model.piece_offsets = move text_offsets } else if key == std.bytes.of_str("tokenizer.ggml.merges") { model.merge_offsets = move text_offsets }
             } else {
                 reader.at = reader.at + item_count * bytes_of_type(item_type)
@@ -81,7 +81,7 @@ priv fn read_file(file: [u8], start: u64, mut model: Model) fails { UnsupportedT
         }
     }
     for i in 0..tensor_count {
-        let name_start = reader.skip_text(file)
+        let name_start = reader.skip_text_and_get_start(file)
         let name = std.text.from_utf8_slice(text_at(file, name_start)) ?? ""
         let dimension_count = reader.read_int(file, 4)
         let (columns, rows) = (1u64, 1u64)

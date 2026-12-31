@@ -175,8 +175,8 @@ test "all ceilings and the cached program fit in the container, however many CPU
     provide { std.sys.Host } { assert std.sys.Fs.read_text("$NAME/deploy.yaml")?.contains("memory: ${limit >> 20}Mi }") }
     let l = memory_at_all_ceilings()
     let r = l.work_memory_within(limit, 165_000_000)
-    assert l.fixed_bytes + r.total_bytes + 165_000_000 + 100_000_000 == limit
-    assert r.max_calls_at_once(4) == (4, 3)
-    let (calls, _) = r.max_calls_at_once(64)
-    assert calls > 4 && calls * l.long_call_bytes <= r.total_bytes
+    assert l.fixed_bytes + r.max_booked_bytes + 165_000_000 + 100_000_000 == limit
+    assert r.max_calls_and_long_calls(4) == (4, 3)
+    let (calls, _) = r.max_calls_and_long_calls(64)
+    assert calls > 4 && calls * l.long_call_bytes <= r.max_booked_bytes
 }

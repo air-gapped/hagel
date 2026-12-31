@@ -12,14 +12,14 @@ convert_model() { :; }
 
 # fetch SUM FILE ADDRESS: an address in .gz is unpacked, unless the file is to be one too.
 fetch() {
-    ! has_sum "$1" "$2" || return 0
+    ! has_sha256 "$1" "$2" || return 0
     echo "models.sh: fetching $2"
     mkdir -p "${2%/*}"
     curl -fsSL --retry 3 -o "$2.new" "$3"
     case $3 in *.gz)
         [ "${2%.gz}" != "$2" ] || { mv "$2.new" "$2.new.gz"; gunzip -f "$2.new.gz"; } ;;
     esac
-    has_sum "$1" "$2.new" || { echo "models.sh: $3 has another sum than $program says" >&2; exit 1; }
+    has_sha256 "$1" "$2.new" || { echo "models.sh: $3 has another sum than $program says" >&2; exit 1; }
     mv "$2.new" "$2"
 }
 

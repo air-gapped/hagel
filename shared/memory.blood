@@ -10,19 +10,19 @@ pub struct MemoryNeeds {
 const UNCOUNTED_MEMORY_BYTES: u64 = 100_000_000
 
 @derive(Copy)
-pub struct WorkMemory { pub total_bytes: u64 = std.u64.MAX, pub short_call_bytes: u64 = 0, pub long_call_bytes: u64 = 0 }
+pub struct WorkMemory { pub max_booked_bytes: u64 = std.u64.MAX, pub short_call_bytes: u64 = 0, pub long_call_bytes: u64 = 0 }
 
 pub fn MemoryNeeds.work_memory_within(needs: MemoryNeeds, limit_bytes: u64, model_bytes: u64) -> WorkMemory {
-    WorkMemory { total_bytes: std.u64.saturating_sub(limit_bytes, model_bytes + needs.fixed_bytes + UNCOUNTED_MEMORY_BYTES), short_call_bytes: needs.short_call_bytes, long_call_bytes: needs.long_call_bytes }
+    WorkMemory { max_booked_bytes: std.u64.saturating_sub(limit_bytes, model_bytes + needs.fixed_bytes + UNCOUNTED_MEMORY_BYTES), short_call_bytes: needs.short_call_bytes, long_call_bytes: needs.long_call_bytes }
 }
 
 pub fn WorkMemory.has_room_for_one_more(memory: WorkMemory, booked_bytes: u64, long_calls_at_work: u64, is_long: bool) -> bool {
     if booked_bytes == 0 { return true }
     let this_call_and_one_of_the_other_kind = if is_long { memory.long_call_bytes + if long_calls_at_work > 0 { memory.short_call_bytes } else { 0 } } else { memory.short_call_bytes + if long_calls_at_work == 0 { memory.long_call_bytes } else { 0 } }
-    booked_bytes + this_call_and_one_of_the_other_kind <= memory.total_bytes
+    booked_bytes + this_call_and_one_of_the_other_kind <= memory.max_booked_bytes
 }
 
-pub fn WorkMemory.max_calls_at_once(memory: WorkMemory, workers: u64) -> (u64, u64) {
+pub fn WorkMemory.max_calls_and_long_calls(memory: WorkMemory, workers: u64) -> (u64, u64) {
     let (calls, booked_bytes) = (1u64, memory.long_call_bytes)
     while calls < workers && memory.has_room_for_one_more(booked_bytes, 1, false) { calls += 1; booked_bytes += memory.short_call_bytes }
     let (long_calls, booked_bytes) = (1u64, memory.long_call_bytes)
@@ -46,19 +46,19 @@ pub fn Limits.max_server_bytes(limits: Limits, max_answer_bytes: u64) -> u64 {
 
 pub fn round_down_to_page(bytes: u64) -> u64 { bytes / PAGE_BYTES * PAGE_BYTES }
 
-fn read_memory_limit(path: str) -> Option<u64> needs { std.sys.Fs } {
+fn read_memory_limit_bytes(path: str) -> Option<u64> needs { std.sys.Fs } {
     let text = (try std.sys.Fs.read_text(path)).ok()?
     (try std.num.parse_u64(text.trim())).ok()
 }
 
-pub fn lowest_cgroup_memory_limit() -> Option<u64> needs { std.sys.Fs } {
+pub fn lowest_cgroup_memory_limit_bytes() -> Option<u64> needs { std.sys.Fs } {
     let cgroup_lines = (try std.sys.Fs.read_text("/proc/self/cgroup")).ok() ?? ""
     let cgroup_dir = ""
     for line in cgroup_lines.lines() { if line.starts_with("0::/") { cgroup_dir = line[3..].trim().clone() } }
     if cgroup_dir == "/" { cgroup_dir = "" }
     let lowest_limit: Option<u64> = .None
     loop {
-        if read_memory_limit("/sys/fs/cgroup$cgroup_dir/memory.max") is .Some(limit) { lowest_limit = .Some(std.num.min(limit, lowest_limit ?? limit)) }
+        if read_memory_limit_bytes("/sys/fs/cgroup$cgroup_dir/memory.max") is .Some(limit) { lowest_limit = .Some(std.num.min(limit, lowest_limit ?? limit)) }
         let last_slash = 0u64
         for i in 0..cgroup_dir.len() { if cgroup_dir.byte(i) == '/' { last_slash = i } }
         if cgroup_dir.len() == 0 { break }
@@ -69,37 +69,37 @@ pub fn lowest_cgroup_memory_limit() -> Option<u64> needs { std.sys.Fs } {
 
 test "the lowest memory limit counts, its own or one above it" {
     provide { std.sys.MemFs } {
-        assert lowest_cgroup_memory_limit() is .None
+        assert lowest_cgroup_memory_limit_bytes() is .None
         std.sys.Fs.make_dir_all("/proc/self")?
         std.sys.Fs.make_dir_all("/sys/fs/cgroup/a/b")?
         std.sys.write_text("/proc/self/cgroup", "0::/a/b\n")?
         std.sys.write_text("/sys/fs/cgroup/a/b/memory.max", "max\n")?
-        assert lowest_cgroup_memory_limit() is .None
+        assert lowest_cgroup_memory_limit_bytes() is .None
         std.sys.write_text("/sys/fs/cgroup/a/memory.max", "2000\n")?
-        assert lowest_cgroup_memory_limit() == .Some(2000)
+        assert lowest_cgroup_memory_limit_bytes() == .Some(2000)
         std.sys.write_text("/sys/fs/cgroup/a/b/memory.max", "3000\n")?
-        assert lowest_cgroup_memory_limit() == .Some(2000)
+        assert lowest_cgroup_memory_limit_bytes() == .Some(2000)
         std.sys.write_text("/sys/fs/cgroup/memory.max", "1000\n")?
-        assert lowest_cgroup_memory_limit() == .Some(1000)
+        assert lowest_cgroup_memory_limit_bytes() == .Some(1000)
         std.sys.write_text("/proc/self/cgroup", "0::/\n")?
-        assert lowest_cgroup_memory_limit() == .Some(1000)
+        assert lowest_cgroup_memory_limit_bytes() == .Some(1000)
     }
 }
 
 test "no more calls are worked on than the limit has room for, and always one" {
     let needs = MemoryNeeds { fixed_bytes: 200_000_000, short_call_bytes: 10_000_000, long_call_bytes: 110_000_000 }
     let memory = needs.work_memory_within(1_000_000_000, 300_000_000)
-    assert memory.total_bytes == 400_000_000
-    assert memory.max_calls_at_once(4) == (4, 3)
-    assert memory.max_calls_at_once(16) == (16, 3)
-    assert memory.max_calls_at_once(1) == (1, 1)
-    assert needs.work_memory_within(100, 300_000_000).max_calls_at_once(16) == (1, 1)
-    assert WorkMemory { total_bytes: 400_000_000, short_call_bytes: 100_000_000, long_call_bytes: 100_000_000 }.max_calls_at_once(16) == (4, 3)
-    assert WorkMemory {}.max_calls_at_once(16) == (16, 15)
+    assert memory.max_booked_bytes == 400_000_000
+    assert memory.max_calls_and_long_calls(4) == (4, 3)
+    assert memory.max_calls_and_long_calls(16) == (16, 3)
+    assert memory.max_calls_and_long_calls(1) == (1, 1)
+    assert needs.work_memory_within(100, 300_000_000).max_calls_and_long_calls(16) == (1, 1)
+    assert WorkMemory { max_booked_bytes: 400_000_000, short_call_bytes: 100_000_000, long_call_bytes: 100_000_000 }.max_calls_and_long_calls(16) == (4, 3)
+    assert WorkMemory {}.max_calls_and_long_calls(16) == (16, 15)
 }
 
 test "in any order of calls the work stays within its room, and neither kind locks out the other" (seed: u64) {
-    for memory in [WorkMemory { total_bytes: 400, short_call_bytes: 10, long_call_bytes: 110 }, WorkMemory { total_bytes: 400, short_call_bytes: 100, long_call_bytes: 100 }, WorkMemory { total_bytes: 230, short_call_bytes: 10, long_call_bytes: 110 }] {
+    for memory in [WorkMemory { max_booked_bytes: 400, short_call_bytes: 10, long_call_bytes: 110 }, WorkMemory { max_booked_bytes: 400, short_call_bytes: 100, long_call_bytes: 100 }, WorkMemory { max_booked_bytes: 230, short_call_bytes: 10, long_call_bytes: 110 }] {
         let (short_calls, long_calls) = (0u64, 0u64)
         let random = seed + 1
         for _ in 0..2000 {
@@ -112,7 +112,7 @@ test "in any order of calls the work stays within its room, and neither kind loc
                 _ => if memory.has_room_for_one_more(booked_bytes, long_calls, true) { long_calls += 1 }
             }
             let booked_bytes = short_calls * memory.short_call_bytes + long_calls * memory.long_call_bytes
-            assert booked_bytes <= memory.total_bytes
+            assert booked_bytes <= memory.max_booked_bytes
             assert long_calls > 0 || memory.has_room_for_one_more(booked_bytes, long_calls, true)
             assert short_calls > 0 || memory.has_room_for_one_more(booked_bytes, long_calls, false)
         }

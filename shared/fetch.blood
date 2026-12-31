@@ -151,15 +151,15 @@ pub layer MediaSource.Fetch(settings: FetchConfig, traffic_lock: std.sync.Mutex<
             true
         }) { fail media_error(param, NO_ROOM_TO_FETCH, 503) }
         errdefer give_back_open_file(state, calls_fetching)
-        let _ = next_deadline(state.with({ mut transfers => transfers.deadline_ns }), CONNECT_TIMEOUT_MS, param, should_stop)?
+        let _ = next_deadline_ns_unless_stopped(state.with({ mut transfers => transfers.deadline_ns }), CONNECT_TIMEOUT_MS, param, should_stop)?
         let id = std.sync.next_unique_id()
         let destination = allowed_destination(address, settings.allowed_hosts, param)?
         let query_start = destination.url.target.find("?") ?? destination.url.target.len()
         let shown_address = if query_start <= 1024 { " (${destination.url.host}${destination.url.target[..query_start]})" } else { "" }
         let file = RemoteFile { id, param: param.clone(), shown_address, destination: move destination }
-        let probe: [u8; 1] = [0]
+        let first_byte: [u8; 1] = [0]
         errdefer give_back_cached_bytes(traffic_lock, state, file.cached_bytes)
-        fetch_range(settings, traffic_lock, state, mut file, 0, mut probe, should_stop)?
+        fetch_range(settings, traffic_lock, state, mut file, 0, mut first_byte, should_stop)?
         let size = file.size
         state.with({ mut transfers => transfers.files.push(move file) })
         OpenMedia { id, size }
@@ -202,7 +202,7 @@ fn give_back_open_file(state: std.sync.Mutex<CallTransfers>, calls_fetching: std
     })
 }
 
-fn next_deadline(deadline_ns: u64, timeout_ms: u64, param: str, should_stop: || -> bool) -> u64 needs { std.sys.Clock } fails { MediaError } {
+fn next_deadline_ns_unless_stopped(deadline_ns: u64, timeout_ms: u64, param: str, should_stop: || -> bool) -> u64 needs { std.sys.Clock } fails { MediaError } {
     if should_stop() { fail media_error(param, CALLER_HUNG_UP) }
     let now_ns = std.sys.Clock.now()
     if now_ns >= deadline_ns { fail media_error(param, TOOK_TOO_LONG, 504) }
@@ -263,13 +263,13 @@ fn request_range(settings: FetchConfig, traffic_lock: std.sync.Mutex<Traffic>, s
     loop {
         let request_head = http.format_request_head(.Get, file.destination.url, "*/*", headers, 0, false)
             ?? fail media_error(param, "invalid media address")
-        let connect_deadline_ns = next_deadline(deadline_ns, CONNECT_TIMEOUT_MS, param, should_stop)?
+        let connect_deadline_ns = next_deadline_ns_unless_stopped(deadline_ns, CONNECT_TIMEOUT_MS, param, should_stop)?
         let socket = open_connection(file.destination, settings.trusted_roots, connect_deadline_ns, param)?
         defer socket.close_before(deadline_ns)
-        socket.write_all(request_head, next_deadline(deadline_ns, settings.idle_timeout_ms, param, should_stop)?)?
+        socket.write_all(request_head, next_deadline_ns_unless_stopped(deadline_ns, settings.idle_timeout_ms, param, should_stop)?)?
         let raw_head = std.bytes.Bytes.new()
         loop {
-            let line = socket.read_line(MAX_REPLY_HEAD_BYTES - raw_head.len(), next_deadline(deadline_ns, settings.idle_timeout_ms, param, should_stop)?)?
+            let line = socket.read_line(MAX_REPLY_HEAD_BYTES - raw_head.len(), next_deadline_ns_unless_stopped(deadline_ns, settings.idle_timeout_ms, param, should_stop)?)?
                 ?? fail media_error(param, BAD_REPLY, 502)
             raw_head.push_bytes(line)
             raw_head.push_str("\r\n")
@@ -301,7 +301,7 @@ fn request_range(settings: FetchConfig, traffic_lock: std.sync.Mutex<Traffic>, s
         if !(reply_headers.get("Content-Encoding") ?? "identity").eq_ignore_ascii_case("identity") {
             fail media_error(param, "media host did not send identity encoding", 502)
         }
-        if !is_whole_file { check_range_reply(mut file, reply_headers, offset, last_offset)? }
+        if !is_whole_file { check_range_reply_and_keep_size(mut file, reply_headers, offset, last_offset)? }
         let max_bytes = if is_whole_file { MAX_WHOLE_FILE_BYTES } else { into.len() }
         let expected_bytes = if head.framing is .Sized { len } {
             if is_whole_file && len > MAX_WHOLE_FILE_BYTES { fail media_error(param, WHOLE_FILE_TOO_LARGE) }
@@ -323,7 +323,7 @@ fn request_range(settings: FetchConfig, traffic_lock: std.sync.Mutex<Traffic>, s
     }
 }
 
-fn check_range_reply(mut file: RemoteFile, reply_headers: http.ClientHeaders, offset: u64, last_offset: u64) fails { MediaError } {
+fn check_range_reply_and_keep_size(mut file: RemoteFile, reply_headers: http.ClientHeaders, offset: u64, last_offset: u64) fails { MediaError } {
     let etag = reply_headers.get("ETag") ?? ""
     if file.etag == "" && (etag == "" || etag.starts_with("W/")) {
         fail media_error(file.param, "media pieces require a strong ETag", 502)
@@ -354,7 +354,7 @@ fn read_reply_body(mut socket: http.Socket, framing: http.BodyFraming, deadline_
     loop {
         if framing is .Sized { .. } && filled_bytes == expected_bytes { break }
         received.clear()
-        let received_bytes = socket.read(mut received, READ_BYTES, next_deadline(deadline_ns, idle_timeout_ms, param, should_stop)?)?
+        let received_bytes = socket.read(mut received, READ_BYTES, next_deadline_ns_unless_stopped(deadline_ns, idle_timeout_ms, param, should_stop)?)?
         if received_bytes == 0 {
             if framing is .UntilClose { break }
             fail bad_reply

@@ -21,21 +21,21 @@ fn SocketWatch.note_closing_of_open_socket(mut watch: SocketWatch, fd: i32) -> b
 layer WatchedNet(watch: std.sync.Mutex<SocketWatch>): std.sys.Net needs { std.sys.Net } {
     fn listen(addr: std.sys.SocketAddr, options: std.sys.ListenOptions) -> std.os.Fd fails { std.sys.IoError } {
         let fd = std.sys.Net.listen(addr, options)?
-        let raw = fd.borrow().raw_fd()
-        watch.with({ mut w => w.open.insert(raw) })
+        let raw_fd = fd.borrow().raw_fd()
+        watch.with({ mut watch => watch.open.insert(raw_fd) })
         fd
     }
 
     fn accept_nonblocking(listener: std.os.Fd) -> std.os.Fd fails { std.sys.IoError } {
         let fd = std.sys.Net.accept_nonblocking(listener)?
-        let raw = fd.borrow().raw_fd()
-        watch.with({ mut w => w.open.insert(raw) })
+        let raw_fd = fd.borrow().raw_fd()
+        watch.with({ mut watch => watch.open.insert(raw_fd) })
         fd
     }
 
     fn close(move fd: std.os.Fd) fails { std.sys.IoError } {
-        let raw = fd.borrow().raw_fd()
-        let still_ours_to_close = watch.with({ mut w => w.note_closing_of_open_socket(raw) })
+        let raw_fd = fd.borrow().raw_fd()
+        let still_ours_to_close = watch.with({ mut watch => watch.note_closing_of_open_socket(raw_fd) })
         if still_ours_to_close { std.sys.Net.close(move fd)? } else { let _ = std.os.into_raw(move fd) }
     }
 
@@ -46,11 +46,11 @@ layer WatchedNet(watch: std.sync.Mutex<SocketWatch>): std.sys.Net needs { std.sy
 layer WatchedPoll(watch: std.sync.Mutex<SocketWatch>): std.sys.Poll needs { std.sys.Poll } {
     fn register(mut p: std.sys.Poller, fd: i32, token: std.sys.Token, interest: std.sys.Interest) fails { std.sys.IoError } {
         std.sys.Poll.register(mut p, fd, token, interest)?
-        let _ = watch.with({ mut w => w.held_by_server.insert(fd) })
+        let _ = watch.with({ mut watch => watch.held_by_server.insert(fd) })
     }
 
     fn deregister(mut p: std.sys.Poller, fd: i32) fails { std.sys.IoError } {
-        watch.with({ mut w => { let _ = w.held_by_server.remove(fd) } })
+        watch.with({ mut watch => { let _ = watch.held_by_server.remove(fd) } })
         std.sys.Poll.deregister(mut p, fd)?
     }
     ..
@@ -99,7 +99,7 @@ fn storm_caller(port: u16, kind: CallerKind, number: u64) -> StormCaller needs {
     StormCaller { kind, fd: std.os.into_raw(move fd), number, born_ns: std.sys.Clock.now(), got: std.bytes.Bytes.new() }
 }
 
-fn StormCaller.is_still_busy_after_turn(mut caller: StormCaller, junk: [u8], mut tally: StormTally) -> bool needs { std.sys.Net, std.sys.Clock } {
+fn StormCaller.take_turn_and_tell_if_busy(mut caller: StormCaller, junk: [u8], mut tally: StormTally) -> bool needs { std.sys.Net, std.sys.Clock } {
     let age_ms = (std.sys.Clock.now() - caller.born_ns) / 1_000_000
     if caller.kind == .HangsUp { return false }
     if caller.kind == .ReadsNothing && age_ms < 600 { return true }
@@ -140,20 +140,20 @@ fn storm(handle: http.ServerHandle) -> StormTally needs { std.sys.Net, std.sys.C
     let tally = StormTally {}
     let callers: Vec<StormCaller> = Vec.new()
     let number = 0u64
-    let end = std.sys.Clock.now() + STORM_NS
-    while std.sys.Clock.now() < end || callers.len() > 0 {
-        if std.sys.Clock.now() < end && callers.len() < 60 {
+    let end_ns = std.sys.Clock.now() + STORM_NS
+    while std.sys.Clock.now() < end_ns || callers.len() > 0 {
+        if std.sys.Clock.now() < end_ns && callers.len() < 60 {
             callers.push(storm_caller(handle.port(), kinds[number % kinds.len()], number)?)
             number += 1
         }
         let i = 0u64
         while i < callers.len() {
-            if callers[i].is_still_busy_after_turn(junk, mut tally) { i += 1; continue }
+            if callers[i].take_turn_and_tell_if_busy(junk, mut tally) { i += 1; continue }
             let kind = callers[i].kind
-            let raw = callers[i].fd
+            let raw_fd = callers[i].fd
             let _ = callers.try_remove(i)
-            if kind == .HangsUp { discard_unsent_on_close(raw) }
-            std.sys.Net.close_quiet(std.os.from_raw(raw))
+            if kind == .HangsUp { discard_unsent_on_close(raw_fd) }
+            std.sys.Net.close_quiet(std.os.from_raw(raw_fd))
         }
         std.sys.Clock.sleep(std.time.Duration { ns: 500_000 })
     }
@@ -169,11 +169,11 @@ fn check_sockets(watch: std.sync.Mutex<SocketWatch>) needs { std.sys.Host, std.o
             max_short_call_wait_ns: 10 * second, max_long_call_wait_ns: second, max_media_call_wait_ns: second,
             queue_places: 64, short_call_extra_places: 4, max_connections: 48, refused_caller_keep_open_ns: second / 5
         }
-        let about = queue_test_about(limits)
-        about.max_answer_bytes = LONG_ANSWER_BYTES
-        let pool = open_worker_pool(2, about)?
+        let facts = queue_test_facts(limits)
+        facts.max_answer_bytes = LONG_ANSWER_BYTES
+        let pool = open_worker_pool(2, facts)?
         defer pool.release()
-        let meters = Meters.new(2, about)?
+        let meters = Meters.new(2, facts)?
         defer Meters.close(move meters)
         let traffic_lock = std.sync.Mutex.new(Traffic { limits: limits.clone() })
         defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
@@ -181,12 +181,12 @@ fn check_sockets(watch: std.sync.Mutex<SocketWatch>) needs { std.sys.Host, std.o
         defer close_maps(std.sync.Mutex.into_inner(move free))
         let signals = std.sys.Signals.open([.Term])?
         defer signals.close() ?? ()
-        let (server, handle) = provide { WatchedNet(watch) } { http.BoundServer.bind(http_server_config(limits, http.LOOPBACK, 0, about.drain_ms))? }
+        let (server, handle) = provide { WatchedNet(watch) } { http.BoundServer.bind(http_server_config(limits, http.LOOPBACK, 0, facts.drain_ms))? }
         defer handle.release()
         let tally = scope {
             let callers = fork { try storm(handle) }
             let served = provide { WatchedNet(watch), WatchedPoll(watch), EchoWork } {
-                try { run_server(move server, signals, pool, free, 0, 0, about, meters, traffic_lock, 2)?; true } catch {
+                try { run_server(move server, signals, pool, free, 0, 0, facts, meters, traffic_lock, 2)?; true } catch {
                     _ => { std.sys.Stdio.eprintln("the server failed"); false }
                 }
             }
@@ -194,16 +194,16 @@ fn check_sockets(watch: std.sync.Mutex<SocketWatch>) needs { std.sys.Host, std.o
             assert served
             move tally
         }
-        let faults = watch.with({ mut w => w.faults.clone() })
-        let closed = watch.with({ mut w => w.closed })
+        let faults = watch.with({ mut watch => watch.faults.clone() })
+        let closed = watch.with({ mut watch => watch.closed })
         assert std.text.join(faults, "\n") == ""
         assert std.text.join(tally.wrong, "\n") == ""
         assert tally.answered > 100 && closed > 200
         assert tally.refused_too_long_in_body > 0 && tally.refused_no_room_in_body > 0
         assert tally.gave_way > 0 && tally.cut_off > 0
         let closed_by_http = traffic_lock.with({ mut traffic => traffic.connections.map({ connection => connection.fd }) })
-        assert watch.with({ mut w => w.open.len() }) == closed_by_http.len()
-        assert closed_by_http.all({ fd => watch.with({ mut w => w.open.contains(fd) }) })
+        assert watch.with({ mut watch => watch.open.len() }) == closed_by_http.len()
+        assert closed_by_http.all({ fd => watch.with({ mut watch => watch.open.contains(fd) }) })
     }
 }
 

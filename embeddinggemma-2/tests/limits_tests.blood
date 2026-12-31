@@ -6,7 +6,7 @@ fn host(limits: hagel.Limits, started: std.sync.Channel<http.ServerHandle>) need
     defer started.close()
     let fd = std.sys.Fs.open(MODEL, std.sys.OpenHow.Read)?
     defer std.sys.close_quiet(move fd)
-    let maps = hagel.map_for_each_worker(fd, 2)?
+    let maps = hagel.open_map_for_each_worker(fd, 2)?
     let size = maps[0].view_of().len()
     let m = hagel.open_model(model_bytes(maps[0])) catch { err => { hagel.close_maps(move maps); fail err } }
     let t = open_tokens(model_bytes(maps[0]), m)
@@ -903,7 +903,7 @@ fn started_line(media: bool) -> str needs { hagel.Decoder, LocalHost, hagel.Loca
     std.sys.Net.close(move probe)?
     let fd = std.sys.Fs.open(MODEL, std.sys.OpenHow.Read)?
     defer std.sys.close_quiet(move fd)
-    let maps = hagel.map_for_each_worker(fd, 1)?
+    let maps = hagel.open_map_for_each_worker(fd, 1)?
     let size = maps[0].view_of().len()
     let m = hagel.open_model(model_bytes(maps[0])) catch { err => { hagel.close_maps(move maps); fail err } }
     m.has_media = media
@@ -1057,15 +1057,15 @@ test "all ceilings and the cached program leave at least 100 MB in the container
         let l = memory_needs(media, limits_for(media))
         // On 4 CPUs three long calls work, and one short one. More CPUs do not take more than the limit.
         let r = l.work_memory_within(limit, 867_000_000)
-        assert l.fixed_bytes + r.total_bytes + 867_000_000 + 100_000_000 == limit
+        assert l.fixed_bytes + r.max_booked_bytes + 867_000_000 + 100_000_000 == limit
         assert l.fixed_bytes + 3 * l.long_call_bytes + l.short_call_bytes <= 1_400_000_000
-        assert r.max_calls_at_once(4) == (4, 3)
-        assert r.max_calls_at_once(16) == (16, 3)
+        assert r.max_calls_and_long_calls(4) == (4, 3)
+        assert r.max_calls_and_long_calls(16) == (16, 3)
         // With ffmpeg the limit is 2700 MiB.
         let f = memory_needs(media, limits_for(media), true)
         let r = f.work_memory_within(2700 << 20, 867_000_000)
         assert f.fixed_bytes == l.fixed_bytes + 400_000_000
-        assert r.max_calls_at_once(1) == (1, 1)
+        assert r.max_calls_and_long_calls(1) == (1, 1)
         // Three long calls and as many short ones as are let in, on any number of CPUs, and its 400 MB stay free.
         let work = 0u64
         for n in 0..3u64 { assert r.has_room_for_one_more(work, n, true); work += f.long_call_bytes }

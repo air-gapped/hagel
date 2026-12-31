@@ -7,7 +7,7 @@ pub fn main() fails { std.sys.IoError } {
         let program_file = std.sys.Fs.open("/proc/self/exe", std.sys.OpenHow.Read)?
         defer std.sys.close_quiet(move program_file)
         let threads = std.tasks.Tasks.width()
-        let program_maps = hagel.map_for_each_worker(program_file, std.num.min(threads, MAX_WORKERS))?
+        let program_maps = hagel.open_map_for_each_worker(program_file, std.num.min(threads, MAX_WORKERS))?
         let program = program_maps[0].view_of()
         let (model_from, model_to) = hagel.last_model_range(program)
         let (voice_from, voice_to) = hagel.last_model_range(program[..model_from])
@@ -49,7 +49,7 @@ pub fn main() fails { std.sys.IoError } {
         let ffmpeg_path = std.sys.Env.var("HAGEL_FFMPEG")
         let facts = program_facts(model_sha256, pieces_at_once, codes, threads)
         if ffmpeg_path is .Some(path) {
-            let fields = hagel.check_ffmpeg(path, 1_000_000_000) catch { refusal => {
+            let fields = hagel.check_ffmpeg_and_get_log_fields(path, 1_000_000_000) catch { refusal => {
                 hagel.log_error("cannot use HAGEL_FFMPEG=$path: ${refusal.message}.")
                 hagel.close_maps(move program_maps)
                 return std.sys.Process.exit(2)

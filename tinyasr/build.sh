@@ -2,7 +2,7 @@
 binary=tinyasr
 # shellcheck source=shared/build-model.sh
 . ./shared/build-model.sh
-test_model=models/$(blood_string MODEL_FILE serve.blood)
+test_model=models/$(read_blood_constant MODEL_FILE serve.blood)
 voice=models/silero_vad.onnx
 finder=models/tinylid.bin
 
@@ -12,21 +12,21 @@ model_sum() {
 
 # For scripts/models.sh, a line for each file: SUM FILE ADDRESS
 model_sources() {
-    echo "$(model_sum "$finder") $finder $(at_revision models/tinylid.bin.gz)"
+    echo "$(model_sum "$finder") $finder $(huggingface_address models/tinylid.bin.gz)"
     echo "$(model_sum "$voice") $voice $(sed -n 's|^https://github.com/\(.*\)/blob/|https://raw.githubusercontent.com/\1/|p' "$program/MODEL")"
-    has_sum "$(model_sum "$test_model")" "$test_model" || while read -r sum name; do
-        echo "$sum models/fetched/tinyasr/$name $(at_revision "models/$name")"
+    has_sha256 "$(model_sum "$test_model")" "$test_model" || while read -r sum name; do
+        echo "$sum models/fetched/tinyasr/$name $(huggingface_address "models/$name")"
     done <"$program/recognisers.sha256"
 }
 
 convert_model() {
     sum=$(model_sum "$test_model")
-    ! has_sum "$sum" "$test_model" || return 0
+    ! has_sha256 "$sum" "$test_model" || return 0
     mkdir -p dist
     blood build tinyasr_converter.main --release -o dist/tinyasr-converter
     gunzip -f models/fetched/tinyasr/*.gz
     dist/tinyasr-converter models/fetched/tinyasr >"$test_model.new"
-    has_sum "$sum" "$test_model.new" || { echo "models.sh: the converter gave another sum than MODEL says" >&2; exit 1; }
+    has_sha256 "$sum" "$test_model.new" || { echo "models.sh: the converter gave another sum than MODEL says" >&2; exit 1; }
     mv "$test_model.new" "$test_model"
     rm -r models/fetched/tinyasr
 }
@@ -48,11 +48,11 @@ build_program() {
         cat "$bare"
         printf '%s' "$sum"
         cat "$finder"
-        length "$finder"
+        print_size_as_u64_le "$finder"
         cat "$voice"
-        length "$voice"
+        print_size_as_u64_le "$voice"
         cat "$test_model"
-        length "$test_model"
+        print_size_as_u64_le "$test_model"
     } > "$out.new"
     chmod 755 "$out.new"
     mv "$out.new" "$out"

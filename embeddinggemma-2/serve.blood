@@ -450,7 +450,7 @@ fn serve(free: std.sync.Mutex<Vec<std.ReadMap>>, place: Place, m: hagel.Model, t
     let program: Option<str> = if media { std.sys.Env.var("HAGEL_FFMPEG") } else { .None }
     let shut_in = ""
     if program is .Some(path) {
-        shut_in = hagel.check_ffmpeg(path, 2300 << 20) catch {
+        shut_in = hagel.check_ffmpeg_and_get_log_fields(path, 2300 << 20) catch {
             hagel.Refusal { message, .. } => {
                 hagel.log_error("cannot use HAGEL_FFMPEG=$path: $message.")
                 return 2

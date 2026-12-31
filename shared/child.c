@@ -46,30 +46,30 @@ enum { MAY_EXECUTE = 1, MAY_READ_FILE = 4, PROGRAM_FD = 3 };
 #define CHILD_MEMORY_BYTES 400000000UL
 
 static int64_t now_ms(void) {
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return t.tv_sec * 1000 + t.tv_nsec / 1000000;
-}
-
-static uint64_t read_amount(const char *path, const char *key) {
-    char buf[4096] = {0};
-    int fd = open(path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return UINT64_MAX;
-    ssize_t n = read(fd, buf, sizeof buf - 1);
-    close(fd);
-    if (n <= 0 || buf[0] == 'm') return UINT64_MAX;
-    if (!key) return strtoull(buf, NULL, 10);
-    char *at = strstr(buf, key);
-    return at ? strtoull(at + strlen(key), NULL, 10) : UINT64_MAX;
-}
-
-uint64_t hagel_video_left(uint64_t max, uint64_t used, uint64_t file, uint64_t shmem) {
-    // The kernel can take file pages back, such as the model, but not memfds, which count as shmem.
-    if (file <= used && file > shmem) used -= file - shmem;
-    return used < max ? max - used : 0;
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return now.tv_sec * 1000 + now.tv_nsec / 1000000;
 }
 
 #define NO_LIMIT UINT64_MAX
+
+static uint64_t read_amount_or_no_limit(const char *path, const char *key) {
+    char text[4096] = {0};
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return NO_LIMIT;
+    ssize_t text_bytes = read(fd, text, sizeof text - 1);
+    close(fd);
+    if (text_bytes <= 0 || text[0] == 'm') return NO_LIMIT;
+    if (!key) return strtoull(text, NULL, 10);
+    char *key_start = strstr(text, key);
+    return key_start ? strtoull(key_start + strlen(key), NULL, 10) : NO_LIMIT;
+}
+
+uint64_t hagel_video_left(uint64_t limit_bytes, uint64_t used_bytes, uint64_t file_bytes, uint64_t shmem_bytes) {
+    // The kernel can take file pages back, such as the model, but not memfds, which count as shmem.
+    if (file_bytes <= used_bytes && file_bytes > shmem_bytes) used_bytes -= file_bytes - shmem_bytes;
+    return used_bytes < limit_bytes ? limit_bytes - used_bytes : 0;
+}
 
 // hagel's own work is not set aside here: memory.blood keeps that room.
 static uint64_t free_cgroup_memory(uint64_t *limit) {
@@ -87,13 +87,13 @@ static uint64_t free_cgroup_memory(uint64_t *limit) {
     dir[strcspn(dir, "\n")] = 0;
     for (;;) {
         snprintf(path, sizeof path, "/sys/fs/cgroup%s/memory.max", dir);
-        uint64_t max = read_amount(path, NULL);
+        uint64_t max = read_amount_or_no_limit(path, NULL);
         if (max != NO_LIMIT) {
             if (max < *limit) *limit = max;
             snprintf(path, sizeof path, "/sys/fs/cgroup%s/memory.current", dir);
-            uint64_t used = read_amount(path, NULL);
+            uint64_t used = read_amount_or_no_limit(path, NULL);
             snprintf(path, sizeof path, "/sys/fs/cgroup%s/memory.stat", dir);
-            uint64_t left = hagel_video_left(max, used, read_amount(path, "\nfile "), read_amount(path, "\nshmem "));
+            uint64_t left = hagel_video_left(max, used, read_amount_or_no_limit(path, "\nfile "), read_amount_or_no_limit(path, "\nshmem "));
             if (left < room) room = left;
         }
         char *slash = strrchr(dir, '/');
@@ -103,18 +103,18 @@ static uint64_t free_cgroup_memory(uint64_t *limit) {
     return room;
 }
 
-static void set_limit(int resource, uint64_t n) {
-    struct rlimit limit = { n, n };
+static void set_limit(int resource, uint64_t most) {
+    struct rlimit limit = { most, most };
     if (setrlimit(resource, &limit)) _exit(CANNOT_SET_LIMITS);
 }
 
 // The child may open no other file, so a program that needs libraries cannot run.
 static int is_static(int fd) {
-    Elf64_Ehdr e;
-    if (pread(fd, &e, sizeof e, 0) != sizeof e || memcmp(e.e_ident, ELFMAG, SELFMAG)) return 0;
-    for (unsigned i = 0; i < e.e_phnum; ++i) {
-        Elf64_Phdr p;
-        if (pread(fd, &p, sizeof p, e.e_phoff + i * sizeof p) != sizeof p || p.p_type == PT_INTERP) return 0;
+    Elf64_Ehdr header;
+    if (pread(fd, &header, sizeof header, 0) != sizeof header || memcmp(header.e_ident, ELFMAG, SELFMAG)) return 0;
+    for (unsigned i = 0; i < header.e_phnum; ++i) {
+        Elf64_Phdr segment;
+        if (pread(fd, &segment, sizeof segment, header.e_phoff + i * sizeof segment) != sizeof segment || segment.p_type == PT_INTERP) return 0;
     }
     return 1;
 }
@@ -137,7 +137,7 @@ static void allow_only_the_program_file(void) {
 #define DENY RET(0x50000 | EPERM)
 #define OK(name) EQ(SYS_##name, 0, 1), ALLOW
 static void allow_only_decoder_calls(void) {
-    struct insn { uint16_t code; uint8_t yes, no; uint32_t k; } filter[] = {
+    struct insn { uint16_t code; uint8_t yes, no; uint32_t value; } filter[] = {
         LOAD(4), EQ(0xc000003e, 1, 0), RET(0), LOAD(0),
         // Other fcntl commands can have the kernel signal hagel. ffmpeg 9.1 uses these two.
         EQ(SYS_fcntl, 0, 5), LOAD(24), EQ(F_SETFD, 1, 0), EQ(F_DUPFD_CLOEXEC, 0, 1), ALLOW, DENY,
@@ -187,27 +187,27 @@ static void run_sandboxed(int input, int output, int program_file, int has_landl
     _exit(CANNOT_EXEC);
 }
 
-void hagel_video_begin(struct child *c) { c->call_deadline_ms = now_ms() + CALL_TIMEOUT_MS; }
+void hagel_video_begin(struct child *child) { child->call_deadline_ms = now_ms() + CALL_TIMEOUT_MS; }
 
 // Returns BUSY to Blood while it waits, so that Blood can notice a hangup.
-int hagel_video_open(struct child *c, const char *path, size_t len, _Bool probe) {
+int hagel_video_open(struct child *child, const char *path, size_t path_bytes, _Bool is_version_check) {
     char program[4096];
-    if (!len || *path != '/' || len >= sizeof program) return CANNOT_OPEN;
-    if (!c->call_deadline_ms) c->call_deadline_ms = now_ms() + (c->max_wait_ms ? c->max_wait_ms : probe ? VERSION_CHECK_TIMEOUT_MS : CALL_TIMEOUT_MS);
-    if (now_ms() >= c->call_deadline_ms) return OPEN_TIMED_OUT;
+    if (!path_bytes || *path != '/' || path_bytes >= sizeof program) return CANNOT_OPEN;
+    if (!child->call_deadline_ms) child->call_deadline_ms = now_ms() + (child->max_wait_ms ? child->max_wait_ms : is_version_check ? VERSION_CHECK_TIMEOUT_MS : CALL_TIMEOUT_MS);
+    if (now_ms() >= child->call_deadline_ms) return OPEN_TIMED_OUT;
     if (atomic_flag_test_and_set(&decoder_in_use)) { poll(NULL, 0, POLL_MS); return BUSY; }
-    int is_sound = c->max_wait_ms != 0;
-    if (is_sound) c->call_deadline_ms = now_ms() + CHILD_TIMEOUT_MS;
-    memcpy(program, path, len);
-    program[len] = 0;
-    uint64_t room = free_cgroup_memory(&c->cgroup_limit_bytes);
+    int is_sound = child->max_wait_ms != 0;
+    if (is_sound) child->call_deadline_ms = now_ms() + CHILD_TIMEOUT_MS;
+    memcpy(program, path, path_bytes);
+    program[path_bytes] = 0;
+    uint64_t room = free_cgroup_memory(&child->cgroup_limit_bytes);
 
     // Any other error than a missing Landlock stops the child, by name.
-    c->has_landlock = syscall(SYS_landlock_create_ruleset, NULL, 0, LANDLOCK_VERSION) >= 0 || (errno != ENOSYS && errno != EOPNOTSUPP);
-    c->program_file = open(program, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
-    int code = room <= CHILD_MEMORY_BYTES ? NO_MEMORY : c->program_file < 0 ? CANNOT_OPEN : !is_static(c->program_file) ? NOT_STATIC : OPENED;
+    child->has_landlock = syscall(SYS_landlock_create_ruleset, NULL, 0, LANDLOCK_VERSION) >= 0 || (errno != ENOSYS && errno != EOPNOTSUPP);
+    child->program_file = open(program, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+    int code = room <= CHILD_MEMORY_BYTES ? NO_MEMORY : child->program_file < 0 ? CANNOT_OPEN : !is_static(child->program_file) ? NOT_STATIC : OPENED;
     if (code) {
-        if (c->program_file >= 0) close(c->program_file);
+        if (child->program_file >= 0) close(child->program_file);
         atomic_flag_clear(&decoder_in_use);
     }
     return code;
@@ -215,12 +215,12 @@ int hagel_video_open(struct child *c, const char *path, size_t len, _Bool probe)
 
 void hagel_video_close(int fd) { close(fd); }
 
-int hagel_video_file(struct child *c, const void *file, size_t n) {
-    if (c->input_file >= 0) close(c->input_file);
-    c->input_file = memfd_create("video", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+int hagel_video_file(struct child *child, const void *file, size_t file_bytes) {
+    if (child->input_file >= 0) close(child->input_file);
+    child->input_file = memfd_create("video", MFD_CLOEXEC | MFD_ALLOW_SEALING);
     // Without the x bit a child cannot run the video as a program.
-    if (c->input_file < 0 || (n && write(c->input_file, file, n) != (ssize_t)n) || fchmod(c->input_file, 0400) ||
-        fcntl(c->input_file, F_ADD_SEALS, F_SEAL_WRITE | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL)) return -1;
+    if (child->input_file < 0 || (file_bytes && write(child->input_file, file, file_bytes) != (ssize_t)file_bytes) || fchmod(child->input_file, 0400) ||
+        fcntl(child->input_file, F_ADD_SEALS, F_SEAL_WRITE | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL)) return -1;
     return 0;
 }
 
@@ -228,68 +228,68 @@ int hagel_video_file(struct child *c, const void *file, size_t n) {
 extern int hagel_video_film(struct child *, int64_t, int, int64_t) __attribute__((weak));
 int hagel_video_launch(struct child *, char **);
 
-int hagel_video_start(struct child *c, int64_t timestamp) {
-    char *probe[] = { "ffmpeg", "-version", NULL };
+int hagel_video_start(struct child *child, int64_t timestamp) {
+    char *version_check[] = { "ffmpeg", "-version", NULL };
     char *sound[] = { "ffmpeg", "-nostdin", "-v", "quiet", "-threads", "1",
         "-filter_threads", "1", "-max_pixels", "9437184", "-protocol_whitelist", "fd", "-i", "fd:",
         "-map", "0:a:0", "-ac", "1", "-ar", "16000", "-f", "f32le", "pipe:1", NULL };
-    if (timestamp == VERSION_CHECK || timestamp == SOUND) return hagel_video_launch(c, timestamp == VERSION_CHECK ? probe : sound);
-    return hagel_video_film ? hagel_video_film(c, timestamp, c->absolute_seek, c->pts) : -1;
+    if (timestamp == VERSION_CHECK || timestamp == SOUND) return hagel_video_launch(child, timestamp == VERSION_CHECK ? version_check : sound);
+    return hagel_video_film ? hagel_video_film(child, timestamp, child->absolute_seek, child->pts) : -1;
 }
 
-int hagel_video_launch(struct child *c, char **args) {
+int hagel_video_launch(struct child *child, char **args) {
     int ends[2], parent = getpid();
     int64_t start = now_ms();
-    if (start >= c->call_deadline_ms) return CHILD_TIMED_OUT;
+    if (start >= child->call_deadline_ms) return CHILD_TIMED_OUT;
     // A dup would share the previous decoder's position and file flags.
     char path[64];
-    snprintf(path, sizeof path, "/proc/self/fd/%d", c->input_file);
+    snprintf(path, sizeof path, "/proc/self/fd/%d", child->input_file);
     int input = open(path, O_RDONLY | O_CLOEXEC);
     if (input < 0) return -1;
     if (pipe2(ends, O_CLOEXEC)) { close(input); return -1; }
     int pid = fork();
-    if (!pid) run_sandboxed(input, ends[1], c->program_file, c->has_landlock, parent, args);
+    if (!pid) run_sandboxed(input, ends[1], child->program_file, child->has_landlock, parent, args);
     close(input);
     close(ends[1]);
     if (pid < 0) { close(ends[0]); return -1; }
-    c->pid = pid;
-    c->pipe = ends[0];
-    c->child_deadline_ms = start + CHILD_TIMEOUT_MS;
+    child->pid = pid;
+    child->pipe = ends[0];
+    child->child_deadline_ms = start + CHILD_TIMEOUT_MS;
     return 0;
 }
 
 // A byte count, a read_result, or a negative exit_code.
-int64_t hagel_video_read(struct child *c, void *bytes, size_t n) {
-    if (now_ms() >= c->call_deadline_ms) return CALL_TIMED_OUT;
-    if (now_ms() >= c->child_deadline_ms) return CHILD_TIMED_OUT;
-    struct pollfd p = { c->pipe, POLLIN, 0 };
-    int r = poll(&p, 1, POLL_MS);
-    if (r <= 0) return !r || errno == EINTR ? READ_AGAIN : READ_FAILED;
-    ssize_t got = read(c->pipe, bytes, n);
-    if (got < 0) return errno == EINTR ? READ_AGAIN : READ_FAILED;
-    if (got) return got;
+int64_t hagel_video_read(struct child *child, void *bytes, size_t max_bytes) {
+    if (now_ms() >= child->call_deadline_ms) return CALL_TIMED_OUT;
+    if (now_ms() >= child->child_deadline_ms) return CHILD_TIMED_OUT;
+    struct pollfd waiting_pipe = { child->pipe, POLLIN, 0 };
+    int ready = poll(&waiting_pipe, 1, POLL_MS);
+    if (ready <= 0) return !ready || errno == EINTR ? READ_AGAIN : READ_FAILED;
+    ssize_t read_bytes = read(child->pipe, bytes, max_bytes);
+    if (read_bytes < 0) return errno == EINTR ? READ_AGAIN : READ_FAILED;
+    if (read_bytes) return read_bytes;
     int status;
-    int pid = waitpid(c->pid, &status, WNOHANG);
+    int pid = waitpid(child->pid, &status, WNOHANG);
     if (!pid) { poll(NULL, 0, 2); return READ_AGAIN; }
     if (pid < 0) {
-        if (errno == ECHILD) c->pid = 0;
+        if (errno == ECHILD) child->pid = 0;
         return errno == EINTR ? READ_AGAIN : READ_FAILED;
     }
-    c->pid = 0;
-    close(c->pipe);
-    c->pipe = -1;
+    child->pid = 0;
+    close(child->pipe);
+    child->pipe = -1;
     if (WIFSIGNALED(status) && (WTERMSIG(status) == SIGXCPU || WTERMSIG(status) == SIGKILL)) return CHILD_TIMED_OUT;
     if (WIFEXITED(status) && WEXITSTATUS(status) >= CANNOT_TIE_TO_PARENT && WEXITSTATUS(status) <= CANNOT_EXEC) return -WEXITSTATUS(status);
     return status ? READ_FAILED : FINISHED;
 }
 
-void hagel_video_stop(struct child *c) {
-    if (c->pipe >= 0) close(c->pipe);
-    if (c->pid > 0) {
-        kill(c->pid, SIGKILL);
-        while (waitpid(c->pid, NULL, 0) < 0 && errno == EINTR) {}
+void hagel_video_stop(struct child *child) {
+    if (child->pipe >= 0) close(child->pipe);
+    if (child->pid > 0) {
+        kill(child->pid, SIGKILL);
+        while (waitpid(child->pid, NULL, 0) < 0 && errno == EINTR) {}
     }
-    if (c->input_file >= 0) close(c->input_file);
-    close(c->program_file);
+    if (child->input_file >= 0) close(child->input_file);
+    close(child->program_file);
     atomic_flag_clear(&decoder_in_use);
 }
