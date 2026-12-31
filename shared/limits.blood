@@ -98,6 +98,7 @@ pub struct Traffic {
     pub booked_work_bytes: u64 = 0
     pub accepted_calls: Vec<AcceptedCall> = []
     pub answers: Vec<Answer> = []
+    pub answer_streams: Vec<AnswerStream> = []
     pub connections: Vec<Connection> = []
 }
 
@@ -218,6 +219,10 @@ pub fn Traffic.mark_overdue_work(mut traffic: Traffic, now_ns: u64) {
 
 pub fn Traffic.mark_hung_up(mut traffic: Traffic, fd: i32) {
     for call in mut traffic.accepted_calls { if call.fd == fd { call.hung_up = true } }
+}
+
+pub fn Traffic.mark_call_hung_up(mut traffic: Traffic, conn: http.ConnId) {
+    for call in mut traffic.accepted_calls { if call.conn == conn { call.hung_up = true } }
 }
 
 priv fn Traffic.begin_work(mut traffic: Traffic, is_long: bool) {
@@ -477,7 +482,13 @@ pub layer CallQueue(traffic_lock: std.sync.Mutex<Traffic>, workers: u64): http.W
     }
 
     fn drain_into(reactor_id: u64, mut out: Vec<http.OffloadResult<http.Outcome>>) -> u64 {
-        let finished = http.WorkerLane.drain_into(reactor_id, mut out)
+        let ends_to_send_after_stream_heads: Vec<http.OffloadResult<http.Outcome>> = []
+        let finished = http.WorkerLane.drain_into(reactor_id, mut ends_to_send_after_stream_heads)
+        for (conn, head) in traffic_lock.with({ mut traffic => traffic.take_new_stream_heads() }) {
+            out.push(http.OffloadResult { conn, value: .Pull { head: head.clone() } })
+            finished += 1
+        }
+        out.append_move(move ends_to_send_after_stream_heads)
         let now_ns = std.sys.Clock.now()
         while traffic_lock.with({ mut traffic => traffic.dequeue_gone_or_expired_call(now_ns) }) is .Some(call) {
             let conn = call.conn

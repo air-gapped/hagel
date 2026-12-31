@@ -2,7 +2,7 @@ namespace tinyasr
 
 priv const MODEL_NAME: str = "tinyasr"
 
-pub struct Options { language_code: str = "", format: str = "json", word_times: bool = false, unknown_fields: Vec<str> = [] }
+pub struct Options { language_code: str = "", format: str = "json", word_times: bool = false, is_streamed: bool = false, unknown_fields: Vec<str> = [] }
 
 pub fn supported_language_code(asked: str, codes: Vec<str>) -> str fails { hagel.Refusal } {
     for known in codes { if known.eq_ignore_ascii_case(asked) { return short_language_code(known) } }
@@ -21,7 +21,10 @@ pub fn parse_options(fields: [(str, str)], codes: Vec<str>) -> Options fails { h
             "language" => options.language_code = value.clone()
             "prompt" => if value != "" { fail hagel.Refusal.new("prompt is not supported", name) }
             "temperature" => if (std.num.parse_f64(value) ?? -1.0) != 0.0 { fail hagel.Refusal.new("only temperature 0 is supported", name) }
-            "stream" => if !value.eq_ignore_ascii_case("false") && value != "0" { fail hagel.Refusal.new("stream is not supported", name) }
+            "stream" => {
+                options.is_streamed = value.eq_ignore_ascii_case("true") || value == "1"
+                if !options.is_streamed && !value.eq_ignore_ascii_case("false") && value != "0" { fail hagel.Refusal.new("stream takes true or false", name) }
+            }
             "response_format" => {
                 if !["json","text","srt","vtt","verbose_json"].any({ format => format == value }) {
                     fail hagel.Refusal.new("response_format must be json, text, srt, vtt or verbose_json", name)
@@ -38,6 +41,7 @@ pub fn parse_options(fields: [(str, str)], codes: Vec<str>) -> Options fails { h
         }
     }
     if asked_for_times && options.format != "verbose_json" { fail hagel.Refusal.new("timestamp_granularities[] requires verbose_json", "timestamp_granularities[]") }
+    if options.is_streamed && options.format != "json" { fail hagel.Refusal.new("with stream, response_format can only be json", "response_format") }
     if options.language_code != "" { options.language_code = supported_language_code(options.language_code, codes)? }
     options
 }
@@ -133,15 +137,23 @@ pub fn transcribe_call(engine: Engine, model: [u8], vad: tinyasr.vad.Vad, codes:
     }
     let words: Vec<Word> = []
     let language_rules = writing_rules(engine, options.language_code)
+    let feed = SentenceFeed {}
+    let headers = [("Content-Language", options.language_code.clone())]
     let speech = transcribe_pieces(engine, model, vad, samples, chances, options.language_code, pieces_at_once, call) { _start, _end, heard =>
         let count = words.len()
         for word in heard { words.push(word.clone()) }
         if heard.len() > 0 && (count == 0 || tinyasr.text.ends_sentence(words[count - 1].text, language_rules)) { words[count].text = tinyasr.text.capitalized(words[count].text) }
+        if options.is_streamed { for sentence in feed.take_finished_sentences(words, language_rules) { let _ = call.try_send_event(delta_event(sentence), headers) } }
     }
     if call.should_stop() { fail stopped_call_refusal(call) }
     let seconds = samples.len().to_f64() / SAMPLES_PER_SECOND.to_f64()
     let unheard_spans = unheard_spans_in_seconds(words, speech, seconds)
     let answer = transcription_answer(words, options, seconds, language_rules, unheard_spans)?
+    if options.is_streamed {
+        let rest = feed.take_rest(words, language_rules)
+        if rest != "" { let _ = call.try_send_event(delta_event(rest), headers) }
+        let _ = call.try_send_event(done_event(finished_text(words, language_rules).0, options.language_code, total_seconds(unheard_spans)), headers)
+    }
     let comma_led_log_json = ",\"seconds\":$seconds,\"language\":\"${options.language_code}\",\"language_source\":\"$language_source\""
     let unheard_seconds = total_seconds(unheard_spans)
     if unheard_seconds > 0.0 { comma_led_log_json.push(",\"unheard_seconds\":${round_to_milliseconds(unheard_seconds)}") }

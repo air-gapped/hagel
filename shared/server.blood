@@ -8,10 +8,14 @@ priv struct OpenAiError { pub message: str, pub type: str, param: str, code: Opt
 @derive(std.Json)
 pub struct OpenAiErrorBody { pub error: OpenAiError }
 
-pub fn Refusal.to_response(refusal: Refusal) -> http.Response {
+priv fn Refusal.to_error_body(refusal: Refusal) -> OpenAiErrorBody {
     let Refusal { message, param, status } = refusal.clone()
-    let response = http.Response.json(status, OpenAiErrorBody { error: OpenAiError { message, type: if status < 500 { "invalid_request_error" } else { "server_error" }, param, code: .None } })
-    if status == 503 { response.with_header("Retry-After", "1") } else { response }
+    OpenAiErrorBody { error: OpenAiError { message, type: if status < 500 { "invalid_request_error" } else { "server_error" }, param, code: .None } }
+}
+
+pub fn Refusal.to_response(refusal: Refusal) -> http.Response {
+    let response = http.Response.json(refusal.status, refusal.to_error_body())
+    if refusal.status == 503 { response.with_header("Retry-After", "1") } else { response }
 }
 
 pub fn Refusal.new(message: str, param: str, status: u16 = 400) -> Refusal { Refusal { message: message.clone(), param: param.clone(), status } }
@@ -139,17 +143,24 @@ pub layer AnswerOnWorker(free_maps: std.sync.Mutex<Vec<std.ReadMap>>, model_star
             with_free_map(free_maps, { model_map => try CallHandler.answer(model_map.view_of()[model_start..model_end], path, request, call, mut notes) }) ?? .Err(Refusal.overloaded(traffic_lock.with({ mut traffic => traffic.refusal_param.clone() })))
         }
         let refusal_message = if answer_or_refusal is .Err(refusal) { refusal.message.clone() } else { "" }
+        let was_streamed = call.is_streaming()
+        if was_streamed {
+            if answer_or_refusal is .Err(refusal) { let _ = call.try_send_event(std.json.encode(refusal.to_error_body())) }
+            traffic_lock.with({ mut traffic => traffic.end_stream(meta.conn_id) })
+        }
         let response = match move answer_or_refusal {
             .Ok(answer) => CallAnswer.into_response(move answer)
             .Err(refusal) => refusal.to_response()
         }
         meters.working.dec()
         let end_ns = std.sys.Clock.now()
-        traffic_lock.with({ mut traffic => traffic.replace_reservation_with_answer(meta.conn_id, response_body_bytes(response), end_ns) })
-        if is_logged_when_sent(response.status) { traffic_lock.with({ mut traffic => traffic.mark_refusal_as_logged(meta.conn_id) }) }
+        if !was_streamed {
+            traffic_lock.with({ mut traffic => traffic.replace_reservation_with_answer(meta.conn_id, response_body_bytes(response), end_ns) })
+            if is_logged_when_sent(response.status) { traffic_lock.with({ mut traffic => traffic.mark_refusal_as_logged(meta.conn_id) }) }
+        }
         meters.record_worked_call(path, response.status, std.u64.saturating_sub(end_ns, meta.start_ns), end_ns - work_start_ns, notes.counter_increments)
         log_request(meta, "POST", path, response.status, .Some((notes.comma_led_log_json, refusal_message)), end_ns - work_start_ns)
-        .Reply(move response)
+        if was_streamed { .Abort } else { .Reply(move response) }
     }
 }
 
@@ -187,6 +198,10 @@ priv layer AnswerWithoutWorker(meters: Meters, max_body_bytes: u64, traffic_lock
             log_request(meta, "POST", path, head.status, .None, 0)
         }
     }
+
+    fn pull(meta: http.RequestMeta, _flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep { traffic_lock.with({ mut traffic => traffic.pull_waiting_pieces(meta.conn_id, mut out) }) }
+
+    fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) { traffic_lock.with({ mut traffic => traffic.remove_stream(meta.conn_id) }) }
 
     fn handle(meta: http.RequestMeta, mut request: http.Request, _body: http.CompletedBody) -> http.Outcome {
         if request.route_id == METRICS_ROUTE && request.match_status == 200 {

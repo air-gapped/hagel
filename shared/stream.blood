@@ -1,0 +1,80 @@
+namespace hagel
+
+pub struct AnswerStream { pub conn: http.ConnId, pub head: Option<http.ResponseHead>, pub waiting: std.bytes.Bytes = std.bytes.Bytes.new(), pub has_ended: bool = false, pub is_cut_off: bool = false }
+
+priv const MAX_PULLED_BYTES: u64 = 16_384
+
+priv fn Traffic.stream_position(traffic: Traffic, conn: http.ConnId) -> Option<u64> { traffic.answer_streams.find_index({ stream => stream.conn == conn }) }
+
+pub fn Traffic.try_begin_stream(mut traffic: Traffic, conn: http.ConnId, move head: http.ResponseHead) -> bool {
+    if traffic.has_hung_up(conn) { return false }
+    traffic.answer_streams.push(AnswerStream { conn, head: .Some(move head) })
+    true
+}
+
+priv fn Traffic.reserved_answer_bytes(traffic: Traffic, conn: http.ConnId) -> u64 {
+    match traffic.answers.find({ answer => answer.conn == conn && !answer.is_ready }) {
+        .Some(answer) => answer.bytes
+        .None => 0
+    }
+}
+
+pub fn Traffic.try_send_piece(mut traffic: Traffic, conn: http.ConnId, piece: str) -> bool {
+    let .Some(position) = traffic.stream_position(conn) else { return false }
+    if traffic.answer_streams[position].is_cut_off { return false }
+    if traffic.answer_streams[position].waiting.len() + piece.len() > traffic.reserved_answer_bytes(conn) {
+        traffic.answer_streams[position].is_cut_off = true
+        traffic.answer_streams[position].waiting = std.bytes.Bytes.new()
+        traffic.mark_call_hung_up(conn)
+        return false
+    }
+    traffic.answer_streams[position].waiting.push_str(piece)
+    true
+}
+
+pub fn Traffic.end_stream(mut traffic: Traffic, conn: http.ConnId) {
+    if traffic.stream_position(conn) is .Some(position) { traffic.answer_streams[position].has_ended = true }
+}
+
+pub fn Traffic.take_new_stream_heads(mut traffic: Traffic) -> Vec<(http.ConnId, http.ResponseHead)> {
+    let heads: Vec<(http.ConnId, http.ResponseHead)> = []
+    for stream in mut traffic.answer_streams { if stream.head.take() is .Some(head) { heads.push((stream.conn, move head)) } }
+    heads
+}
+
+pub fn Traffic.pull_waiting_pieces(mut traffic: Traffic, conn: http.ConnId, mut out: std.bytes.Bytes) -> http.PullStep {
+    let .Some(position) = traffic.stream_position(conn) else { return .Abort }
+    let count = std.num.min(traffic.answer_streams[position].waiting.len(), MAX_PULLED_BYTES)
+    if count == 0 {
+        return if traffic.answer_streams[position].is_cut_off || traffic.has_hung_up(conn) { .Abort } else if traffic.answer_streams[position].has_ended { .Done } else { .Wait }
+    }
+    out.push_bytes(traffic.answer_streams[position].waiting.view_of()[..count])
+    traffic.answer_streams[position].waiting.consume(count)
+    .More
+}
+
+pub fn Traffic.remove_stream(mut traffic: Traffic, conn: http.ConnId) {
+    let .Some(position) = traffic.stream_position(conn) else { return }
+    traffic.mark_call_hung_up(conn)
+    let _ = traffic.answer_streams.try_remove(position)
+    traffic.answers.retain({ answer => answer.conn != conn || answer.is_ready })
+}
+
+priv fn event_stream_head(headers: [(str, str)]) -> http.ResponseHead {
+    let head = http.ResponseHead.sse()
+    for (name, value) in headers { head.headers.set(name, value) ?? () }
+    head.headers.set("X-Accel-Buffering", "no") ?? ()
+    head
+}
+
+pub fn server_sent_event(data_json: str) -> str { http.format_sse_event(.None, .None, data_json, .None) }
+
+pub fn Call.is_streaming(call: Call) -> bool { call.traffic_lock.with({ mut traffic => traffic.stream_position(call.conn) is .Some(_) }) }
+
+pub fn Call.try_send_event(call: Call, data_json: str, headers_if_first: [(str, str)] = []) -> bool {
+    let event = server_sent_event(data_json)
+    call.traffic_lock.with({ mut traffic =>
+        if traffic.stream_position(call.conn) is .None && !traffic.try_begin_stream(call.conn, event_stream_head(headers_if_first)) { return false }
+        traffic.try_send_piece(call.conn, event)
+    })
+}

@@ -1,0 +1,143 @@
+namespace hagel
+
+priv const RESERVED_BYTES: u64 = 1_000_000
+
+priv layer StreamByBody(gate: std.sync.Channel<u8>, stopped: std.sync.Channel<u8>): CallHandler needs { std.sys.Clock } {
+    fn answer(_model: [u8], _path: str, request: http.Request, call: Call, mut _notes: CallNotes) -> CallAnswer fails { Refusal } {
+        assert call.try_reserve_answer(RESERVED_BYTES)
+        if request.body_bytes() == b"r" { fail Refusal.new("refused before the first piece", "input") }
+        let _ = call.try_send_event("{\"n\":1}", [("Content-Language", "sv")])
+        match request.body_bytes()[0] {
+            'e' => {
+                let _ = gate.recv() ?? 0
+                fail Refusal.new("broke halfway", "input", 500)
+            }
+            'h' => {
+                for _ in 0..500 { if call.should_stop() { break }; queue_test_pause() }
+                if call.should_stop() { let _ = stopped.send('h') }
+            }
+            's' => {
+                let piece = "\"${"a".repeat(10_000)}\""
+                let pieces_sent = 0u64
+                while pieces_sent < 1000 && call.try_send_event(piece) { pieces_sent += 1 }
+                if pieces_sent < 1000 && call.should_stop() { let _ = stopped.send('s') }
+            }
+            _ => { let _ = call.try_send_event("{\"n\":2}") }
+        }
+        CallAnswer { body: "" }
+    }
+}
+
+priv fn read_until(fd: std.os.Fd, mut received: std.bytes.Bytes, end: str) -> bool needs { std.sys.Net, std.sys.Clock } {
+    for _ in 0..500 {
+        if (received.to_str() ?? "").contains(end) { return true }
+        let _ = std.sys.Net.recv_upto(fd, mut received, 4096) ?? 0
+        queue_test_pause()
+    }
+    false
+}
+
+priv fn open_streaming_call(port: u16, body: str) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    let caller = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+    errdefer std.sys.Net.close_quiet(move caller)
+    std.sys.Net.send(caller, std.bytes.of_str("POST /call HTTP/1.1\r\nHost: local\r\nContent-Length: 1\r\n\r\n$body"))?
+    std.sys.Net.set_nonblocking(caller, true)?
+    caller
+}
+
+priv const FIRST_EVENT: str = "data: {\"n\":1}\n\n"
+priv const LAST_CHUNK: str = "\r\n0\r\n\r\n"
+
+priv fn call_in_every_way(handle: http.ServerHandle, gate: std.sync.Channel<u8>, stopped: std.sync.Channel<u8>) -> Vec<str> needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    defer handle.shutdown()
+    defer gate.close()
+    defer stopped.close()
+    let failures: Vec<str> = []
+    let received = std.bytes.Bytes.new()
+
+    let failing = open_streaming_call(handle.port(), "e")?
+    defer std.sys.Net.close_quiet(move failing)
+    if !read_until(failing, mut received, FIRST_EVENT) { failures.push("no piece while the work goes on") }
+    let _ = gate.send(1)
+    if !read_until(failing, mut received, LAST_CHUNK) { failures.push("no end after an error") }
+    let text = received.to_str() ?? ""
+    if !text.starts_with("HTTP/1.1 200 ") || !text.contains("Content-Type: text/event-stream") || !text.contains("Content-Language: sv") { failures.push("wrong head: $text") }
+    if !text.contains("data: {\"error\":{\"message\":\"broke halfway\",\"type\":\"server_error\"") { failures.push("the error is not told: $text") }
+
+    for (body, status, words) in [("o", "200", "data: {\"n\":2}\n\n"), ("r", "400", "refused before the first piece")] {
+        let caller = open_streaming_call(handle.port(), body)?
+        defer std.sys.Net.close_quiet(move caller)
+        received.clear()
+        if !read_until(caller, mut received, words) || !(received.to_str() ?? "").starts_with("HTTP/1.1 $status ") { failures.push("wrong answer to $body: ${received.to_str() ?? ""}") }
+    }
+
+    let leaving = open_streaming_call(handle.port(), "h")?
+    received.clear()
+    if !read_until(leaving, mut received, FIRST_EVENT) { failures.push("no piece before the hang-up") }
+    std.sys.Net.close_quiet(move leaving)
+    if (stopped.recv() ?? 0) != 'h' { failures.push("the work goes on after a hang-up") }
+
+    let slow = open_streaming_call(handle.port(), "s")?
+    defer std.sys.Net.close_quiet(move slow)
+    if (stopped.recv() ?? 0) != 's' { failures.push("a caller who reads nothing fills the memory") }
+    failures
+}
+
+@timeout(ms: 30000)
+test "an answer goes out in pieces, and an error, a hang-up and a slow reader each end it" {
+    provide { std.sys.Host, std.os.Libc, LingerOption, std.tasks.PoolTasks } { provide { std.sys.Stdio.Capture, std.sys.Signals.Test, http.SseHub.None, http.PipeLane.None, EveryCallIsShort } {
+        let second = 1_000_000_000u64
+        let limits = Limits {
+            max_body_bytes: 1, max_all_calls_bytes: 640_000, small_call_extra_bytes: 0, max_all_answers_bytes: 2 * RESERVED_BYTES,
+            call_stall_timeout_ms: 5000, call_arrival_timeout_ms: 20_000, answer_read_timeout_ns: second, answer_stall_timeout_ns: second,
+            max_short_call_wait_ns: 20 * second, max_long_call_wait_ns: second, max_media_call_wait_ns: second,
+            queue_places: 4, short_call_extra_places: 4, max_connections: 16, refused_caller_keep_open_ns: second
+        }
+        let config = queue_test_config(limits)
+        let pool = open_worker_pool(2, config)?
+        defer pool.release()
+        let meters = Meters.new(2, config)?
+        defer Meters.close(move meters)
+        let traffic_lock = std.sync.Mutex.new(Traffic { limits: limits.clone() })
+        defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
+        let free = std.sync.Mutex.new(Vec.new_linear<std.ReadMap>())
+        defer close_maps(std.sync.Mutex.into_inner(move free))
+        let gate = std.sync.Channel.new<u8>(1)
+        defer gate.release()
+        let stopped = std.sync.Channel.new<u8>(4)
+        defer stopped.release()
+        let signals = std.sys.Signals.open([.Term])?
+        defer signals.close() ?? ()
+        let (server, handle) = http.BoundServer.bind(http_server_config(limits, http.LOOPBACK, 0, config.drain_ms))?
+        defer handle.release()
+        scope {
+            let caller = fork { try call_in_every_way(handle, gate, stopped) }
+            let served = provide { StreamByBody(gate, stopped) } {
+                try { run_server(move server, signals, pool, free, 0, 0, config, meters, traffic_lock, 2)?; true } catch {
+                    _ => { std.sys.Stdio.eprintln("the server failed"); false }
+                }
+            }
+            let failures = std.tasks.Task.join_ok(move caller)?
+            assert served
+            assert failures == []
+        }
+        assert traffic_lock.with({ mut traffic => traffic.answer_streams.is_empty() && traffic.answers.is_empty() && traffic.accepted_calls.is_empty() && traffic.all_calls_bytes == 0 })
+        let log = std.sys.Stdio.Capture.stdout_text()?
+        assert log.lines().filter({ line => line.contains("\"status\":500,") && line.contains("broke halfway") }).len() == 1
+    } }
+}
+
+test "work that goes on after its stream was closed cannot begin another" {
+    let conn = http.ConnId { slot: 1, gen: 1 }
+    let limits = Limits {
+        max_body_bytes: 1, max_all_calls_bytes: 64_000, small_call_extra_bytes: 0, max_all_answers_bytes: 4096,
+        call_stall_timeout_ms: 1, call_arrival_timeout_ms: 1, answer_read_timeout_ns: 1, answer_stall_timeout_ns: 1,
+        max_short_call_wait_ns: 1, max_long_call_wait_ns: 1, max_media_call_wait_ns: 1,
+        queue_places: 1, short_call_extra_places: 1, max_connections: 1, refused_caller_keep_open_ns: 1
+    }
+    let traffic = Traffic { limits, accepted_calls: [AcceptedCall { fd: 7, conn }] }
+    assert traffic.try_begin_stream(conn, http.ResponseHead.sse())
+    traffic.remove_stream(conn)
+    assert traffic.has_hung_up(conn) && !traffic.try_begin_stream(conn, http.ResponseHead.sse())
+    assert traffic.answer_streams.is_empty()
+}

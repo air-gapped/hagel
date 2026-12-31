@@ -1,0 +1,41 @@
+namespace tinyasr
+
+priv const MAX_WAIT_FOR_CLOSING_QUOTE_SECONDS: f64 = 60.0
+
+@derive(Copy)
+pub struct SentenceFeed { words_sent: u64 = 0 }
+
+pub fn SentenceFeed.take_finished_sentences(mut feed: SentenceFeed, words: [Word], lang: tinyasr.langs.Lang) -> Vec<str> {
+    let sentences: Vec<str> = []
+    let open_quotes = 0u64
+    let last_cut_outside_quotes = feed.words_sent
+    for index in feed.words_sent..words.len() {
+        open_quotes = tinyasr.text.open_quotes_after(words[index].text, open_quotes)
+        if open_quotes > 0 { continue }
+        if index + 1 < words.len() { last_cut_outside_quotes = index + 1 }
+        if tinyasr.text.ends_sentence(words[index].text, lang) { feed.push_text_up_to(words, index + 1, lang, mut sentences) }
+    }
+    if sentences.len() > 0 || feed.words_sent == words.len() { return sentences }
+    let quote_stays_open = words[words.len() - 1].end_seconds - words[feed.words_sent].start_seconds > MAX_WAIT_FOR_CLOSING_QUOTE_SECONDS
+    feed.push_text_up_to(words, if quote_stays_open { words.len() - 1 } else { last_cut_outside_quotes }, lang, mut sentences)
+    sentences
+}
+
+pub fn SentenceFeed.take_rest(mut feed: SentenceFeed, words: [Word], lang: tinyasr.langs.Lang) -> str {
+    let rest = finished_text(words[feed.words_sent..], lang, TextPlace { is_start: feed.words_sent == 0, is_end: true }).0
+    feed.words_sent = words.len()
+    rest
+}
+
+priv fn SentenceFeed.push_text_up_to(mut feed: SentenceFeed, words: [Word], end: u64, lang: tinyasr.langs.Lang, mut sentences: Vec<str>) {
+    let text = finished_text(words[feed.words_sent..end], lang, TextPlace { is_start: feed.words_sent == 0, is_end: false }).0
+    if text == "" { return }
+    sentences.push(text)
+    feed.words_sent = end
+}
+
+pub fn delta_event(delta: str) -> str { "{\"type\":\"transcript.text.delta\",\"delta\":${std.json.encode(delta.clone())}}" }
+
+pub fn done_event(text: str, language_code: str, unheard_seconds: f64) -> str {
+    "{\"type\":\"transcript.text.done\",\"text\":${std.json.encode(text.clone())},\"languages\":[{\"code\":${std.json.encode(language_code.clone())}}],\"unheard_seconds\":${round_to_milliseconds(unheard_seconds)}}"
+}

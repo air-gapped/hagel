@@ -1,0 +1,49 @@
+namespace tinyasr
+
+priv fn spoken_words(texts: [str]) -> Vec<Word> {
+    let words: Vec<Word> = []
+    for text in texts {
+        let start_seconds = words.len().to_f64()
+        words.push(Word { text: text.clone(), start_seconds, end_seconds: start_seconds + 0.5, joins_previous: false })
+    }
+    words
+}
+
+test "whatever the words and the pieces, the sentences sent make up the ordinary text" (seed: u64, mut tape: std.Tape) {
+    let lang = tinyasr.langs.Lang.new("sv")
+    let choices = ["hej", "nu,", "slut.", "va?", "«ord", "ord»", "«ja»", "»", "3.", "så:"]
+    let words: Vec<Word> = []
+    let feed = SentenceFeed {}
+    let sent = ""
+    for _ in 0..1 + tape.pick(6) {
+        for _ in 0..tape.pick(8) {
+            let start_seconds = words.len().to_f64()
+            words.push(Word { text: choices[tape.pick(choices.len())].clone(), start_seconds, end_seconds: start_seconds + 0.5, joins_previous: tape.pick(4) == 0 })
+        }
+        for sentence in feed.take_finished_sentences(words, lang) { sent.push(sentence) }
+    }
+    sent.push(feed.take_rest(words, lang))
+    assert sent == finished_text(words, lang).0
+}
+
+test "a sentence is sent when it ends, and the last word waits where there are no full stops" {
+    let lang = tinyasr.langs.Lang.new("sv")
+    let feed = SentenceFeed {}
+    assert feed.take_finished_sentences(spoken_words(["ett", "två.", "Tre", "fyra.", "Fem"]), lang) == ["Ett två.", " Tre fyra."]
+    assert feed.take_finished_sentences(spoken_words(["ett", "två.", "Tre", "fyra.", "Fem", "sex"]), lang) == [" Fem"]
+}
+
+test "a quote that never closes holds the text back for a minute at most" {
+    let lang = tinyasr.langs.Lang.new("sv")
+    let texts: Vec<str> = ["«hej", "där."]
+    let feed = SentenceFeed {}
+    assert feed.take_finished_sentences(spoken_words(texts), lang) == []
+    while texts.len() < 70 { texts.push("ord") }
+    let sent = feed.take_finished_sentences(spoken_words(texts), lang)
+    assert sent.len() == 1 && sent[0].starts_with("Hej där. ord")
+}
+
+test "the events have the form of OpenAI's" {
+    assert delta_event(" \"Hej\"") == "{\"type\":\"transcript.text.delta\",\"delta\":\" \\\"Hej\\\"\"}"
+    assert done_event("Hej.", "sv", 1.44) == "{\"type\":\"transcript.text.done\",\"text\":\"Hej.\",\"languages\":[{\"code\":\"sv\"}],\"unheard_seconds\":1.44}"
+}

@@ -17,13 +17,18 @@ test "a named language must be in the model" {
 }
 
 test "transcription options name the field that would change the answer" {
-    for (key, value) in [("prompt","hint"), ("temperature","0.1"), ("stream","true"), ("response_format","xml")] {
+    for (key, value) in [("prompt","hint"), ("temperature","0.1"), ("stream","perhaps"), ("response_format","xml")] {
         let .Err(wrong) = try parse_options([("model","tinyasr"),("language","en"),(key.clone(),value.clone())], ["en"]) else { assert false; return }
         assert wrong.param == key
     }
     let chosen = parse_options([("language","en"),("model","tinyasr"),("temperature","0.0"),("stream","false"),("prompt",""),
         ("response_format","verbose_json"),("timestamp_granularities[]","word"),("timestamp_granularities[]","segment")], ["en"])?
-    assert chosen.word_times
+    assert chosen.word_times && !chosen.is_streamed
+    for format in ["text", "srt", "vtt", "verbose_json"] {
+        let .Err(wrong) = try parse_options([("stream","true"),("response_format",format.clone())], ["en"]) else { assert false; return }
+        assert wrong.param == "response_format" && wrong.message.contains("json")
+    }
+    assert parse_options([("stream","True"),("response_format","json")], ["en"])?.is_streamed
 }
 
 test "cue times carry to the next minute" {
@@ -169,6 +174,18 @@ fn recordings(files: [(str,str)], missed: str = "") needs { hagel.Decoder, std.s
         }
         assert answer_json.field("words")?.index(0)?.field("word")?.as_str()? == std.text.split(first, " ")[0]
         assert answer_json.field("words")?.index(1)?.field("word")?.as_str()? != ""
+        let streamed_form = body.clone()
+        streamed_form.push_bytes(std.bytes.of_str("\r\n--a\r\nContent-Disposition: form-data; name=language\r\n\r\n$lang\r\n--a\r\nContent-Disposition: form-data; name=stream\r\n\r\ntrue\r\n--a--"))
+        let _ = transcribe_call(engine, model, vad, codes, width, call, "multipart/form-data; boundary=a", streamed_form, guesser, mut hagel.CallNotes {})?
+        let sent = traffic_lock.with({ mut traffic =>
+            let sent = traffic.answer_streams[0].waiting.to_str() ?? ""
+            traffic.remove_stream(conn)
+            sent
+        })
+        let events = std.text.split(sent.trim(), "\n\n").map({ event => event.replace("data: ", "") })
+        let deltas = ""
+        for event in events[..events.len() - 1] { deltas.push(std.json.Cursor.new(event).field("delta")?.as_str()?) }
+        assert deltas == text && std.json.Cursor.new(events[events.len() - 1]).field("text")?.as_str()? == text
         let cues = std.text.split(answers[2].trim(), "\n\n")
         if lang == "en" { assert cues.len() > 1 }
         let lines: Vec<str> = []
