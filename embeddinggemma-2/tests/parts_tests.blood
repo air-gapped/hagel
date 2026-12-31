@@ -555,3 +555,14 @@ test "a broken picture in the call is refused at its own part" {
         assert param == "input[0].content[1].image_url.url"
     }
 }
+
+test "the refusals of an unknown input and of an unknown part name every kind of part" {
+    provide { VideoDecoder, std.sys.Host, std.tasks.PoolTasks } {
+        let (model_file, model) = read_text_then_media_model()?
+        for body in [r#"{"input":true}"#, message([r#"{"type":"smell"}"#])] {
+            let call_facts = CallFacts {}
+            assert answer(model_file, model, open_tokenizer(model_file, model), body, mut call_facts, { _ => true }, { => false }).status == 400
+            for kind in ["text", "image_url", "input_audio", "video_url", "audio_url"] { assert call_facts.refusal_message.contains(kind) }
+        }
+    }
+}

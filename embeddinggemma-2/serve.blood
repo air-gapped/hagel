@@ -14,7 +14,7 @@ pub const MAX_TEXT_BYTES: u64 = 131_072
 const MEDIA_MODEL_FILE: str = "ggml-org/embeddinggemma-2-GGUF/mmproj-embeddinggemma-2-Q8_0.gguf"
 const MEDIA_MODEL_SHA256: str = "0531309472a6bc6f4b146c3736eee7795ec9db1903c25490d3c937490cef6dd8"
 pub const ONLY_TEXT_TAKEN: str = "input must be text or token numbers; this server does not take images, audio, video or PDF"
-priv const TEXT_AND_MEDIA_TAKEN: str = "input must be text, token numbers, or a list of one message with a content list of text, image_url, input_audio or video_url parts"
+priv const TEXT_AND_MEDIA_TAKEN: str = "input must be text, token numbers, or a list of one message with a content list of text, image_url, input_audio or video_url parts, or audio_url with an address where the server allows addresses"
 priv const MESSAGE_MUST_BE_ALONE: str = "a message with parts must be the only input in its call"
 
 priv const MARKS_AROUND_MEDIA: u64 = 2

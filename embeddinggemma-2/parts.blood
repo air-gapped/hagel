@@ -57,7 +57,7 @@ pub fn read_parts(content: std.json.Cursor, films_enabled: bool = false, address
                 sound_count += 1
             }
             "video_url" => parts.push(read_video_part(part, "$param.video_url", films_enabled)?)
-            _ => fail hagel.Refusal.new("use text, image_url, input_audio or video_url as the part type", "$param.type")
+            _ => fail hagel.Refusal.new("use text, image_url, input_audio or video_url as the part type, or audio_url with an address where the server allows addresses", "$param.type")
         }
     }
     if parts.is_empty() { fail hagel.Refusal.new("an input is empty. Send at least one part.", CONTENT_PARAM) }
