@@ -80,7 +80,7 @@ Send one message. Its parts can be of several kinds, and their order counts. It 
 | Time to read an answer | 60 seconds, and 10 without reading any of it |
 | Open connections | 256, of which 32 are kept free |
 
-A call is long if its body is over 1 KB or if it has media. On one CPU, long calls can be turned away while many short ones come.
+A call is long if its body is over 1 KB or if it has media. On one CPU, long calls can be refused while many short ones come.
 With more CPUs hagel works on more calls at once, but on no more long ones than the memory limit has room for. At 2300 MiB that is three.
 When the caller hangs up, the work stops. When hagel is told to stop, it gives the calls it has 20 seconds.
 Hagel closes a connection that has been idle for 30 seconds. Let a proxy in front close its own before that.
@@ -111,7 +111,7 @@ One large container answers about as many short calls as several small ones with
 
 ## Build
 
-[The front page](../README.md#build) has the steps. The text build is `dist/hagel`, the media build `dist/hagel-media`. With arguments they print one line of JSON per text: `dist/hagel "a text" "more"`.
+[The front page](../README.md#build) has the steps. The text build is `dist/embeddinggemma-2`, the media build `dist/embeddinggemma-2-media`. With arguments they print one line of JSON per text: `dist/embeddinggemma-2 "a text" "more"`.
 
 ## Thanks
 

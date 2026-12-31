@@ -30,18 +30,18 @@
 
 5. Put a `build.sh` in the program folder. The root scripts read it with `program` set to the folder name.
    Set `binary` to the default file name in `dist/`. Set `test_model` if tests need a model file to run.
-   Write `build_program` to take the build mode (empty or `media`), check the sums, call `build_bare`
+   Write `build_program` to take the build mode (empty or `media`), verify the checksums, call `build_bare`
    with the output path for the bare program, and add the selected model files in the order `main` expects.
-   Write `model_sources`, which gives `scripts/models.sh` a line with sum, file and address for each file to fetch,
+   Write `model_sources`, which gives `scripts/models.sh` a line with checksum, file and address for each file to fetch,
    and `convert_model` if they must be converted. Name the revision in `MODEL`, and add the program to the workflow's list.
    Write `answers_a_call`, which sends one real call to a started image and fails unless the answer is right.
    If it links in more than Blood and musl, write `take_program_texts` to bring those licence texts to the image.
-   Keep the file names and sums with the program. See [the EmbeddingGemma 2 build](../embeddinggemma-2/build.sh).
+   Keep the file names and checksums with the program. See [the EmbeddingGemma 2 build](../embeddinggemma-2/build.sh).
 
-6. Put `deploy.yaml`, `MODEL`, `README.md` and the model's own `LICENSE` in the program folder. Put the media image name and tag
+6. Put `deploy.yaml`, `MODEL`, `README.md` and the model's own `LICENSE` in the program folder. Put the name and tag of the media build's image
    on one plain `image:` line in the manifest. For a program with one build, use its only image name.
    If there are two builds, set `media_binary` in the program's `build.sh` to the media file name in `dist/`.
-   The text image then gets `-text` at the end of its name. Say which files each image holds in `MODEL`.
+   The image of the text build then gets `-text` at the end of its name. Say which files each image holds in `MODEL`.
    List the model files, build modes and calls on the program's page.
    Link the page from the root README.
 

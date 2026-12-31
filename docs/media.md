@@ -45,7 +45,7 @@ Whole films need [FFmpeg](ffmpeg.md). Give the server 2700 MiB.
       {"type": "video_url", "video_url": {"url": "data:video/mp4;base64,$(base64 -w0 embeddinggemma-2/tests/video/short.mp4)"}}]}]}
     END
 
-Hagel takes one picture a second, at most 32, as Google's own code does. The sound is ignored, and so is a cover picture. In a film of two hours the pictures lie almost four minutes apart, so cut it into parts if a short scene must be found.
+Hagel takes one frame a second, at most 32, as Google's own code does. The sound is ignored, and so is a cover picture. In a film of two hours the frames lie almost four minutes apart, so cut it into parts if a short scene must be found.
 
 | Sent | Kinds | Size |
 |---|---|---|
@@ -56,7 +56,7 @@ Hagel takes one picture a second, at most 32, as Google's own code does. The sou
 | Limit | |
 |---|---|
 | One film | two hours, 432,000 frames, 4096×2304 pixels, lying or upright |
-| Frames to decode to reach the pictures | 20 billion pixels for all films in a call |
+| Frames to decode to reach those it takes | 20 billion pixels for all films in a call |
 | FFmpeg | one at a time, with 400 MB, 30 seconds and 15 seconds of processor time each time it runs |
 | All the work on the films of one call | 90 seconds, then 504 |
 | Calls with films at once | two, or one with one or two CPUs. Others get 503 with `Retry-After` |

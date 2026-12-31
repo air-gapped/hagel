@@ -1,16 +1,18 @@
 # hagel
 
-One program, one file, one job. A hagel is a small program for Linux x86-64, written in Blood. The model is inside the program, or the models: TinyASR holds many small ones. It needs no libraries, plugins, other files or GPU. Only whole films and MP3, M4A, Ogg and WebM sound need more, an [image with FFmpeg](docs/ffmpeg.md). Start as many as you have CPU to spare.
+One program, one file, one job. hagel is a set of small programs for Linux x86-64, written in Blood. Each has its model inside, or its models: TinyASR holds many small ones. They need no libraries, plugins, other files or GPU. Only whole films and MP3, M4A, Ogg and WebM sound need more, an [image with FFmpeg](docs/ffmpeg.md). Start as many as you have CPU to spare.
 
 *Hagel* is Swedish for hail. It is small and hard, and it comes in numbers.
 
 hagel is written in Blood, a very young language, mostly by AI agents. It is opinionated: it does what we wanted, the way we wanted it. There are no guarantees of any kind. If you want it different, fork it.
 
+Some things it will never do: need a GPU, fetch a model when it starts, write like a language model, store what it is sent, or have a login of its own.
+
 | Program | What it does |
 |---|---|
 | [EmbeddingGemma 2](embeddinggemma-2/README.md) | Makes embeddings |
-| [Lupe Multilingual Reranker Small](lupe-multilingual-reranker-small/README.md) | Reranks passages for a question |
-| [TinyASR](tinyasr/README.md) | Transcribes speech in a named or detected language |
+| [Lupe Multilingual Reranker Small](lupe-multilingual-reranker-small/README.md) | Reranks documents for a query |
+| [TinyASR](tinyasr/README.md) | Transcribes speech in a named or guessed language |
 
 ## Start
 
@@ -57,14 +59,15 @@ Every program also answers these.
 
 Apply the program's `deploy.yaml`. It makes a Deployment, a Service and a NetworkPolicy, and passes the Pod Security level `restricted`: no root, no extra rights, no place to write. The comments in it say how to choose CPU and memory.
 
-    kubectl apply -n NAMESPACE -f embeddinggemma-2/deploy.yaml
-    kubectl port-forward -n NAMESPACE deploy/hagel 8080:8080
+    kubectl create namespace hagel
+    kubectl apply -n hagel -f embeddinggemma-2/deploy.yaml
+    kubectl port-forward -n hagel deploy/hagel-embeddinggemma-2 8080:8080
 
 Then try the calls above. The Deployments of the others are called `hagel-lupe` and `hagel-tinyasr`.
 
 The NetworkPolicy lets nothing out, but every pod in the cluster in. Narrow `ingress` if that is too open. The tag `0.1` moves with each build, so a restart can bring a newer one. To stay on one build, use its long tag, `0.1.` and a date and time.
 
-These are written for EmbeddingGemma 2, whose Deployment is called `hagel`.
+These are written for EmbeddingGemma 2.
 
 | File | What it does |
 |---|---|
@@ -104,10 +107,10 @@ Callers who send large calls slowly hold room while they send, and a handful of 
 
 The log is JSON lines on standard output. It leaves out texts, pictures, sound and answers. It can hold the names of up to three fields hagel does not know, and the host and path of a media address that failed.
 
-- `start` gives the exact model and its sum, the limits, and which settings are defaults. `calls_at_once` and `long_calls_at_once` say how many calls it works on together. `memory_limit` is the container's, if there is one.
+- `start` gives the exact model and its checksum, the limits, and which settings are defaults. `calls_at_once` and `long_calls_at_once` say how many calls it works on together. `memory_limit` is the container's, if there is one.
 - `request` comes once per call, but not for `/health` and `/metrics`. `ms` runs from the end of the upload to the answer, and `wait_ms` is the part spent in the queue. `trace_id` is there when the caller sent a `traceparent`.
 
-`GET /metrics` gives Prometheus text: requests by status, their time, the time in the queue, and how many run and wait. The queue also stands under vLLM's names, so that the llm-d router can choose between hagels as it does with vLLM.
+`GET /metrics` gives Prometheus text: requests by status, their time, the time in the queue, and how many run and wait. The queue also stands under vLLM's names, so that the llm-d router can choose between pods as it does with vLLM.
 
 ## Build
 
@@ -119,7 +122,7 @@ PROGRAM is the name of the program's folder. Step by step it is this:
 
     eval "$(scripts/tools.sh)"            # Blood 0.0.28 and musl, in dist/tools
     scripts/awslc.sh                      # once, for EmbeddingGemma 2: AWS-LC, with Podman
-    scripts/models.sh PROGRAM             # the model files, by sum, converted where needed
+    scripts/models.sh PROGRAM             # the model files, by checksum, converted where needed
     ./build.sh PROGRAM [media]            # the program, in dist/
     ./image.sh PROGRAM [media] [REGISTRY] # its image, from a clean commit
     scripts/try-image.sh PROGRAM [media] IMAGE # start it and ask it something
@@ -128,7 +131,7 @@ Only EmbeddingGemma 2 has two builds: with `media`, and without for text alone. 
 
 To use Blood and musl of your own, set `BLOOD_MUSL_SYSROOT` to the folder with musl's `include/`, `lib/` and `COPYRIGHT`.
 
-Start a program you have built from `dist/`: `HAGEL_LISTEN_PORT=18080 dist/hagel-media`.
+Start a program you have built from `dist/`: `HAGEL_LISTEN_PORT=18080 dist/embeddinggemma-2-media`.
 
 Every image holds the licence texts of all that is in it under `/licenses`. The image build stops if one is missing.
 

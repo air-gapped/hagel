@@ -8,7 +8,7 @@ numerical kernels, language and text handling, ONNX reader, voice detection
 and recording splitter. See Blood's THIRD-PARTY-NOTICES.md for its runtime.
 
 The finder adapts TinyASR’s src/lid and src/kernels.rs (Apache-2.0), using
-the same packed matrix operations as the recognisers.
+the same packed matrix operations as the recognizers.
 
 The pause and context rules in the engine follow TinyASR's file.rs. The log
 and trigonometric approximations use polynomial coefficients from Arm
@@ -16,7 +16,7 @@ Optimized Routines (logf and sincosf, MIT OR Apache-2.0 WITH
 LLVM-exception), Copyright Arm Limited.
 
 [MODEL](MODEL) identifies the three embedded files and their licences. The
-recognisers' authors report training mainly on
+recognizers' authors report training mainly on
 [YODAS v3](https://huggingface.co/datasets/espnet/yodas3) (CC BY 3.0).
 Telegram does not make or endorse this program.
 

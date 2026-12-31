@@ -71,7 +71,7 @@ The time depends on the length and on how clear the speech is, since speech it m
 
 ## Build
 
-[The front page](../README.md#build) has the steps. The program holds 36 recognisers as one GGUF file, the language finder and the voice detector. TinyASR has 38, but the other two (`bn` and `en-fa`) only have languages that these have. [MODEL](MODEL) says where they come from, and `scripts/models.sh` fetches and converts them.
+[The front page](../README.md#build) has the steps. The program holds 36 recognizers as one GGUF file, the language finder and the voice detector. TinyASR has 38, but the other two (`bn` and `en-fa`) only have languages that these have. [MODEL](MODEL) says where they come from, and `scripts/models.sh` fetches and converts them.
 
 The tests listen to the clips in [speech](speech/ORIGIN), which are free to share. [test-burst.sh](test-burst.sh) sends 16 calls at once to a built program with FFmpeg.
 

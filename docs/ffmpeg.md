@@ -33,7 +33,7 @@ The image sets `HAGEL_FFMPEG=/ffmpeg`. Outside it, set `HAGEL_FFMPEG` to the ful
 
 ## Sharing it
 
-The build uses FFmpeg 9.1 under LGPL 2.1 or later, with no GPL or non-free parts. `/licenses/ffmpeg` in the image has the licence, the configure command, the address of the source and its sum.
+The build uses FFmpeg 9.1 under LGPL 2.1 or later, with no GPL or non-free parts. `/licenses/ffmpeg` in the image has the licence, the configure command, the address of the source and its checksum.
 If you build or share it, you answer for the licence and for any patents on the codecs where you are. Give the source and the build instructions with the binary. Read [FFmpeg's guidance](https://ffmpeg.org/legal.html).
 
-FFmpeg is linked in, so nothing updates it for you. Follow its [security fixes](https://ffmpeg.org/security.html). When one comes, change the address and the sum in `Containerfile.ffmpeg` and build again.
+FFmpeg is linked in, so nothing updates it for you. Follow its [security fixes](https://ffmpeg.org/security.html). When one comes, change the address and the checksum in `Containerfile.ffmpeg` and build again.

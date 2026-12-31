@@ -12,3 +12,4 @@ Small self-contained programs in Blood, each with one model inside, that spend s
 - A name says what it does or holds, without a look at the code around it. A comment is only for origin, licence, or why something looks odd when the code cannot say it.
 - Say each fact on one page and link to it from the others.
 - Blood is young: read `blood guide` and its topics before writing it.
+- Use the words in GLOSSARY.md.
