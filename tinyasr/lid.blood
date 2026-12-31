@@ -37,7 +37,7 @@ priv fn ModelReader.read_floats(mut loader: ModelReader, file: [u8], count: u64)
 
 priv fn ModelReader.read_expected_shape(mut loader: ModelReader, file: [u8], rows: u64, columns: u64, group: u64) fails { tinyasr.tensors.Error } {
     let kind = loader.reader.read_byte(file)?
-    if loader.reader.read_u32(file)? != rows || loader.reader.read_u32(file)? != columns || (if group == 0 { kind != 0 } else { kind != 1 || loader.reader.read_u32(file)? != group }) {
+    if loader.reader.read_u32_le(file)? != rows || loader.reader.read_u32_le(file)? != columns || (if group == 0 { kind != 0 } else { kind != 1 || loader.reader.read_u32_le(file)? != group }) {
         fail tinyasr.tensors.wrong_shape()
     }
 }
@@ -97,7 +97,7 @@ priv fn ModelReader.read_linear(mut loader: ModelReader, file: [u8], outputs: u6
 pub fn LanguageFinder.load(file: [u8]) -> LanguageFinder fails { tinyasr.tensors.Error } {
     let loader = ModelReader { reader: tinyasr.tensors.Reader { at: 0 }, weights: Vec.with_capacity<u8>(5_000_000) }
     for expected in [0x44494c54u64, 1, MEL_BANDS, FINDER_WIDTH, HEADS, BLOCKS, FINDER_LABELS, WIDE_WIDTH, WIDE_WIDTH, WIDE_WIDTH, WIDE_WIDTH] {
-        if loader.reader.read_u32(file)? != expected { fail tinyasr.tensors.Error { message: "expected the pinned TinyLID v1 model" } }
+        if loader.reader.read_u32_le(file)? != expected { fail tinyasr.tensors.Error { message: "expected the pinned TinyLID v1 model" } }
     }
     let labels: Vec<str> = []
     for _ in 0..FINDER_LABELS {

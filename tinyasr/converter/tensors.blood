@@ -37,9 +37,9 @@ pub fn Tensors.parse(file: [u8]) -> Tensors fails { tinyasr.tensors.Error } {
     header.push_u32_le(0)
     let setting_count = 0u32
     let integers = Map.new<str, i32>()
-    for _ in 0..reader.read_u32(file)? {
+    for _ in 0..reader.read_u32_le(file)? {
         let name = reader.read_text(file)?
-        let value = reader.read_u32(file)?
+        let value = reader.read_u32_le(file)?
         if is_used(name) {
             put_text(mut header, name)
             header.push_u32_le(value.to_u32())
@@ -53,7 +53,7 @@ pub fn Tensors.parse(file: [u8]) -> Tensors fails { tinyasr.tensors.Error } {
     let text = Map.new<str, str>()
     if version >= '3' {
         header.push_u32_le(0)
-        for _ in 0..reader.read_u32(file)? {
+        for _ in 0..reader.read_u32_le(file)? {
             let name = reader.read_text(file)?
             let value = reader.read_text(file)?
             if !name.ends_with(".own") {
@@ -68,12 +68,12 @@ pub fn Tensors.parse(file: [u8]) -> Tensors fails { tinyasr.tensors.Error } {
     let tensors = Map.new<str, Tensor>()
     let names: Vec<str> = []
     let pieces = Vec.new<str>()
-    for _ in 0..reader.read_u32(file)? {
+    for _ in 0..reader.read_u32_le(file)? {
         let name = reader.read_text(file)?
         names.push(name.clone())
         tensors.insert(name, read_tensor(file, mut reader, version >= '2')?)
     }
-    for _ in 0..reader.read_u32(file)? { pieces.push(reader.read_text(file)?) }
+    for _ in 0..reader.read_u32_le(file)? { pieces.push(reader.read_text(file)?) }
     Tensors { file, settings: tinyasr.tensors.Tensors.from_settings(move integers, move text), tensors, pieces, names, header }
 }
 
@@ -83,7 +83,7 @@ pub fn read_tensor(file: [u8], mut reader: tinyasr.tensors.Reader, may_be_quanti
     let count: u64 = 1
     let dimensions = reader.read_byte(file)?
     for i in 0..dimensions {
-        let size = reader.read_u32(file)?
+        let size = reader.read_u32_le(file)?
         count *= size
         if count > MAX_WEIGHTS { fail tinyasr.tensors.Error { message: BAD_HEADER } }
         if i == 0 { rows = size }
@@ -95,7 +95,7 @@ pub fn read_tensor(file: [u8], mut reader: tinyasr.tensors.Reader, may_be_quanti
         return Tensor { rows, cols, bits: 0, at, group: 1, padded_cols: cols, scales: Vec.new() }
     }
     let bits = reader.read_byte(file)?
-    let group = reader.read_u32(file)?
+    let group = reader.read_u32_le(file)?
     let half_scales = reader.read_byte(file)? == 1
     if dimensions == 0 || count == 0 || group == 0 { fail tinyasr.tensors.Error { message: BAD_HEADER } }
     if bits != 8 && bits != 4 { fail tinyasr.tensors.Error { message: "model file: unsupported integer width" } }
