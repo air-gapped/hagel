@@ -5,8 +5,16 @@ known.json  ten answers from testdata/gemma2-goldens.json of embeddinggemma.c, h
 pictures/   a drawn house and sun
 sound/      tones, noise and silence; the .f32 files are SoXR's answers for the noise at other rates
 video/      small films and stills of drawn shapes and flat colours, some with the index changed by hand
-films/      FFmpeg's own test pictures (testsrc2, testsrc) and sine tones; ours, under the MIT licence in LICENSE at the
-            root of the repository
+films/      FFmpeg's own test pictures (testsrc2, testsrc) and sine tones
+
+LICENCE
+The pictures, the films and stills, and the sounds (.wav and .flac) are ours, under the MIT licence in LICENSE at the root of
+the repository. The answers are not under it. They are what other programs and the models gave for these files and texts:
+known.json                                               embeddinggemma.c, as said above
+pictures.json, sound.json, video.json, films/vectors.json   Google's model in Google's own code
+long.json, server.json                                   Google's model in earlier versions of hagel
+sound/resample/*.f32                                     SoXR, quality HQ
+films/phone.json, films/camera.json                      Google's reader and FFmpeg, as said below
 
 FILMS
 scripts/films.sh record holds the command of each, but for these five, made in the same way with FFmpeg 8.1.4:

@@ -1,5 +1,4 @@
-// Adapted and changed from blood-stt/ears/onnx.blood (Apache-2.0).
-// Copyright 2026 The blood-stt authors
+// Changed from blood-stt, ears/onnx.blood (Apache-2.0), Copyright 2026 The blood-stt authors.
 namespace tinyasr.onnx
 
 pub struct Error { pub message: str }

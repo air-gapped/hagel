@@ -1,3 +1,4 @@
+// Changed from blood-stt, ears/num.blood (Apache-2.0).
 namespace tinyasr.num
 
 test "exp stays close to the exact value" {

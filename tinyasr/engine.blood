@@ -1,5 +1,4 @@
-// Changed from blood-stt, ears/whole.blood and ears/session.blood (Apache-2.0).
-// Pause and context rules adapted from TinyASR src/file.rs (Apache-2.0).
+// Changed from blood-stt, ears/whole.blood and ears/session.blood; pause and context rules adapted from TinyASR src/file.rs (both Apache-2.0).
 namespace tinyasr
 
 pub struct Word { pub text: str, pub start_seconds: f64, pub end_seconds: f64, pub joins_previous: bool }

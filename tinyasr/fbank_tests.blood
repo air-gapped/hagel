@@ -1,3 +1,4 @@
+// Changed from blood-stt, ears/fbank.blood (Apache-2.0).
 namespace tinyasr.fbank
 
 test "half a second gives 50 frames" {

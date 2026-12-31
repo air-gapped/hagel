@@ -52,7 +52,7 @@ set -- "$program/LICENSE" "$program/MODEL"
 for file in "$program/NOTICE" "$program/THIRD-PARTY.md"; do
     if [ -f "$file" ]; then set -- "$@" "$file"; fi
 done
-not_in_git=$(git ls-files --others -- "$@") # Include ignored files too.
+not_in_git=$(git ls-files --others -- LICENSE "$@") # Include ignored files too.
 [ -z "$not_in_git" ] || stop "not in git, but would go into the image: $not_in_git"
 revision=$(git rev-parse HEAD)
 ! podman image exists "$image:$long_version" || stop "$image:$long_version exists already"
@@ -69,6 +69,7 @@ mkdir -p dist
 licenses=$(mktemp -d dist/licenses.XXXXXXXX)
 trap 'rm -rf "$licenses"' EXIT
 take_texts "$program" "$@"
+take_texts hagel LICENSE
 take_texts blood "$blood_folder/LICENSE" "$blood_folder/THIRD-PARTY-NOTICES.md" "$blood_folder/UNICODE-LICENSE.txt"
 take_texts musl "$musl_licence"
 

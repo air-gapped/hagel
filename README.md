@@ -142,9 +142,9 @@ See [how to add a program](docs/many-models.md).
 
 ## Licence
 
-Our own code and the 19 films in `embeddinggemma-2/tests/films` are under [MIT](LICENSE). These are not ours and keep their own licences:
+Our own code and the pictures, sounds and films we made for the tests are under [MIT](LICENSE). The rest is not ours:
 
 - The models. `MODEL` and `LICENSE` in each program's folder say which.
 - The parts of TinyASR adapted from blood-stt and TinyASR, under Apache 2.0. The first lines of each such file say so, and [THIRD-PARTY.md](tinyasr/THIRD-PARTY.md) lists what we changed.
 - The [six speech clips](tinyasr/speech/ORIGIN), under CC BY 4.0.
-- [Ten known answers](embeddinggemma-2/tests/ORIGIN) from embeddinggemma.c, under its maker's MIT licence.
+- The [answers](embeddinggemma-2/tests/ORIGIN) the tests compare with, which other programs and the models gave. Ten are from embeddinggemma.c, under its maker's MIT licence.

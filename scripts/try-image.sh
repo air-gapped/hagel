@@ -15,6 +15,7 @@ fi
 . "./$program/build.sh"
 container=$(podman run -d --read-only -p 127.0.0.1::8080 "$2")
 trap 'podman rm -f -t 5 "$container" >/dev/null' EXIT
+podman cp "$container:/licenses/hagel/LICENSE" - >/dev/null
 address=http://$(podman port "$container" 8080)
 if curl -fsS -o /dev/null --retry 30 --retry-delay 1 --retry-all-errors "$address/health" && answers_a_call "$address" "$mode"; then
     echo "try-image.sh: $2 started and answered"
