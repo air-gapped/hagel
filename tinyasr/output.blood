@@ -1,10 +1,10 @@
 namespace tinyasr
 
-fn two(number: u64) -> str { if number < 10 { "0$number" } else { "$number" } }
+fn two_digits(number: u64) -> str { if number < 10 { "0$number" } else { "$number" } }
 
 fn stamp(seconds: f64, decimal_mark: str) -> str {
     let milliseconds = (seconds * 1000.0 + 0.5).to_u64()
-    "${two(milliseconds / 3600000)}:${two(milliseconds / 60000 % 60)}:${two(milliseconds / 1000 % 60)}$decimal_mark${milliseconds / 100 % 10}${two(milliseconds % 100)}"
+    "${two_digits(milliseconds / 3600000)}:${two_digits(milliseconds / 60000 % 60)}:${two_digits(milliseconds / 1000 % 60)}$decimal_mark${milliseconds / 100 % 10}${two_digits(milliseconds % 100)}"
 }
 
 /// At most three decimals, for show only: sums of times have tails such as 2.7600000000000002.

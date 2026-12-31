@@ -35,34 +35,34 @@ pub fn Lang.new(code: str) -> Lang {
 
 pub fn load(tensors: tinyasr.tensors.Tensors, count: u64) -> Vec<Lang> fails { tinyasr.tensors.Wrong } {
     let langs = Vec.new<Lang>()
-    for index in 0..count { langs.push(if tensors.texts.len() == 0 { oldest(tensors, index, count)? } else { from_file(tensors, index)? }) }
+    for index in 0..count { langs.push(if tensors.texts.len() == 0 { from_built_in_list(tensors, index, count)? } else { from_file(tensors, index)? }) }
     langs
 }
 
 /// A text of the file; empty: not there.
-fn rule(tensors: tinyasr.tensors.Tensors, key: str) -> str { tensors.texts.lookup_str(key) ?? "" }
+fn rule_text(tensors: tinyasr.tensors.Tensors, key: str) -> str { tensors.texts.lookup_str(key) ?? "" }
 
 fn from_file(tensors: tinyasr.tensors.Tensors, index: u64) -> Lang fails { tinyasr.tensors.Wrong } {
-    let code = rule(tensors, "lang.$index")
+    let code = rule_text(tensors, "lang.$index")
     if code.len() == 0 { fail tinyasr.tensors.Wrong { why: "model file: a language has no code" } }
     let lang = Lang.new(code)
-    let full_stop = letter(rule(tensors, "lang.$index.full_stop"), 0)
-    let quotes = rule(tensors, "lang.$index.quotes")
-    if letter(quotes, 1).len() > 0 {
-        lang.open_quote = letter(quotes, 0)
-        lang.close_quote = letter(quotes, 1)
+    let full_stop = character_at(rule_text(tensors, "lang.$index.full_stop"), 0)
+    let quotes = rule_text(tensors, "lang.$index.quotes")
+    if character_at(quotes, 1).len() > 0 {
+        lang.open_quote = character_at(quotes, 0)
+        lang.close_quote = character_at(quotes, 1)
     }
-    lang.own_letters = rule(tensors, "lang.$index.own")
-    if (tensors.maybe("lang.$index.syllables") ?? 0) != 0 { lang.units = .Khmer }
-    let unit_name = rule(tensors, "lang.$index.units")
+    lang.own_letters = rule_text(tensors, "lang.$index.own")
+    if (tensors.optional_setting("lang.$index.syllables") ?? 0) != 0 { lang.units = .Khmer }
+    let unit_name = rule_text(tensors, "lang.$index.units")
     if unit_name == "char" { lang.units = .Char }
     if unit_name == "khmer" { lang.units = .Khmer }
     if unit_name == "word" { lang.units = .Word }
     if unit_name != "" && unit_name != "char" && unit_name != "khmer" && unit_name != "word" {
         fail tinyasr.tensors.Wrong { why: "model file: unknown lang.K.units" }
     }
-    lang.sentence_ends = rule(tensors, "lang.$index.ends")
-    lang.trailing_marks = rule(tensors, "lang.$index.trim")
+    lang.sentence_ends = rule_text(tensors, "lang.$index.ends")
+    lang.trailing_marks = rule_text(tensors, "lang.$index.trim")
     if full_stop.len() > 0 { lang.full_stop = full_stop } else {
         if code == "ja" || code == "yue" { lang.full_stop = "。"; lang.sentence_ends = "。？！"; lang.trailing_marks = "，、；：" }
         if code == "am" { lang.full_stop = "።"; lang.sentence_ends = "።፧"; lang.trailing_marks = "፣፤" }
@@ -72,10 +72,10 @@ fn from_file(tensors: tinyasr.tensors.Tensors, index: u64) -> Lang fails { tinya
     lang
 }
 
-fn oldest(tensors: tinyasr.tensors.Tensors, index: u64, count: u64) -> Lang fails { tinyasr.tensors.Wrong } {
+fn from_built_in_list(tensors: tinyasr.tensors.Tensors, index: u64, count: u64) -> Lang fails { tinyasr.tensors.Wrong } {
     let codes = ["en", "ru", "uk", "es", "it", "pt", "uz", "fa", "km"]
     let known = index
-    if tensors.maybe("lang.0") is .Some(_) {
+    if tensors.optional_setting("lang.0") is .Some(_) {
         known = tensors.setting("lang.$index", 0, 8)?
     } else if count == 4 {
         if index > 0 { known = index + 2 }
@@ -94,7 +94,7 @@ fn oldest(tensors: tinyasr.tensors.Tensors, index: u64, count: u64) -> Lang fail
 }
 
 /// Character i of `s`, alone; nothing past the end.
-pub fn letter(text: str, index: u64) -> str {
+pub fn character_at(text: str, index: u64) -> str {
     let at: u64 = 0
     for scalar in text.chars() {
         if at == index { return std.text.from_scalar(scalar) }

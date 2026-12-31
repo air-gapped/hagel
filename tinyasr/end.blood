@@ -4,7 +4,7 @@
 namespace tinyasr.model
 
 /// Says whether the speaker has finished, from the last `HEAD` frames and the text.
-struct Head {
+struct SentenceEndHead {
     encoder: tinyasr.linear.Linear,
     positions: tinyasr.tensors.Vector,
     attention: tinyasr.linear.Linear,
@@ -17,63 +17,63 @@ struct Head {
 const HEAD_FRAMES: u64 = 50
 
 /// Run greedy search on the same encoder rows that beam search can reuse.
-pub fn Model.finished(model: Model, weights: [u8], encoded: [f32], frames: u64, lang: u64, gone: || -> bool) -> bool needs { std.tasks.Tasks } {
+pub fn Model.speaker_finished(model: Model, weights: [u8], encoded: [f32], frames: u64, lang: u64, should_stop: || -> bool) -> bool needs { std.tasks.Tasks } {
     let .Some(head) = model.end_head else { return false }
-    let tokens = model.greedy(weights, gone, encoded, frames, lang)
+    let tokens = model.greedy_search(weights, should_stop, encoded, frames, lang)
     let width = encoded.len() / frames
     let context = Vec.filled<u32>(model.context_length, 0)
     for token in tokens { if token.id != tinyasr.text.END_OF_SPEECH { context.push(token.id) } }
-    let decoded = model.decoder_y(weights, context)
+    let decoded = model.context_vector(weights, context)
     if model.lstm is .Some(layer) {
         let hidden = Vec.filled<f32>(layer.hidden, 0.0)
         let cell = Vec.filled<f32>(layer.hidden, 0.0)
-        for i in model.context_length - 1..context.len() { layer.step(weights, model.token(weights, context[i]), mut hidden, mut cell) }
-        tinyasr.num.axpy1(mut decoded, layer.gate, layer.proj.here(weights, hidden, 1))
+        for i in model.context_length - 1..context.len() { layer.step(weights, model.token_vector(weights, context[i]), mut hidden, mut cell) }
+        tinyasr.num.add_scaled(mut decoded, layer.gate, layer.proj.apply_here(weights, hidden, 1))
     }
     let used_frames = if frames < HEAD_FRAMES { frames } else { HEAD_FRAMES }
-    head.prob(weights, encoded[(frames - used_frames) * width..frames * width], used_frames, decoded) > 0.5
+    head.chance(weights, encoded[(frames - used_frames) * width..frames * width], used_frames, decoded) > 0.5
 }
 
 /// `enc`: the last n frames; `dec`: the decoder's output after the text.
-fn Head.prob(head: Head, weights: [u8], encoded: [f32], frames: u64, decoded: [f32]) -> f32 {
-    let rows = head.encoder.here(weights, encoded, frames)
+fn SentenceEndHead.chance(head: SentenceEndHead, weights: [u8], encoded: [f32], frames: u64, decoded: [f32]) -> f32 {
+    let rows = head.encoder.apply_here(weights, encoded, frames)
     gelu(mut rows)
     let width = rows.len() / frames
-    hagel.add(mut rows, head.positions.row(weights)[(HEAD_FRAMES - frames) * width..HEAD_FRAMES * width])
-    let attention = head.attention.here(weights, rows, frames)
+    hagel.add(mut rows, head.positions.to_floats(weights)[(HEAD_FRAMES - frames) * width..HEAD_FRAMES * width])
+    let attention = head.attention.apply_here(weights, rows, frames)
     let largest = tinyasr.num.largest(attention)
-    tinyasr.num.exps(mut attention, largest)
-    let sum = tinyasr.num.ordered(attention)
+    tinyasr.num.exp_shifted_each(mut attention, largest)
+    let sum = tinyasr.num.sum_in_order(attention)
     let joined = Vec.filled<f32>(width, 0.0)
-    for i in 0..frames { tinyasr.num.axpy1(mut joined, attention[i] / sum, rows[i * width..(i + 1) * width]) }
+    for i in 0..frames { tinyasr.num.add_scaled(mut joined, attention[i] / sum, rows[i * width..(i + 1) * width]) }
     tinyasr.num.append(mut joined, rows[(frames - 1) * width..frames * width])
-    let decoder_part = head.decoder.here(weights, decoded, 1)
+    let decoder_part = head.decoder.apply_here(weights, decoded, 1)
     gelu(mut decoder_part)
     joined.append_copy(decoder_part)
-    let output = head.hidden_output.here(weights, joined, 1)
+    let output = head.hidden_output.apply_here(weights, joined, 1)
     gelu(mut output)
-    tinyasr.num.sigmoid(head.final_output.here(weights, output, 1)[0] + head.bias)
+    tinyasr.num.sigmoid(head.final_output.apply_here(weights, output, 1)[0] + head.bias)
 }
 
-fn Head.load(tensors: tinyasr.tensors.Tensors, encoder_width: u64, decoder_width: u64) -> Option<Head> fails { tinyasr.tensors.Wrong } {
+fn SentenceEndHead.load(tensors: tinyasr.tensors.Tensors, encoder_width: u64, decoder_width: u64) -> Option<SentenceEndHead> fails { tinyasr.tensors.Wrong } {
     if !tensors.has("eou_head.e.0.weight") { return .None }
     let encoder = tensors.linear("eou_head.e.0", true, 0, encoder_width)?
-    let width = encoder.n()
+    let width = encoder.outputs()
     let decoder = tensors.linear("eou_head.d.0", true, 0, decoder_width)?
-    let hidden_output = tensors.linear("eou_head.out.0", true, 0, 2 * width + decoder.n())?
-    .Some(Head {
+    let hidden_output = tensors.linear("eou_head.out.0", true, 0, 2 * width + decoder.outputs())?
+    .Some(SentenceEndHead {
         positions: tensors.vector("eou_head.pos", HEAD_FRAMES * width)?,
         // A common attention bias cancels in softmax.
         attention: tensors.linear("eou_head.att", false, 1, width)?,
         bias: tensors.scalar("eou_head.out.2.bias")?,
-        final_output: tensors.linear("eou_head.out.2", false, 1, hidden_output.n())?,
+        final_output: tensors.linear("eou_head.out.2", false, 1, hidden_output.outputs())?,
         encoder,
         decoder,
         hidden_output,
     })
 }
 
-pub fn Model.has_head(model: Model) -> bool { model.end_head is .Some(_) }
+pub fn Model.has_end_head(model: Model) -> bool { model.end_head is .Some(_) }
 
 /// Gaussian error linear unit using the Abramowitz and Stegun 7.1.26 approximation.
 pub fn gelu(mut values: [f32], coefficient: f32 = 1.4531521) {

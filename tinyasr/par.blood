@@ -8,7 +8,7 @@ const MIN_WORK: u64 = 1 << 20
 
 /// How many of `m` rows go into one block, when the whole step takes `work` multiply-adds: about
 /// four blocks a thread, or a single one when the step is small.
-pub fn block(rows: u64, work: u64) -> u64 needs { std.tasks.Tasks } {
+pub fn rows_per_block(rows: u64, work: u64) -> u64 needs { std.tasks.Tasks } {
     let threads = std.tasks.Tasks.width()
     if threads <= 1 || work < MIN_WORK || rows < 2 { return if rows > 0 { rows } else { 1 } }
     let block_rows = (rows + 4 * threads - 1) / (4 * threads)

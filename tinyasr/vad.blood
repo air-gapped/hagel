@@ -38,7 +38,7 @@ pub fn State.new() -> State {
 }
 
 /// A weight of exactly n values.
-fn get(tensors: Map<str, Vec<f32>>, name: str, length: u64) -> Vec<f32> fails { tinyasr.onnx.Wrong } {
+fn tensor_of_length(tensors: Map<str, Vec<f32>>, name: str, length: u64) -> Vec<f32> fails { tinyasr.onnx.Wrong } {
     let .Some(values) = tensors.get_view_str(name) else {
         fail tinyasr.onnx.Wrong { why: "silero_vad.onnx: weights not found (Silero VAD v5 or v6 expected)" }
     }
@@ -49,28 +49,28 @@ fn get(tensors: Map<str, Vec<f32>>, name: str, length: u64) -> Vec<f32> fails { 
 }
 
 pub fn Vad.from_onnx(file: [u8]) -> Vad fails { tinyasr.onnx.Wrong } {
-    let tensors = tinyasr.onnx.weights(file)?
+    let tensors = tinyasr.onnx.float_tensors(file)?
     // v6 names the 16 kHz half "16k/", v5 "If_0_then_branch__Inline_0__"
     let prefix = if tensors.contains_str("16k/stft.forward_basis_buffer") { "16k/" } else { "If_0_then_branch__Inline_0__" }
-    let basis = Matrix.from_rows(get(tensors, "${prefix}stft.forward_basis_buffer", 258 * 256)?, 258, 256)
+    let basis = Matrix.from_rows(tensor_of_length(tensors, "${prefix}stft.forward_basis_buffer", 258 * 256)?, 258, 256)
     let convs = Vec.new<Conv>()
     let inputs: [u64; 4] = [129, 128, 64, 64]
     let outputs: [u64; 4] = [128, 64, 64, 128]
     let strides: [u64; 4] = [1, 2, 2, 1]
     for i in 0u64..4 {
-        let weights = get(tensors, "${prefix}encoder.$i.reparam_conv.weight", outputs[i] * inputs[i] * 3)?
-        convs.push(Conv { weights: Matrix.from_rows(weights, outputs[i], inputs[i] * 3), bias: get(tensors, "${prefix}encoder.$i.reparam_conv.bias", outputs[i])?, stride: strides[i] })
+        let weights = tensor_of_length(tensors, "${prefix}encoder.$i.reparam_conv.weight", outputs[i] * inputs[i] * 3)?
+        convs.push(Conv { weights: Matrix.from_rows(weights, outputs[i], inputs[i] * 3), bias: tensor_of_length(tensors, "${prefix}encoder.$i.reparam_conv.bias", outputs[i])?, stride: strides[i] })
     }
-    let gate_bias = get(tensors, "${prefix}decoder.rnn.bias_ih", 4 * HIDDEN)?
-    hagel.add(mut gate_bias, get(tensors, "${prefix}decoder.rnn.bias_hh", 4 * HIDDEN)?)
+    let gate_bias = tensor_of_length(tensors, "${prefix}decoder.rnn.bias_ih", 4 * HIDDEN)?
+    hagel.add(mut gate_bias, tensor_of_length(tensors, "${prefix}decoder.rnn.bias_hh", 4 * HIDDEN)?)
     Vad {
         basis,
         convs,
-        input_weights: Matrix.from_rows(get(tensors, "${prefix}decoder.rnn.weight_ih", 4 * HIDDEN * HIDDEN)?, 4 * HIDDEN, HIDDEN),
-        hidden_weights: Matrix.from_rows(get(tensors, "${prefix}decoder.rnn.weight_hh", 4 * HIDDEN * HIDDEN)?, 4 * HIDDEN, HIDDEN),
+        input_weights: Matrix.from_rows(tensor_of_length(tensors, "${prefix}decoder.rnn.weight_ih", 4 * HIDDEN * HIDDEN)?, 4 * HIDDEN, HIDDEN),
+        hidden_weights: Matrix.from_rows(tensor_of_length(tensors, "${prefix}decoder.rnn.weight_hh", 4 * HIDDEN * HIDDEN)?, 4 * HIDDEN, HIDDEN),
         gate_bias,
-        output_weights: get(tensors, "${prefix}decoder.decoder.2.weight", HIDDEN)?,
-        output_bias: get(tensors, "${prefix}decoder.decoder.2.bias", 1)?[0],
+        output_weights: tensor_of_length(tensors, "${prefix}decoder.decoder.2.weight", HIDDEN)?,
+        output_bias: tensor_of_length(tensors, "${prefix}decoder.decoder.2.bias", 1)?[0],
     }
 }
 
@@ -80,19 +80,19 @@ pub fn Vad.chunks(vad: Vad, mut state: State, samples: [f32]) -> Vec<f32> {
     let chunks = samples.len() / CHUNK
     let seen = CONTEXT + CHUNK
     let joined = Vec.with_capacity<f32>(seen * chunks)
-    append(mut joined, state.context)
-    append(mut joined, samples[..chunks * CHUNK])
+    push_all(mut joined, state.context)
+    push_all(mut joined, samples[..chunks * CHUNK])
     state.context = joined[chunks * CHUNK..].to_vec()
     // the spectrum: 4 frames of 129 frequencies for each, the end mirrored
     let frames_per_chunk: u64 = 4
     let windows = Vec.with_capacity<f32>(chunks * frames_per_chunk * 256)
     for chunk in 0..chunks {
         let around = joined[chunk * CHUNK..chunk * CHUNK + seen]
-        for i in 0..frames_per_chunk - 1 { append(mut windows, around[i * 128..i * 128 + 256]) }
-        append(mut windows, around[(frames_per_chunk - 1) * 128..])
+        for i in 0..frames_per_chunk - 1 { push_all(mut windows, around[i * 128..i * 128 + 256]) }
+        push_all(mut windows, around[(frames_per_chunk - 1) * 128..])
         for i in 0..64 { windows.push(around[seen - 2 - i]) }
     }
-    let spectrum = vad.basis.times(windows, chunks * frames_per_chunk, [])
+    let spectrum = vad.basis.multiply(windows, chunks * frames_per_chunk, [])
     let features = Vec.with_capacity<f32>(chunks * frames_per_chunk * 129)
     for i in 0..chunks * frames_per_chunk {
         let (re, im) = (spectrum[i * 258..i * 258 + 129], spectrum[i * 258 + 129..(i + 1) * 258])
@@ -102,19 +102,19 @@ pub fn Vad.chunks(vad: Vad, mut state: State, samples: [f32]) -> Vec<f32> {
     for conv in vad.convs {
         let frames_out = (frames_per_chunk - 1) / conv.stride + 1
         let columns = Vec.with_capacity<f32>(chunks * frames_out * channels * 3)
-        for i in 0..chunks { append(mut columns, im2col(features[i * frames_per_chunk * channels..(i + 1) * frames_per_chunk * channels], frames_per_chunk, channels, frames_out, conv.stride)) }
-        features = conv.weights.times(columns, chunks * frames_out, conv.bias)
+        for i in 0..chunks { push_all(mut columns, three_frame_windows(features[i * frames_per_chunk * channels..(i + 1) * frames_per_chunk * channels], frames_per_chunk, channels, frames_out, conv.stride)) }
+        features = conv.weights.multiply(columns, chunks * frames_out, conv.bias)
         for i in 0..features.len() { if !(features[i] > 0.0) { features[i] = 0.0 } }
         frames_per_chunk = frames_out
         channels = conv.weights.outputs
     }
     // one frame of 128 values is left for the LSTM (gates i, f, g, o)
-    let gates = vad.input_weights.times(features, chunks, vad.gate_bias)
+    let gates = vad.input_weights.multiply(features, chunks, vad.gate_bias)
     let chances: Vec<f32> = []
     for i in 0..chunks {
         let gates_now = gates[i * 4 * HIDDEN..(i + 1) * 4 * HIDDEN].to_vec()
-        hagel.add(mut gates_now, vad.hidden_weights.times(state.hidden, 1, []))
-        lstm(mut gates_now, mut state.hidden, mut state.cell)
+        hagel.add(mut gates_now, vad.hidden_weights.multiply(state.hidden, 1, []))
+        lstm_step(mut gates_now, mut state.hidden, mut state.cell)
         let logit: f32 = 0.0
         for j in 0..HIDDEN { logit += state.hidden[j].max(0.0) * vad.output_weights[j] }
         chances.push(sigmoid(logit + vad.output_bias))
@@ -123,7 +123,7 @@ pub fn Vad.chunks(vad: Vad, mut state: State, samples: [f32]) -> Vec<f32> {
 }
 
 /// One step of an LSTM whose four gates are already added up in `g`.
-pub fn lstm(mut gates: [f32], mut hidden: [f32], mut cell: [f32]) {
+pub fn lstm_step(mut gates: [f32], mut hidden: [f32], mut cell: [f32]) {
     let width = hidden.len()
     for j in 0..width {
         cell[j] = sigmoid(gates[width + j]) * cell[j] + sigmoid(gates[j]) * gates[2 * width + j].tanh()
@@ -132,7 +132,7 @@ pub fn lstm(mut gates: [f32], mut hidden: [f32], mut cell: [f32]) {
 }
 
 /// What a convolution over 3 frames sees, frames past the ends being zero: rows of 3 values a channel.
-pub fn im2col(image: [f32], frames: u64, channels: u64, frames_out: u64, stride: u64) -> Vec<f32> {
+pub fn three_frame_windows(image: [f32], frames: u64, channels: u64, frames_out: u64, stride: u64) -> Vec<f32> {
     let columns = Vec.filled<f32>(frames_out * channels * 3, 0.0)
     for frame in 0..frames_out {
         for tap in 0u64..3 {
@@ -145,7 +145,7 @@ pub fn im2col(image: [f32], frames: u64, channels: u64, frames_out: u64, stride:
     columns
 }
 
-fn append(mut target: Vec<f32>, values: [f32]) { for value in values { target.push(value) } }
+fn push_all(mut target: Vec<f32>, values: [f32]) { for value in values { target.push(value) } }
 
 fn sigmoid(x: f32) -> f32 { 1.0f32 / (1.0f32 + hagel.exp_fast(-x)) }
 
@@ -153,7 +153,7 @@ struct Matrix { weights: Vec<f32>, outputs: u64, inputs: u64 }
 
 fn Matrix.from_rows(weights: Vec<f32>, outputs: u64, inputs: u64) -> Matrix { Matrix { weights: weights.clone(), outputs, inputs } }
 
-fn Matrix.times(matrix: Matrix, input: [f32], rows: u64, bias: [f32]) -> Vec<f32> {
+fn Matrix.multiply(matrix: Matrix, input: [f32], rows: u64, bias: [f32]) -> Vec<f32> {
     let products = Vec.with_capacity<f32>(rows * matrix.outputs)
     for row in 0..rows {
         let input_row = input[row * matrix.inputs..(row + 1) * matrix.inputs]

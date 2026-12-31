@@ -46,12 +46,12 @@ fn Tensors.parse(file: [u8]) -> Tensors fails { tinyasr.tensors.Wrong } {
     for _ in 0..reader.word(file)? {
         let name = reader.text(file)?
         let value = reader.word(file)?
-        if needed(name) {
-            string(mut header, name)
+        if is_used(name) {
+            put_text(mut header, name)
             header.push_u32_le(value.to_u32())
             setting_count += 1
         }
-        integers.insert(name, signed(value))
+        integers.insert(name, as_signed_32(value))
     }
     header.put_u32_le(4, setting_count)
     let count_at = header.len()
@@ -63,8 +63,8 @@ fn Tensors.parse(file: [u8]) -> Tensors fails { tinyasr.tensors.Wrong } {
             let name = reader.text(file)?
             let value = reader.text(file)?
             if !name.ends_with(".own") {
-                string(mut header, name)
-                string(mut header, value)
+                put_text(mut header, name)
+                put_text(mut header, value)
                 texts += 1
             }
             text.insert(name, value)
@@ -80,7 +80,7 @@ fn Tensors.parse(file: [u8]) -> Tensors fails { tinyasr.tensors.Wrong } {
         tensors.insert(name, read_tensor(file, mut reader, version >= '2')?)
     }
     for _ in 0..reader.word(file)? { pieces.push(reader.text(file)?) }
-    Tensors { file, settings: tinyasr.tensors.Tensors.settings(move integers, move text), tensors, pieces, names, header }
+    Tensors { file, settings: tinyasr.tensors.Tensors.from_settings(move integers, move text), tensors, pieces, names, header }
 }
 
 fn read_tensor(file: [u8], mut reader: tinyasr.tensors.Reader, may_be_quantized: bool) -> Tensor fails { tinyasr.tensors.Wrong } {
@@ -124,7 +124,7 @@ fn read_tensor(file: [u8], mut reader: tinyasr.tensors.Reader, may_be_quantized:
 
 /// Weight (r, c) as an integer, before its scale.
 @inline(always)
-fn code(tensor: Tensor, file: [u8], row: u64, col: u64) -> i32 {
+fn integer_weight(tensor: Tensor, file: [u8], row: u64, col: u64) -> i32 {
     let index = row * tensor.padded_cols + col
     if tensor.bits == 8 {
         let byte = file[tensor.at + index].to_i32()
@@ -136,19 +136,19 @@ fn code(tensor: Tensor, file: [u8], row: u64, col: u64) -> i32 {
 }
 
 /// Weight (r, c).
-fn value(tensor: Tensor, file: [u8], row: u64, col: u64) -> f32 {
+fn float_weight(tensor: Tensor, file: [u8], row: u64, col: u64) -> f32 {
     if tensor.bits == 0 { return hagel.real(file, tensor.at + (row * tensor.cols + col) * 4) }
-    code(tensor, file, row, col).to_f32() * tensor.scales[row * (tensor.padded_cols / tensor.group) + col / tensor.group]
+    integer_weight(tensor, file, row, col).to_f32() * tensor.scales[row * (tensor.padded_cols / tensor.group) + col / tensor.group]
 }
 
 /// A weight's rows and values in a row.
-fn Tensors.size(model: Tensors, name: str) -> (u64, u64) fails { tinyasr.tensors.Wrong } {
+fn Tensors.rows_and_cols(model: Tensors, name: str) -> (u64, u64) fails { tinyasr.tensors.Wrong } {
     let .Some(tensor) = model.tensors.get_view_str(name) else { fail tinyasr.tensors.Wrong { why: MISSING_TENSOR } }
     (tensor.rows, tensor.cols)
 }
 
 /// A weight's values as floats, row after row.
-fn Tensors.all(model: Tensors, name: str) -> Vec<f32> fails { tinyasr.tensors.Wrong } {
+fn Tensors.float_values(model: Tensors, name: str) -> Vec<f32> fails { tinyasr.tensors.Wrong } {
     let .Some(tensor) = model.tensors.get_view_str(name) else { fail tinyasr.tensors.Wrong { why: MISSING_TENSOR } }
     let values = Vec.with_capacity<f32>(tensor.rows * tensor.cols)
     if tensor.bits == 0 {
@@ -156,7 +156,7 @@ fn Tensors.all(model: Tensors, name: str) -> Vec<f32> fails { tinyasr.tensors.Wr
         for i in 0..tensor.rows * tensor.cols { values.push(std.f32.from_bits(std.bytes.load_u32_le(bytes, i * 4))) }
     } else if tensor.bits == 4 && tensor.padded_cols % 2 == 1 {
         // rows that begin in the middle of a byte
-        for line in 0..tensor.rows { for col in 0..tensor.cols { values.push(value(tensor, model.file, line, col)) } }
+        for line in 0..tensor.rows { for col in 0..tensor.cols { values.push(float_weight(tensor, model.file, line, col)) } }
     } else {
         let row_bytes = tensor.padded_cols * tensor.bits / 8
         for line in 0..tensor.rows {
@@ -176,8 +176,8 @@ fn Tensors.all(model: Tensors, name: str) -> Vec<f32> fails { tinyasr.tensors.Wr
 }
 
 /// A weight of exactly n values.
-fn Tensors.vec(model: Tensors, name: str, length: u64) -> Vec<f32> fails { tinyasr.tensors.Wrong } {
-    let values = model.all(name)?
+fn Tensors.floats_of_length(model: Tensors, name: str, length: u64) -> Vec<f32> fails { tinyasr.tensors.Wrong } {
+    let values = model.float_values(name)?
     if values.len() != length { fail tinyasr.tensors.Wrong { why: WRONG_SHAPE } }
     values
 }
@@ -190,14 +190,14 @@ fn Tensors.pack_rows(model: Tensors, name: str, outputs: u64, inputs: u64) -> Li
     let file = model.file[0..]
     let group = tensor.group
     if tensor.bits > 0 && tensor.padded_cols == inputs && group % 32 == 0 {
-        let quant = Quant.from_rows(tensor.rows, inputs, group, tensor.bits == 4, file[tensor.at..tensor.at + tensor.rows * inputs * tensor.bits / 8], tensor.scales)
+        let quant = IntMatrix.from_rows(tensor.rows, inputs, group, tensor.bits == 4, file[tensor.at..tensor.at + tensor.rows * inputs * tensor.bits / 8], tensor.scales)
         return Linear { weights: .Int(quant), bias }
     }
     if tensor.bits > 0 && tensor.padded_cols == inputs && group % 16 == 0 {
-        let quant = Quant.new(tensor.rows, inputs, group, tensor.bits == 4, { output: u64, input: u64 => code(tensor, file, output, input) }, { output: u64, group_index: u64 => tensor.scales[output * (inputs / group) + group_index] })
+        let quant = IntMatrix.new(tensor.rows, inputs, group, tensor.bits == 4, { output: u64, input: u64 => integer_weight(tensor, file, output, input) }, { output: u64, group_index: u64 => tensor.scales[output * (inputs / group) + group_index] })
         return Linear { weights: .Int(quant), bias }
     }
-    Linear { weights: .F32(tinyasr.linear.Packed.from_rows(model.all(name)?, tensor.rows, inputs)), bias }
+    Linear { weights: .F32(tinyasr.linear.FloatMatrix.from_rows(model.float_values(name)?, tensor.rows, inputs)), bias }
 }
 
 /// Some rows of `k`.weight and `k`.bias, column p of a row being the file's column `col(p)`. Byte
@@ -205,7 +205,7 @@ fn Tensors.pack_rows(model: Tensors, name: str, outputs: u64, inputs: u64) -> Li
 fn Tensors.pack_picked(model: Tensors, name: str, rows: [u32], inputs: u64, column_of: u64 -> u64) -> Linear fails { tinyasr.tensors.Wrong } {
     let .Some(tensor) = model.tensors.get_view_str("$name.weight") else { fail tinyasr.tensors.Wrong { why: MISSING_TENSOR } }
     if tensor.cols != inputs || inputs == 0 { fail tinyasr.tensors.Wrong { why: WRONG_SHAPE } }
-    let bias = model.vec("$name.bias", tensor.rows)?
+    let bias = model.floats_of_length("$name.bias", tensor.rows)?
     let picked_bias = Vec.with_capacity<f32>(rows.len())
     for row in rows {
         if row.to_u64() >= tensor.rows { fail tinyasr.tensors.Wrong { why: WRONG_SHAPE } }
@@ -216,12 +216,12 @@ fn Tensors.pack_picked(model: Tensors, name: str, rows: [u32], inputs: u64, colu
     if tensor.bits == 8 && tensor.padded_cols == inputs && tensor.group == inputs {
         let cols = Vec.with_capacity<u64>(inputs)
         for input in 0..inputs { cols.push(column_of(input)) }
-        let quant = QuantF.from_rows(file[tensor.at..tensor.at + tensor.rows * inputs], rows, cols, { output: u64 => tensor.scales[rows[output]] })
+        let quant = ByteMatrix.from_rows(file[tensor.at..tensor.at + tensor.rows * inputs], rows, cols, { output: u64 => tensor.scales[rows[output]] })
         return Linear { weights: .Byte(quant), bias: picked_bias }
     }
     let values = Vec.with_capacity<f32>(outputs * inputs)
-    for row in rows { for input in 0..inputs { values.push(value(tensor, file, row.to_u64(), column_of(input))) } }
-    Linear { weights: .F32(tinyasr.linear.Packed.from_rows(values, outputs, inputs)), bias: picked_bias }
+    for row in rows { for input in 0..inputs { values.push(float_weight(tensor, file, row.to_u64(), column_of(input))) } }
+    Linear { weights: .F32(tinyasr.linear.FloatMatrix.from_rows(values, outputs, inputs)), bias: picked_bias }
 }
 
 /// A 3x3 convolution `k` (cout x cin x 3 x 3) over rows laid out tap by tap: column
@@ -230,16 +230,16 @@ fn Tensors.pack_conv(model: Tensors, name: str, channels_out: u64, channels_in: 
     let .Some(tensor) = model.tensors.get_view_str("$name.weight") else { fail tinyasr.tensors.Wrong { why: MISSING_TENSOR } }
     let inputs = 9 * channels_in
     if tensor.rows != channels_out || tensor.cols != inputs { fail tinyasr.tensors.Wrong { why: WRONG_SHAPE } }
-    let bias = model.vec("$name.bias", channels_out)?
+    let bias = model.floats_of_length("$name.bias", channels_out)?
     let file = model.file[0..]
     if tensor.bits > 0 && tensor.padded_cols == inputs && tensor.group == inputs && inputs % 16 == 0 {
-        let quant = Quant.new(channels_out, inputs, inputs, tensor.bits == 4, { output: u64, input: u64 => code(tensor, file, output, (input % channels_in) * 9 + input / channels_in) }, { output: u64, _: u64 => tensor.scales[output] })
+        let quant = IntMatrix.new(channels_out, inputs, inputs, tensor.bits == 4, { output: u64, input: u64 => integer_weight(tensor, file, output, (input % channels_in) * 9 + input / channels_in) }, { output: u64, _: u64 => tensor.scales[output] })
         return Linear { weights: .Int(quant), bias }
     }
     let values = Vec.with_capacity<f32>(channels_out * inputs)
-    for output in 0..channels_out { for input in 0..inputs { values.push(value(tensor, file, output, (input % channels_in) * 9 + input / channels_in)) } }
-    Linear { weights: .F32(tinyasr.linear.Packed.from_rows(values, channels_out, inputs)), bias }
+    for output in 0..channels_out { for input in 0..inputs { values.push(float_weight(tensor, file, output, (input % channels_in) * 9 + input / channels_in)) } }
+    Linear { weights: .F32(tinyasr.linear.FloatMatrix.from_rows(values, channels_out, inputs)), bias }
 }
 
 /// 32 bits read as a signed number.
-fn signed(word: u64) -> i32 { (if word >= 0x8000_0000 { word.to_i64() - 0x1_0000_0000 } else { word.to_i64() }).to_i32() }
+fn as_signed_32(word: u64) -> i32 { (if word >= 0x8000_0000 { word.to_i64() - 0x1_0000_0000 } else { word.to_i64() }).to_i32() }

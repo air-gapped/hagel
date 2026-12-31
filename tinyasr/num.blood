@@ -9,7 +9,7 @@ pub const ROUNDING_OFFSET: f32 = 12582912.0
 
 /// The bits of eight floats.
 @inline(always)
-pub fn bits8(values: simd<f32, 8>) -> simd<i32, 8> {
+pub fn bits_of_floats8(values: simd<f32, 8>) -> simd<i32, 8> {
     let bytes: [u8; 32] = [0u8; 32]
     values.store(mut bytes, 0)
     std.simd.i32x8.load(bytes, 0)
@@ -17,22 +17,22 @@ pub fn bits8(values: simd<f32, 8>) -> simd<i32, 8> {
 
 /// Eight floats from their bits.
 @inline(always)
-pub fn floats8(bits: simd<i32, 8>) -> simd<f32, 8> {
+pub fn floats_of_bits8(bits: simd<i32, 8>) -> simd<f32, 8> {
     let bytes: [u8; 32] = [0u8; 32]
     bits.store(mut bytes, 0)
     std.simd.f32x8.load(bytes, 0)
 }
 
 @inline(always)
-pub fn all8(value: f32) -> simd<f32, 8> { std.simd.f32x8.splat(value) }
+pub fn splat8(value: f32) -> simd<f32, 8> { std.simd.f32x8.splat(value) }
 
 /// Round the product before the sum as in the x86 recognizer. These values feed integer quantization.
 @inline(always)
-pub fn mad8(sum: simd<f32, 8>, x: simd<f32, 8>, y: simd<f32, 8>) -> simd<f32, 8> { sum + x * y }
+pub fn add_product8(sum: simd<f32, 8>, x: simd<f32, 8>, y: simd<f32, 8>) -> simd<f32, 8> { sum + x * y }
 
 @inline(always)
 pub fn abs8(values: simd<f32, 8>) -> simd<f32, 8> {
-    floats8(bits8(values) & std.simd.i32x8.splat(0x7fff_ffff))
+    floats_of_bits8(bits_of_floats8(values) & std.simd.i32x8.splat(0x7fff_ffff))
 }
 
 @inline(always)
@@ -45,43 +45,43 @@ pub fn min8(a: simd<f32, 8>, b: simd<f32, 8>) -> simd<f32, 8> { std.simd.f32x8.s
 @inline(always)
 @overflow(wrap)
 pub fn exp8(x: simd<f32, 8>) -> simd<f32, 8> {
-    let power = min8(max8(x * all8(LOG2_E), all8(-126.0)), all8(126.0))
-    let rounded = (power + all8(ROUNDING_OFFSET)) - all8(ROUNDING_OFFSET)
-    let whole = std.simd.f32x8.select(rounded > power, rounded - all8(1.0), rounded)
+    let power = min8(max8(x * splat8(LOG2_E), splat8(-126.0)), splat8(126.0))
+    let rounded = (power + splat8(ROUNDING_OFFSET)) - splat8(ROUNDING_OFFSET)
+    let whole = std.simd.f32x8.select(rounded > power, rounded - splat8(1.0), rounded)
     let fraction = power - whole
-    let mantissa = mad8(all8(1.0), fraction, mad8(all8(0.6931472), fraction, mad8(all8(0.2402265), fraction, mad8(all8(0.05550411), fraction, mad8(all8(0.009618129), fraction, all8(0.001333355))))))
-    let exponent = bits8(whole + all8(127.0) + all8(8388608.0)) - std.simd.i32x8.splat(0x4b00_0000)
-    floats8(exponent << std.simd.i32x8.splat(23)) * mantissa
+    let mantissa = add_product8(splat8(1.0), fraction, add_product8(splat8(0.6931472), fraction, add_product8(splat8(0.2402265), fraction, add_product8(splat8(0.05550411), fraction, add_product8(splat8(0.009618129), fraction, splat8(0.001333355))))))
+    let exponent = bits_of_floats8(whole + splat8(127.0) + splat8(8388608.0)) - std.simd.i32x8.splat(0x4b00_0000)
+    floats_of_bits8(exponent << std.simd.i32x8.splat(23)) * mantissa
 }
 
 @inline(always)
-pub fn sigmoid8(x: simd<f32, 8>) -> simd<f32, 8> { all8(1.0) / (all8(1.0) + exp8(-x)) }
+pub fn sigmoid8(x: simd<f32, 8>) -> simd<f32, 8> { splat8(1.0) / (splat8(1.0) + exp8(-x)) }
 
 @inline(always)
 pub fn tanh8(x: simd<f32, 8>) -> simd<f32, 8> {
-    all8(1.0) - all8(2.0) / (exp8(all8(2.0) * x) + all8(1.0))
+    splat8(1.0) - splat8(2.0) / (exp8(splat8(2.0) * x) + splat8(1.0))
 }
 
 /// ln(1 + exp(x)) using the x86 recognizer's odd series for ln.
 /// With 1 <= v <= 2 the exponent is either 0 or 1.
 @inline(always)
 pub fn softplus8(x: simd<f32, 8>) -> simd<f32, 8> {
-    let one_plus_exp = all8(1.0) + exp8(-abs8(x))
-    let above_root2 = one_plus_exp >= all8(1.41421356)
-    let mantissa = std.simd.f32x8.select(above_root2, one_plus_exp * all8(0.5), one_plus_exp)
-    let ratio = (mantissa - all8(1.0)) / (mantissa + all8(1.0))
+    let one_plus_exp = splat8(1.0) + exp8(-abs8(x))
+    let above_root2 = one_plus_exp >= splat8(1.41421356)
+    let mantissa = std.simd.f32x8.select(above_root2, one_plus_exp * splat8(0.5), one_plus_exp)
+    let ratio = (mantissa - splat8(1.0)) / (mantissa + splat8(1.0))
     let square = ratio * ratio
-    let series = all8(2.0) + square * (all8(0.6666667) + square * (all8(0.4) + square * (all8(0.2857143) + square * (all8(0.2222222) + square * all8(0.1818182)))))
-    let log = std.simd.f32x8.select(above_root2, all8(0.69314718), all8(0.0)) + ratio * series
-    max8(x, all8(0.0)) + log
+    let series = splat8(2.0) + square * (splat8(0.6666667) + square * (splat8(0.4) + square * (splat8(0.2857143) + square * (splat8(0.2222222) + square * splat8(0.1818182)))))
+    let log = std.simd.f32x8.select(above_root2, splat8(0.69314718), splat8(0.0)) + ratio * series
+    max8(x, splat8(0.0)) + log
 }
 
-pub fn exp(x: f32) -> f32 { exp8(all8(x)).lane(0) }
-pub fn sigmoid(x: f32) -> f32 { sigmoid8(all8(x)).lane(0) }
+pub fn exp(x: f32) -> f32 { exp8(splat8(x)).lane(0) }
+pub fn sigmoid(x: f32) -> f32 { sigmoid8(splat8(x)).lane(0) }
 
 /// Every value of `x` through `f`, eight at a time (the last ones padded with zeros).
 @inline(always)
-pub fn map8(mut values: [f32], curve: simd<f32, 8> -> simd<f32, 8>) {
+pub fn map_each(mut values: [f32], curve: simd<f32, 8> -> simd<f32, 8>) {
     let count = values.len()
     let padded: [f32; 8] = [0.0f32; 8]
     let at: u64 = 0
@@ -102,9 +102,9 @@ pub fn map8(mut values: [f32], curve: simd<f32, 8> -> simd<f32, 8>) {
 /// softplus(v - shift) - 0.08 v - c, in place.
 @inline(never)
 pub fn swoosh(mut values: [f32], shift: f32, offset: f32) {
-    let shift8 = all8(shift)
-    let offset8 = all8(offset)
-    map8(mut values, { v => softplus8(v - shift8) - all8(0.08) * v - offset8 })
+    let shift8 = splat8(shift)
+    let offset8 = splat8(offset)
+    map_each(mut values, { v => softplus8(v - shift8) - splat8(0.08) * v - offset8 })
 }
 
 pub fn swoosh_l(mut values: [f32]) { swoosh(mut values, 4.0, 0.035) }
@@ -113,41 +113,41 @@ pub fn swoosh_r(mut values: [f32]) { swoosh(mut values, 1.0, 0.3132617) }
 /// 0.25 softplus(4 v - 1) - 0.08 v - 0.07831542, in place.
 @inline(never)
 pub fn swash(mut values: [f32]) {
-    map8(mut values, { v => all8(0.25) * softplus8(all8(4.0) * v - all8(1.0)) - all8(0.08) * v - all8(0.07831542) })
+    map_each(mut values, { v => splat8(0.25) * softplus8(splat8(4.0) * v - splat8(1.0)) - splat8(0.08) * v - splat8(0.07831542) })
 }
 
 /// v sigmoid(v), in place.
 @inline(never)
-pub fn silu(mut values: [f32]) { map8(mut values, { v => v * sigmoid8(v) }) }
+pub fn silu(mut values: [f32]) { map_each(mut values, { v => v * sigmoid8(v) }) }
 
 @inline(never)
-pub fn sigmoids(mut values: [f32]) { map8(mut values, { v => sigmoid8(v) }) }
+pub fn sigmoid_each(mut values: [f32]) { map_each(mut values, { v => sigmoid8(v) }) }
 
 @inline(never)
-pub fn tanhs(mut values: [f32]) { map8(mut values, { v => tanh8(v) }) }
+pub fn tanh_each(mut values: [f32]) { map_each(mut values, { v => tanh8(v) }) }
 
 /// e^(v - m), in place.
 @inline(never)
-pub fn exps(mut values: [f32], shift: f32) {
-    let shift8 = all8(shift)
-    map8(mut values, { v => exp8(v - shift8) })
+pub fn exp_shifted_each(mut values: [f32], shift: f32) {
+    let shift8 = splat8(shift)
+    map_each(mut values, { v => exp8(v - shift8) })
 }
 
 /// x *= s.
 @inline(never)
 pub fn scale(mut values: [f32], factor: f32) {
-    let factor8 = all8(factor)
-    map8(mut values, { value => value * factor8 })
+    let factor8 = splat8(factor)
+    map_each(mut values, { value => value * factor8 })
 }
 
 /// y += a * x.
 @inline(always)
-pub fn axpy1(mut sums: [f32], factor: f32, values: [f32]) {
+pub fn add_scaled(mut sums: [f32], factor: f32, values: [f32]) {
     let count = if values.len() < sums.len() { values.len() } else { sums.len() }
-    let factor8 = all8(factor)
+    let factor8 = splat8(factor)
     let at: u64 = 0
     while at + 8 <= count {
-        mad8(std.simd.f32x8.load_slice(sums, at), factor8, std.simd.f32x8.load_slice(values, at)).store_slice(mut sums, at)
+        add_product8(std.simd.f32x8.load_slice(sums, at), factor8, std.simd.f32x8.load_slice(values, at)).store_slice(mut sums, at)
         at += 8
     }
     while at < count {
@@ -160,7 +160,7 @@ pub fn axpy1(mut sums: [f32], factor: f32, values: [f32]) {
 @inline(never)
 pub fn largest(values: [f32]) -> f32 {
     let count = values.len()
-    let best8 = all8(-std.f32.MAX)
+    let best8 = splat8(-std.f32.MAX)
     let at: u64 = 0
     while at + 8 <= count {
         best8 = max8(std.simd.f32x8.load_slice(values, at), best8)
@@ -178,9 +178,9 @@ pub fn largest(values: [f32]) -> f32 {
 
 /// The sum of the values, eight sums side by side (the order decides the last bits).
 @inline(never)
-pub fn total(values: [f32]) -> f32 {
+pub fn sum_in_lanes(values: [f32]) -> f32 {
     let whole = values.len() / 8 * 8
-    let sums = all8(0.0)
+    let sums = splat8(0.0)
     let at: u64 = 0
     while at < whole {
         sums = sums + std.simd.f32x8.load_slice(values, at)
@@ -188,18 +188,18 @@ pub fn total(values: [f32]) -> f32 {
     }
     let lanes = sums.to_array()
     for at in whole..values.len() { lanes[at - whole] += values[at] }
-    ordered(lanes)
+    sum_in_order(lanes)
 }
 
-pub fn ordered(values: [f32]) -> f32 {
+pub fn sum_in_order(values: [f32]) -> f32 {
     let sum: f32 = 0.0
     for value in values { sum += value }
     sum
 }
 
 /// Eight independent accumulators as in the two x86 encoder norms.
-pub fn squares(values: [f32], bias: [f32]) -> f32 {
-    let sums = all8(0.0)
+pub fn squared_distance(values: [f32], bias: [f32]) -> f32 {
+    let sums = splat8(0.0)
     let whole = values.len() / 8 * 8
     for i in 0..whole / 8 {
         let centered = std.simd.f32x8.load_slice(values, i * 8)
@@ -211,13 +211,13 @@ pub fn squares(values: [f32], bias: [f32]) -> f32 {
         let centered = if bias.len() > 0 { values[i] - bias[i] } else { values[i] }
         lanes[i - whole] += centered * centered
     }
-    ordered(lanes)
+    sum_in_order(lanes)
 }
 
 /// Match the x86 logf rounding on positive normal inputs. An ulp in a
 /// mel band can change an integer activation and the rest of the search.
 /// Reduce to 16 intervals around 1, then approximate ln(1 + r) to degree 4.
-pub fn log(x: f32) -> f32 {
+pub fn log_as_x86(x: f32) -> f32 {
     let bits = x.to_bits().to_i64()
     let exponent = (bits - 0x3f330000) >> 23
     let mantissa_bits = (bits - exponent * 0x800000).to_u32()
@@ -233,15 +233,15 @@ pub fn log(x: f32) -> f32 {
 /// ln(sum of e^v), with the largest v.
 pub fn log_sum_exp(values: [f32], peak: f32) -> f32 {
     let powers: Vec<f32> = values.to_vec()
-    exps(mut powers, peak)
-    peak + log(ordered(powers))
+    exp_shifted_each(mut powers, peak)
+    peak + log_as_x86(sum_in_order(powers))
 }
 
 /// Turns the values into e^v / sum of e^v.
 @inline(never)
 pub fn softmax(mut values: [f32]) {
-    exps(mut values, largest(values))
-    scale(mut values, 1.0 / total(values))
+    exp_shifted_each(mut values, largest(values))
+    scale(mut values, 1.0 / sum_in_lanes(values))
 }
 
 /// x (rows x cols) turned over: cols x rows.
@@ -268,7 +268,7 @@ test "exp stays close to the exact value" {
 pub fn append(mut target: Vec<f32>, values: [f32]) { target.append_copy(values.to_vec()) }
 
 /// x *= y, value by value.
-pub fn times(mut values: [f32], factors: [f32]) {
+pub fn multiply_each(mut values: [f32], factors: [f32]) {
     let count = if factors.len() < values.len() { factors.len() } else { values.len() }
     let at: u64 = 0
     while at + 8 <= count {
@@ -282,8 +282,8 @@ pub fn times(mut values: [f32], factors: [f32]) {
 }
 
 test "the product rounds before adding the bias" {
-    let just_above_one = all8(1.00000011920928955078125)
-    assert mad8(all8(-1.0000002384185791015625), just_above_one, just_above_one).lane(0) == 0.0
+    let just_above_one = splat8(1.00000011920928955078125)
+    assert add_product8(splat8(-1.0000002384185791015625), just_above_one, just_above_one).lane(0) == 0.0
 }
 
 test "swash at the origin follows the x86 softplus polynomial" {
@@ -294,5 +294,5 @@ test "swash at the origin follows the x86 softplus polynomial" {
 
 test "attention adds the short last row to the same eight lanes" {
     let values = [100000000.0f32, -100000000.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32]
-    assert total(values) == 0.0
+    assert sum_in_lanes(values) == 0.0
 }

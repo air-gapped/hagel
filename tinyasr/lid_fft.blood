@@ -2,7 +2,7 @@
 // The order of the 16 x 5 x 5 FFT matters before integer quantisation.
 namespace tinyasr
 
-fn fft5(mut re: [f32], mut im: [f32]) {
+fn fft_5(mut re: [f32], mut im: [f32]) {
     let (cos1, cos2) = (0.309017f32, -0.809017f32)
     let (sin1, sin2) = (0.9510565f32, 0.58778524f32)
     let (sum14_re, sum14_im) = (re[1] + re[4], im[1] + im[4])
@@ -23,7 +23,7 @@ fn fft5(mut re: [f32], mut im: [f32]) {
     re[3] = mean2_re - turned2_re; im[3] = mean2_im - turned2_im
 }
 
-fn power400(samples: [f32], center: u64, twiddles: [(f32, f32)], hann: [f32], mut out: [f32]) {
+fn power_spectrum_400(samples: [f32], center: u64, twiddles: [(f32, f32)], hann: [f32], mut out: [f32]) {
     let bit_reversed = [0u64, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15]
     let (columns_re, columns_im) = ([0.0f32;400], [0.0f32;400])
     for column in 0..25u64 {
@@ -63,7 +63,7 @@ fn power400(samples: [f32], center: u64, twiddles: [(f32, f32)], hann: [f32], mu
                 re[row] = columns_re[source * 25 + row * 5 + inner]
                 im[row] = columns_im[source * 25 + row * 5 + inner]
             }
-            fft5(mut re, mut im)
+            fft_5(mut re, mut im)
             for outer in 0..5u64 {
                 let (cos, sin) = twiddles[outer * inner * 16]
                 grid_re[outer * 5 + inner] = re[outer] * cos - im[outer] * sin
@@ -71,7 +71,7 @@ fn power400(samples: [f32], center: u64, twiddles: [(f32, f32)], hann: [f32], mu
             }
         }
         for outer in 0..5u64 {
-            fft5(mut grid_re[outer * 5..outer * 5 + 5], mut grid_im[outer * 5..outer * 5 + 5])
+            fft_5(mut grid_re[outer * 5..outer * 5 + 5], mut grid_im[outer * 5..outer * 5 + 5])
             for row in 0..5u64 {
                 let bin = 16 * (5 * row + outer) + source
                 let cell = outer * 5 + row
@@ -102,8 +102,8 @@ fn Finder.features(finder: Finder, samples: [f32], frames: u64) -> Vec<f32> {
     let audio = Vec.filled<f32>(frames * 160, 0.0)
     hagel.copy(mut audio[..samples.len()], samples)
     let power = Vec.filled<f32>(frames * 201, 0.0)
-    for frame in 0..frames { power400(audio, frame * 160, twiddles, hann, mut power[frame * 201..(frame + 1) * 201]) }
-    let mel = finder.mel.times([], power, frames, [])
+    for frame in 0..frames { power_spectrum_400(audio, frame * 160, twiddles, hann, mut power[frame * 201..(frame + 1) * 201]) }
+    let mel = finder.mel.apply_here([], power, frames, [])
     for i in 0..mel.len() { mel[i] = lid_log(mel[i].max(1e-10)) * 0.43429448 }
     let floor = tinyasr.num.largest(mel) - 8.0
     for i in 0..mel.len() { mel[i] = (mel[i].max(floor) + 4.0) * 0.25 }

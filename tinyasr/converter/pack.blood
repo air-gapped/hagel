@@ -6,7 +6,7 @@ const PANEL_WIDTH: u64 = 16
 /// Integer weights with one scale per `group` weights of a row, in panels of 16 outputs. A 64 byte
 /// step holds 16 outputs x 4 weights (bytes, plus 128), or 16 outputs x 8 weights (4 bits each,
 /// plus 8: the first four in the low halves, the others in the high ones).
-struct Quant {
+struct IntMatrix {
     outputs: u64
     inputs: u64
     group: u64
@@ -18,14 +18,14 @@ struct Quant {
 /// Which weight of a group is byte `c` of its word `w`. Activations are packed eight floats at a
 /// time, so inside each whole run of 32 the bytes of a word are 8 apart.
 @inline(always)
-fn place_of(word: u64, byte: u64, group: u64) -> u64 {
+fn weight_in_group(word: u64, byte: u64, group: u64) -> u64 {
     let run = word / 8 * 32
     if run + 32 <= group { run + byte * 8 + word % 8 } else { word * 4 + byte }
 }
 
 /// `code(j, p)`: the weight of input p for output j, in -8..8 or -128..128; `scale(j, g)`: of its
 /// group g.
-fn Quant.new(outputs: u64, inputs: u64, group: u64, four_bit: bool, code: (u64, u64) -> i32, scale: (u64, u64) -> f32) -> Quant {
+fn IntMatrix.new(outputs: u64, inputs: u64, group: u64, four_bit: bool, code: (u64, u64) -> i32, scale: (u64, u64) -> f32) -> IntMatrix {
     let panels = (outputs + PANEL_WIDTH - 1) / PANEL_WIDTH
     let groups = inputs / group
     let weights_per_step: u64 = if four_bit { 8 } else { 4 }
@@ -38,7 +38,7 @@ fn Quant.new(outputs: u64, inputs: u64, group: u64, four_bit: bool, code: (u64, 
             scales[(panel * groups + group_index) * PANEL_WIDTH + lane] = scale(output, group_index)
             for word in 0..group / 4 {
                 for byte in 0..4 {
-                    let weight = code(output, group_index * group + place_of(word, byte, group))
+                    let weight = code(output, group_index * group + weight_in_group(word, byte, group))
                     let row_word = group_index * group / 4 + word
                     if four_bit {
                         let byte_at = (panel * (inputs / 8) + row_word / 2) * 64 + lane * 4 + byte
@@ -52,12 +52,12 @@ fn Quant.new(outputs: u64, inputs: u64, group: u64, four_bit: bool, code: (u64, 
             }
         }
     }
-    Quant { outputs, inputs, group, four_bit, weights, scales }
+    IntMatrix { outputs, inputs, group, four_bit, weights, scales }
 }
 
 /// The same from the bytes of a file, row after row, when every group is whole runs of 32: there the
 /// four weights of a word are 4 bytes apart (4 bits) or 8 (bytes), and only change places.
-fn Quant.from_rows(outputs: u64, inputs: u64, group: u64, four_bit: bool, rows: [u8], row_scales: [f32]) -> Quant {
+fn IntMatrix.from_rows(outputs: u64, inputs: u64, group: u64, four_bit: bool, rows: [u8], row_scales: [f32]) -> IntMatrix {
     let panels = (outputs + PANEL_WIDTH - 1) / PANEL_WIDTH
     let groups = inputs / group
     // bytes of a row, and of a run
@@ -71,15 +71,15 @@ fn Quant.from_rows(outputs: u64, inputs: u64, group: u64, four_bit: bool, rows: 
         let output_at = output / PANEL_WIDTH * row_bytes * PANEL_WIDTH + output % PANEL_WIDTH * 4
         for run_index in 0..inputs / 32 {
             let step_at = output_at + run_index * run_bytes * PANEL_WIDTH
-            if four_bit { turn16(row, run_index * 16, mut weights, step_at) } else { turn32(row, run_index * 32, mut weights, step_at) }
+            if four_bit { transpose_16_bytes(row, run_index * 16, mut weights, step_at) } else { transpose_32_bytes(row, run_index * 32, mut weights, step_at) }
         }
     }
-    Quant { outputs, inputs, group, four_bit, weights, scales }
+    IntMatrix { outputs, inputs, group, four_bit, weights, scales }
 }
 
 /// 16 bytes of `x`, those 4 apart side by side, to four steps of `w`.
 @inline(always)
-fn turn16(row: [u8], at: u64, mut weights: [u8], step_at: u64) {
+fn transpose_16_bytes(row: [u8], at: u64, mut weights: [u8], step_at: u64) {
     let order = std.simd.u8x16.from_array([0u8, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15])
     let turned: [u8; 16] = [0u8; 16]
     std.simd.u8x16.swizzle(std.simd.u8x16.load(row, at), order).store(mut turned, 0)
@@ -88,7 +88,7 @@ fn turn16(row: [u8], at: u64, mut weights: [u8], step_at: u64) {
 
 /// 32 bytes, those 8 apart side by side, plus 128, to eight steps.
 @inline(always)
-fn turn32(row: [u8], at: u64, mut weights: [u8], step_at: u64) {
+fn transpose_32_bytes(row: [u8], at: u64, mut weights: [u8], step_at: u64) {
     let order = std.simd.u8x16.from_array([0u8, 8, 1, 9, 2, 10, 3, 11, 4, 12, 5, 13, 6, 14, 7, 15])
     let sign_flip = std.simd.u8x16.splat(128)
     let first: [u8; 16] = [0u8; 16]
@@ -100,7 +100,7 @@ fn turn32(row: [u8], at: u64, mut weights: [u8], step_at: u64) {
 
 /// Byte weights with one scale per output, in panels of 16 outputs. The scale is applied to the
 /// sum for a few rows (decoding), to the weights for many.
-struct QuantF {
+struct ByteMatrix {
     outputs: u64
     inputs: u64
     weights: Vec<u8>
@@ -109,7 +109,7 @@ struct QuantF {
 
 /// The same from the bytes of a file, row after row: output j is its row `rows[j]`, input p its column
 /// `cols[p]`.
-fn QuantF.from_rows(file: [u8], rows: [u32], cols: [u64], scale: u64 -> f32) -> QuantF {
+fn ByteMatrix.from_rows(file: [u8], rows: [u32], cols: [u64], scale: u64 -> f32) -> ByteMatrix {
     let outputs = rows.len()
     let inputs = cols.len()
     let weights = Vec.filled<u8>((outputs + PANEL_WIDTH - 1) / PANEL_WIDTH * inputs * PANEL_WIDTH, 0)
@@ -120,13 +120,13 @@ fn QuantF.from_rows(file: [u8], rows: [u32], cols: [u64], scale: u64 -> f32) -> 
         for input in 0..inputs { weights[output_at + input * PANEL_WIDTH] = row[cols[input]] }
         scales[output] = scale(output)
     }
-    QuantF { outputs, inputs, weights, scales }
+    ByteMatrix { outputs, inputs, weights, scales }
 }
 
 enum Weight {
-    F32(tinyasr.linear.Packed)
-    Int(Quant)
-    Byte(QuantF)
+    F32(tinyasr.linear.FloatMatrix)
+    Int(IntMatrix)
+    Byte(ByteMatrix)
 }
 
 struct Linear {

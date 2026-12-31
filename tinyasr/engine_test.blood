@@ -27,8 +27,8 @@ test "the model lists each language once and stops between layers" {
         assert codes.len() == 75
         for route in engine.routes {
             if route.code == "en" { assert engine.models[route.model].langs[1].code == "ru" }
-            if route.code == "en" || route.code == "es" { assert engine.models[route.model].has_head() }
-            if route.code == "sv" { assert !engine.models[route.model].has_head() }
+            if route.code == "en" || route.code == "es" { assert engine.models[route.model].has_end_head() }
+            if route.code == "sv" { assert !engine.models[route.model].has_end_head() }
             if route.code == "bn" { assert engine.models[route.model].langs[0].code == "gu" }
         }
         for i in 0..codes.len() {
@@ -48,44 +48,44 @@ test "the model lists each language once and stops between layers" {
 
 test "the final speech frame is complete and followed by 800 ms of silence" {
     let sound = Vec.filled<f32>(641, 1.0)
-    let input = padded(sound, [0u64, 1u64])
+    let input = join_frames_and_quiet(sound, [0u64, 1u64])
     assert input.len() == 1280 + 12800
     assert input[640] == 1.0
     assert input[641] == 0.0
-    assert padded(sound[..640], [0u64]).len() == 640 + 12800
+    assert join_frames_and_quiet(sound[..640], [0u64]).len() == 640 + 12800
 }
 
 test "long quiet stretches keep their edges and the original frame numbers" {
     let mask = Vec.filled<bool>(80, false)
     mask[30] = true
     mask[75] = true
-    let frames = kept(80, mask)
+    let frames = frames_to_decode(80, mask)
     assert frames[0] == 5
     assert frames[25] == 30
     assert frames[45] == 50
     assert frames[46] == 55
     assert frames[frames.len() - 1] == 79
-    assert kept(80, []).len() == 80
+    assert frames_to_decode(80, []).len() == 80
 }
 
 test "the end head needs 240 ms quiet with another 240 ms of lookahead" {
     let speech = Vec.filled<bool>(25, false)
     speech[0] = true
     speech[12] = true
-    assert pause(speech, 0) == 19
-    assert pause(speech[..7], 0) == 7
-    assert pause(speech[..6], 0) == 0
+    assert frame_after_pause(speech, 0) == 19
+    assert frame_after_pause(speech[..7], 0) == 7
+    assert frame_after_pause(speech[..6], 0) == 0
 }
 
 test "the limit starts at the first voice and three seconds of quiet ends a sentence" {
     let speech = Vec.filled<bool>(580, true)
     for i in 0..50 { speech[i] = false }
-    assert boundary(speech, speech.len()) == (550u64, false)
+    assert piece_end(speech, speech.len()) == (550u64, false)
     for i in 90..164 { speech[i] = false }
-    assert boundary(speech, speech.len()) == (550u64, false)
+    assert piece_end(speech, speech.len()) == (550u64, false)
     speech[164] = false
-    assert boundary(speech, speech.len()) == (165u64, true)
-    assert boundary([], 600) == (600u64, false)
+    assert piece_end(speech, speech.len()) == (165u64, true)
+    assert piece_end([], 600) == (600u64, false)
 }
 
 test "the last sentence takes priority over a longer gap at the time limit" {
@@ -96,8 +96,8 @@ test "the last sentence takes priority over a longer gap at the time limit" {
         tinyasr.model.Token { id: 2, frame: 20 },
         tinyasr.model.Token { id: 3, frame: 60 },
     ]
-    let words = tinyasr.text.words(["▁One", ".", "▁Two", "▁three"], tokens, 0.0)
-    assert split(words, lang) == (1u64, 15u64, 25u64)
+    let words = tinyasr.text.join_pieces(["▁One", ".", "▁Two", "▁three"], tokens, 0.0)
+    assert split_at_sentence_or_gap(words, lang) == (1u64, 15u64, 25u64)
     words[0].text = "One"
-    assert split(words, lang) == (2u64, 40u64, 100u64)
+    assert split_at_sentence_or_gap(words, lang) == (2u64, 40u64, 100u64)
 }

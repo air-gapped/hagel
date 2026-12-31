@@ -4,47 +4,47 @@ namespace tinyasr
 
 const WIDTH: u64 = 384
 const LABELS: u64 = 79
-struct Norm { scale: Vec<f32>, bias: Vec<f32> }
-struct Block {
-    first_norm: Norm, queries: tinyasr.linear.Linear, keys: tinyasr.linear.Linear, values: tinyasr.linear.Linear,
-    output: tinyasr.linear.Linear, second_norm: Norm, widen: tinyasr.linear.Linear, narrow: tinyasr.linear.Linear
+struct LayerNorm { scale: Vec<f32>, bias: Vec<f32> }
+struct TransformerBlock {
+    first_norm: LayerNorm, queries: tinyasr.linear.Linear, keys: tinyasr.linear.Linear, values: tinyasr.linear.Linear,
+    output: tinyasr.linear.Linear, second_norm: LayerNorm, widen: tinyasr.linear.Linear, narrow: tinyasr.linear.Linear
 }
 struct Finder {
-    labels: Vec<str>, weights: Vec<u8>, mel: tinyasr.linear.Packed,
-    front: tinyasr.linear.Linear, stride: tinyasr.linear.Linear, layers: Vec<Block>,
-    last_norm: Norm, pool_weights: Vec<f32>, pool_bias: f32, pooled_norm: Norm, head: tinyasr.linear.Linear
+    labels: Vec<str>, weights: Vec<u8>, mel: tinyasr.linear.FloatMatrix,
+    front: tinyasr.linear.Linear, stride: tinyasr.linear.Linear, layers: Vec<TransformerBlock>,
+    last_norm: LayerNorm, pool_weights: Vec<f32>, pool_bias: f32, pooled_norm: LayerNorm, head: tinyasr.linear.Linear
 }
 
-struct Loader { reader: tinyasr.tensors.Reader, weights: Vec<u8> }
+struct ModelReader { reader: tinyasr.tensors.Reader, weights: Vec<u8> }
 
-fn Loader.floats(mut loader: Loader, file: [u8], count: u64) -> Vec<f32> fails { tinyasr.tensors.Wrong } {
+fn ModelReader.floats(mut loader: ModelReader, file: [u8], count: u64) -> Vec<f32> fails { tinyasr.tensors.Wrong } {
     let start = loader.reader.take(file, count * 4)?
     let values = Vec.with_capacity<f32>(count)
     for i in 0..count { values.push(hagel.real(file, start + i * 4)) }
     values
 }
 
-fn Loader.shape(mut loader: Loader, file: [u8], rows: u64, columns: u64, group: u64) fails { tinyasr.tensors.Wrong } {
+fn ModelReader.expect_shape(mut loader: ModelReader, file: [u8], rows: u64, columns: u64, group: u64) fails { tinyasr.tensors.Wrong } {
     let kind = loader.reader.byte(file)?
     if loader.reader.word(file)? != rows || loader.reader.word(file)? != columns || (if group == 0 { kind != 0 } else { kind != 1 || loader.reader.word(file)? != group }) {
-        fail tinyasr.tensors.shape()
+        fail tinyasr.tensors.wrong_shape()
     }
 }
 
-fn Loader.vector(mut loader: Loader, file: [u8], length: u64) -> Vec<f32> fails { tinyasr.tensors.Wrong } {
-    loader.shape(file, length, 1, 0)?
+fn ModelReader.vector(mut loader: ModelReader, file: [u8], length: u64) -> Vec<f32> fails { tinyasr.tensors.Wrong } {
+    loader.expect_shape(file, length, 1, 0)?
     loader.floats(file, length)?
 }
 
-fn Loader.norm(mut loader: Loader, file: [u8]) -> Norm fails { tinyasr.tensors.Wrong } {
-    Norm { scale: loader.vector(file, WIDTH)?, bias: loader.vector(file, WIDTH)? }
+fn ModelReader.norm(mut loader: ModelReader, file: [u8]) -> LayerNorm fails { tinyasr.tensors.Wrong } {
+    LayerNorm { scale: loader.vector(file, WIDTH)?, bias: loader.vector(file, WIDTH)? }
 }
 
 // Reorder groups of 32 for Quant.tile. Four successive pairs of nibbles
 // go in separate panels, with four bytes per output in each panel.
-fn Loader.linear(mut loader: Loader, file: [u8], outputs: u64, inputs: u64, bias: bool = true, scale: f32 = 1.0) -> tinyasr.linear.Linear fails { tinyasr.tensors.Wrong } {
+fn ModelReader.linear(mut loader: ModelReader, file: [u8], outputs: u64, inputs: u64, bias: bool = true, scale: f32 = 1.0) -> tinyasr.linear.Linear fails { tinyasr.tensors.Wrong } {
     let group = if inputs == 240 { 240u64 } else { 32u64 }
-    loader.shape(file, outputs, inputs, group)?
+    loader.expect_shape(file, outputs, inputs, group)?
     let groups = inputs / group
     let file_scales = loader.reader.take(file, outputs * groups * 2)?
     let file_weights = loader.reader.take(file, outputs * inputs / 2)?
@@ -79,12 +79,12 @@ fn Loader.linear(mut loader: Loader, file: [u8], outputs: u64, inputs: u64, bias
     }
     let bias_at = loader.weights.len()
     if bias { for value in loader.vector(file, outputs)? { loader.weights.push_u32_le((value * scale).to_bits()) } }
-    let quant = tinyasr.linear.Quant { outputs, inputs, group, four_bit: true, weights_at, scales_at }
+    let quant = tinyasr.linear.IntMatrix { outputs, inputs, group, four_bit: true, weights_at, scales_at }
     tinyasr.linear.Linear { weight: .Int(quant), bias: tinyasr.tensors.Vector { at: bias_at, length: if bias { outputs } else { 0 } } }
 }
 
 fn Finder.load(file: [u8]) -> Finder fails { tinyasr.tensors.Wrong } {
-    let loader = Loader { reader: tinyasr.tensors.Reader { at: 0 }, weights: Vec.with_capacity<u8>(5_000_000) }
+    let loader = ModelReader { reader: tinyasr.tensors.Reader { at: 0 }, weights: Vec.with_capacity<u8>(5_000_000) }
     for expected in [0x44494c54u64, 1, 80, WIDTH, 6, 4, LABELS, 1536, 1536, 1536, 1536] {
         if loader.reader.word(file)? != expected { fail tinyasr.tensors.Wrong { why: "expected the pinned TinyLID v1 model" } }
     }
@@ -92,22 +92,22 @@ fn Finder.load(file: [u8]) -> Finder fails { tinyasr.tensors.Wrong } {
     for _ in 0..LABELS {
         let length = loader.reader.byte(file)?
         let start = loader.reader.take(file, length)?
-        let code = std.text.from_utf8_slice(file[start..start + length]) catch { _ => fail tinyasr.tensors.shape() }
+        let code = std.text.from_utf8_slice(file[start..start + length]) catch { _ => fail tinyasr.tensors.wrong_shape() }
         let language = std.text.split(code, "\0")[0]
         labels.push(if language == "kmr" { "ku" } else { language.clone() })
     }
-    let mel = tinyasr.linear.Packed.from_rows(loader.floats(file, 80 * 201)?, 80, 201)
+    let mel = tinyasr.linear.FloatMatrix.from_rows(loader.floats(file, 80 * 201)?, 80, 201)
     let front = loader.linear(file, WIDTH, 240)?
     let stride = loader.linear(file, WIDTH, 3 * WIDTH)?
-    let layers: Vec<Block> = []
+    let layers: Vec<TransformerBlock> = []
     for _ in 0..4 {
-        layers.push(Block {
+        layers.push(TransformerBlock {
             first_norm: loader.norm(file)?, queries: loader.linear(file, WIDTH, WIDTH, true, 0.125)?, keys: loader.linear(file, WIDTH, WIDTH, false)?, values: loader.linear(file, WIDTH, WIDTH)?,
             output: loader.linear(file, WIDTH, WIDTH)?, second_norm: loader.norm(file)?, widen: loader.linear(file, 1536, WIDTH)?, narrow: loader.linear(file, WIDTH, 1536)?
         })
     }
     let last_norm = loader.norm(file)?
-    loader.shape(file, 1, WIDTH, 32)?
+    loader.expect_shape(file, 1, WIDTH, 32)?
     let scales_at = loader.reader.take(file, WIDTH / 16)?
     let weights_at = loader.reader.take(file, WIDTH / 2)?
     let pool_weights: Vec<f32> = []
@@ -119,15 +119,15 @@ fn Finder.load(file: [u8]) -> Finder fails { tinyasr.tensors.Wrong } {
     let pool_bias = loader.vector(file, 1)?[0]
     let pooled_norm = loader.norm(file)?
     let head = loader.linear(file, LABELS, WIDTH)?
-    if loader.reader.at != file.len() { fail tinyasr.tensors.shape() }
+    if loader.reader.at != file.len() { fail tinyasr.tensors.wrong_shape() }
     Finder { labels, weights: loader.weights, mel, front, stride, layers, last_norm, pool_weights, pool_bias, pooled_norm, head }
 }
 
-fn Norm.apply(norm: Norm, mut rows: [f32]) {
+fn LayerNorm.apply(norm: LayerNorm, mut rows: [f32]) {
     let factor = 1.0f32 / WIDTH.to_f32()
     for row in 0..rows.len() / WIDTH {
         let start = row * WIDTH
-        let mean = tinyasr.num.ordered(rows[start..start + WIDTH]) * factor
+        let mean = tinyasr.num.sum_in_order(rows[start..start + WIDTH]) * factor
         let sum = 0.0f32
         for i in start..start + WIDTH {
             rows[i] -= mean
@@ -139,10 +139,10 @@ fn Norm.apply(norm: Norm, mut rows: [f32]) {
 }
 
 // Limit the score matrix to 64 rows per head, even for 30 seconds.
-fn attention(queries: [f32], keys: [f32], values: [f32], frames: u64) -> Vec<f32> needs { std.tasks.Tasks } {
+fn multi_head_attention(queries: [f32], keys: [f32], values: [f32], frames: u64) -> Vec<f32> needs { std.tasks.Tasks } {
     let heads = std.tasks.par_map_dynamic([0u64, 64, 128, 192, 256, 320], 1) { head_at =>
-        let keys = tinyasr.linear.Packed.from_rows_at(keys, WIDTH, head_at, frames, 64)
-        let values = tinyasr.linear.Packed.from_cols_at(values, WIDTH, head_at, frames, 64)
+        let key_rows = tinyasr.linear.FloatMatrix.from_rows_at(keys, WIDTH, head_at, frames, 64)
+        let value_columns = tinyasr.linear.FloatMatrix.from_cols_at(values, WIDTH, head_at, frames, 64)
         let mixed = Vec.filled<f32>(frames * 64, 0.0)
         let first = 0u64
         while first < frames {
@@ -152,9 +152,9 @@ fn attention(queries: [f32], keys: [f32], values: [f32], frames: u64) -> Vec<f32
                 let at = (first + i) * WIDTH + head_at
                 hagel.copy(mut query[i * 64..i * 64 + 64], queries[at..at + 64])
             }
-            let scores = keys.times([], query, rows, [])
+            let scores = key_rows.apply_here([], query, rows, [])
             for i in 0..rows { tinyasr.num.softmax(mut scores[i * frames..(i + 1) * frames]) }
-            values.run([], scores, rows, [], mut mixed[first * 64..(first + rows) * 64])
+            value_columns.apply_into([], scores, rows, [], mut mixed[first * 64..(first + rows) * 64])
             first += rows
         }
         mixed
@@ -169,24 +169,24 @@ fn attention(queries: [f32], keys: [f32], values: [f32], frames: u64) -> Vec<f32
     joined
 }
 
-fn Block.run(block: Block, weights: [u8], mut rows: [f32], frames: u64) needs { std.tasks.Tasks } {
+fn TransformerBlock.forward(block: TransformerBlock, weights: [u8], mut rows: [f32], frames: u64) needs { std.tasks.Tasks } {
     let normed = rows.to_vec()
     block.first_norm.apply(mut normed)
-    let mixed = attention(block.queries.apply(weights, normed, frames), block.keys.apply(weights, normed, frames), block.values.apply(weights, normed, frames), frames)
-    hagel.add(mut rows, block.output.apply(weights, mixed, frames))
+    let mixed = multi_head_attention(block.queries.apply_parallel(weights, normed, frames), block.keys.apply_parallel(weights, normed, frames), block.values.apply_parallel(weights, normed, frames), frames)
+    hagel.add(mut rows, block.output.apply_parallel(weights, mixed, frames))
     hagel.copy(mut normed, rows)
     block.second_norm.apply(mut normed)
-    let widened = block.widen.apply(weights, normed, frames)
+    let widened = block.widen.apply_parallel(weights, normed, frames)
     tinyasr.model.gelu(mut widened, 1.453152)
-    hagel.add(mut rows, block.narrow.apply(weights, widened, frames))
+    hagel.add(mut rows, block.narrow.apply_parallel(weights, widened, frames))
 }
 
 fn Finder.predict(finder: Finder, sound: [f32]) -> Vec<f32> needs { std.tasks.Tasks } {
     let frames = std.num.max(1, (sound.len() + 319) / 320)
     let mel = finder.features(sound, 2 * frames)
-    let halfway = finder.front.apply(finder.weights, tinyasr.vad.im2col(mel, 2 * frames, 80, 2 * frames, 1), 2 * frames)
+    let halfway = finder.front.apply_parallel(finder.weights, tinyasr.vad.three_frame_windows(mel, 2 * frames, 80, 2 * frames, 1), 2 * frames)
     tinyasr.model.gelu(mut halfway, 1.453152)
-    let rows = finder.stride.apply(finder.weights, tinyasr.vad.im2col(halfway, 2 * frames, WIDTH, frames, 2), frames)
+    let rows = finder.stride.apply_parallel(finder.weights, tinyasr.vad.three_frame_windows(halfway, 2 * frames, WIDTH, frames, 2), frames)
     tinyasr.model.gelu(mut rows, 1.453152)
     for channel in 0..WIDTH / 2 {
         let frequency = (-(10000.0f64.ln()) / 191.0 * channel.to_f64()).exp()
@@ -196,20 +196,20 @@ fn Finder.predict(finder: Finder, sound: [f32]) -> Vec<f32> needs { std.tasks.Ta
             rows[frame * WIDTH + WIDTH / 2 + channel] += angle.cos().to_f32()
         }
     }
-    for layer in finder.layers { layer.run(finder.weights, mut rows, frames) }
+    for layer in finder.layers { layer.forward(finder.weights, mut rows, frames) }
     finder.last_norm.apply(mut rows)
     let scores: Vec<f32> = []
     let row = Vec.filled<f32>(WIDTH, 0.0)
     for frame in 0..std.num.max(1, sound.len() / 320) {
         hagel.copy(mut row, rows[frame * WIDTH..(frame + 1) * WIDTH])
-        tinyasr.num.times(mut row, finder.pool_weights)
-        scores.push(tinyasr.num.total(row) + finder.pool_bias)
+        tinyasr.num.multiply_each(mut row, finder.pool_weights)
+        scores.push(tinyasr.num.sum_in_lanes(row) + finder.pool_bias)
     }
     tinyasr.num.softmax(mut scores)
     let pooled = Vec.filled<f32>(WIDTH, 0.0)
-    for i in 0..scores.len() { tinyasr.num.axpy1(mut pooled, scores[i], rows[i * WIDTH..(i + 1) * WIDTH]) }
+    for i in 0..scores.len() { tinyasr.num.add_scaled(mut pooled, scores[i], rows[i * WIDTH..(i + 1) * WIDTH]) }
     finder.pooled_norm.apply(mut pooled)
-    let chances = finder.head.here(finder.weights, pooled, 1)
+    let chances = finder.head.apply_here(finder.weights, pooled, 1)
     tinyasr.num.softmax(mut chances)
     chances
 }

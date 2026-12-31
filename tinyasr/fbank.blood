@@ -9,30 +9,30 @@ const WINDOW: u64 = 400
 const HOP: u64 = 160
 const FFT_SIZE: u64 = 512
 
-struct Mel {
+struct MelBand {
     first_bin: u64,
     weights: Vec<f32>,
 }
 
 pub struct Fbank {
     window: Vec<f32>,
-    bands: Vec<Mel>,
+    bands: Vec<MelBand>,
     /// cos and sin of -2 pi k / 512, one after the other.
     twiddles: Vec<f32>,
 }
 
 const PI: f64 = 3.141592653589793
 
-fn mel_scale(hertz: f64) -> f64 { 1127.0 * (1.0 + hertz / 700.0).ln() }
+fn hertz_to_mel(hertz: f64) -> f64 { 1127.0 * (1.0 + hertz / 700.0).ln() }
 
 pub fn Fbank.new() -> Fbank {
     let window = Vec.new<f32>()
     for i in 0..WINDOW {
         window.push((0.5 - 0.5 * (2.0 * PI * i.to_f64() / (WINDOW - 1).to_f64()).cos()).pow(0.85).to_f32())
     }
-    let lowest = mel_scale(20.0)
-    let band_step = (mel_scale(7600.0) - lowest) / (BANDS + 1).to_f64()
-    let bands = Vec.new<Mel>()
+    let lowest = hertz_to_mel(20.0)
+    let band_step = (hertz_to_mel(7600.0) - lowest) / (BANDS + 1).to_f64()
+    let bands = Vec.new<MelBand>()
     for band in 0..BANDS {
         let left = lowest + band.to_f64() * band_step
         let center = lowest + (band + 1).to_f64() * band_step
@@ -40,19 +40,19 @@ pub fn Fbank.new() -> Fbank {
         let first_bin: u64 = 0
         let weights = Vec.new<f32>()
         for i in 0..FFT_SIZE / 2 {
-            let mel = mel_scale(i.to_f64() * 16000.0 / FFT_SIZE.to_f64())
+            let mel = hertz_to_mel(i.to_f64() * 16000.0 / FFT_SIZE.to_f64())
             if mel > left && mel < right {
                 if weights.len() == 0 { first_bin = i }
                 weights.push((if mel <= center { (mel - left) / (center - left) } else { (right - mel) / (right - center) }).to_f32())
             }
         }
-        bands.push(Mel { first_bin, weights })
+        bands.push(MelBand { first_bin, weights })
     }
-    Fbank { window, bands, twiddles: turns() }
+    Fbank { window, bands, twiddles: fft_twiddles() }
 }
 
 /// cos and sin of -2 pi k / 512, for `fft`.
-pub fn turns() -> Vec<f32> {
+pub fn fft_twiddles() -> Vec<f32> {
     let twiddles = Vec.new<f32>()
     for bin in 0..FFT_SIZE / 2 {
         let angle = -2.0 * PI * bin.to_f64() / FFT_SIZE.to_f64()
@@ -63,10 +63,10 @@ pub fn turns() -> Vec<f32> {
 }
 
 /// How many frames `n` samples make once the sound is complete.
-pub fn num_frames(samples: u64) -> u64 { (samples + HOP / 2) / HOP }
+pub fn frame_count(samples: u64) -> u64 { (samples + HOP / 2) / HOP }
 
 /// Frame `i` of the sound whose samples from `off` on are `x`.
-fn Fbank.frame(fbank: Fbank, samples: [f32], offset: u64, frame: u64, mut out: [f32]) {
+fn Fbank.write_frame(fbank: Fbank, samples: [f32], offset: u64, frame: u64, mut out: [f32]) {
     let end = (offset + samples.len()).to_i64()
     let start = (frame * HOP + HOP / 2).to_i64() - (WINDOW / 2).to_i64()
     let windowed: [f32; 400] = [0.0f32; 400]
@@ -75,7 +75,7 @@ fn Fbank.frame(fbank: Fbank, samples: [f32], offset: u64, frame: u64, mut out: [
         while at < 0 || at >= end { at = if at < 0 { -at - 1 } else { 2 * end - 1 - at } }
         windowed[j] = samples[at.to_u64() - offset]
     }
-    let mean = tinyasr.num.ordered(windowed) / 400.0
+    let mean = tinyasr.num.sum_in_order(windowed) / 400.0
     for j in 0..WINDOW { windowed[j] -= mean }
     let j = WINDOW - 1
     while j > 0 {
@@ -89,13 +89,13 @@ fn Fbank.frame(fbank: Fbank, samples: [f32], offset: u64, frame: u64, mut out: [
         re[j] = windowed[2 * j] * fbank.window[2 * j]
         im[j] = windowed[2 * j + 1] * fbank.window[2 * j + 1]
     }
-    spectrum(fbank.twiddles, mut re, mut im)
+    power_spectrum_512(fbank.twiddles, mut re, mut im)
     for band in 0..BANDS {
         let first_bin = fbank.bands[band].first_bin
         let bins = fbank.bands[band].weights.len()
         let energy: f32 = 0.0
         for k in 0..bins { energy += fbank.bands[band].weights[k] * re[first_bin + k] }
-        out[band] = tinyasr.num.log(energy.max(0.00000011920929))
+        out[band] = tinyasr.num.log_as_x86(energy.max(0.00000011920929))
     }
 }
 
@@ -103,15 +103,15 @@ fn Fbank.frame(fbank: Fbank, samples: [f32], offset: u64, frame: u64, mut out: [
 pub fn Fbank.frames(fbank: Fbank, samples: [f32], offset: u64, first: u64, end: u64) -> Vec<f32> needs { std.tasks.Tasks } {
     let count = end - first
     let out = Vec.filled<f32>(count * BANDS, 0.0)
-    let block_frames = tinyasr.par.block(count, count * 20000)
+    let block_frames = tinyasr.par.rows_per_block(count, count * 20000)
     std.tasks.par_for_chunks_mut(mut out, block_frames * BANDS, { block: u64, mut part: [f32] => {
-        for j in 0..part.len() / BANDS { fbank.frame(samples, offset, first + block * block_frames + j, mut part[j * BANDS..(j + 1) * BANDS]) }
+        for j in 0..part.len() / BANDS { fbank.write_frame(samples, offset, first + block * block_frames + j, mut part[j * BANDS..(j + 1) * BANDS]) }
     } })
     out
 }
 
 /// Even and odd samples share a complex FFT of half the length.
-fn spectrum(twiddles: [f32], mut re: [f32; 256], mut im: [f32; 256]) {
+fn power_spectrum_512(twiddles: [f32], mut re: [f32; 256], mut im: [f32; 256]) {
     let half = FFT_SIZE / 2
     let mirror: u64 = 0
     for i in 1..half {
@@ -169,7 +169,7 @@ fn spectrum(twiddles: [f32], mut re: [f32; 256], mut im: [f32; 256]) {
 }
 
 test "half a second gives 50 frames" {
-    assert num_frames(8000) == 50
+    assert frame_count(8000) == 50
 }
 
 test "real spectrum keeps the x86 order before quantization" {
@@ -179,11 +179,11 @@ test "real spectrum keeps the x86 order before quantization" {
         re[i] = (i % 13).to_f32() - 6.0
         im[i] = (i % 7).to_f32() - 3.0
     }
-    spectrum(turns(), mut re, mut im)
+    power_spectrum_512(fft_twiddles(), mut re, mut im)
     assert re[1].to_bits() == 0x43e2d076u32
     assert re[2].to_bits() == 0x430153b8u32
 }
 
 test "the mel logarithm rounds like logf before quantization" {
-    assert tinyasr.num.log(1579.0).to_bits() == 0x40ebaa5eu32
+    assert tinyasr.num.log_as_x86(1579.0).to_bits() == 0x40ebaa5eu32
 }
