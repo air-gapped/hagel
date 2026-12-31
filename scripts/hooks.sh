@@ -1,14 +1,17 @@
 #!/bin/sh
 # leak-hooks: stop secrets (gitleaks) and listed names in what a commit or a push adds.
-#   sh scripts/hooks.sh install [LIST] | uninstall
-# Before a commit they also run blood check, lint and the quick tests; before a merge commit, all tests, also after a conflict.
+#   sh scripts/hooks.sh install [LIST] | uninstall | check
+# Before a commit they also run blood check, lint, a dev build of every program and the quick tests; before a merge
+# commit, a release build and all tests, also after a conflict. main moves only to what has passed. A rebase runs no
+# hook, so after it "check" does what a commit does.
 # Your own name may stand as author and in LICENSE.
 # Every worktree runs them, on any branch. LIST is your own file, never committed (git config hagel.names): one name
 # a line, any case, "#" begins a remark. A rule is a line of it.
 # Not caught: UTF-16, base64, split names, å typed as two signs, a written "gitleaks:allow", core.hooksPath set later.
 export LC_ALL=C.UTF-8 GIT_NO_REPLACE_OBJECTS=1
 common=$(cd "$(git rev-parse --git-common-dir)" && pwd) || exit 2
-hooks="pre-commit pre-merge-commit commit-msg pre-push"
+hooks="pre-commit pre-merge-commit commit-msg pre-push reference-transaction"
+passed=$common/hagel-passed
 die() { echo "hooks: $*" >&2; exit 1; }
 ours() { [ ! -e "$common/hooks/$1" ] || grep -q '^# leak-hooks' "$common/hooks/$1"; }
 # "number:name" for each rule in the file $1; fails if it has none or is not plain UTF-8 without a BOM
@@ -17,6 +20,50 @@ rules() {
         ! head -n1 "$1" | grep -q "^$(printf '\357\273\277')" || return 1
     grep -n '' "$1" | tr -d '\r' | sed 's/^\([0-9]*:\)[[:space:]]*/\1/; s/^\([0-9]*:\)#.*/\1/; s/[[:space:]]#.*//; s/[[:space:]]*$//' |
         grep -v '^[0-9]*:$'
+}
+# One name for all files of the tree or commit $1 but the pages, for no build or test reads those.
+pass_of() { echo "$passed/$(git ls-tree -r --full-tree "$1" | grep -v '\.md$' | git hash-object --stdin)"; }
+folder_is_index() { git diff --quiet && [ -z "$(git ls-files --others --exclude-standard -- '*.blood' '*.c')" ]; }
+choose_quick_tests() {
+    left_out=slow
+    [ -x dist/ffmpeg-small ] && [ -x dist/ffmpeg-all ] || left_out="$left_out ffmpeg"
+    [ -d dist/films ] || left_out="$left_out films"
+}
+run_checks() { # --dev or --release, and the file that says they passed
+    exact=
+    ! folder_is_index || exact=yes
+    (
+        # The model and test paths start in the workspace root. The checks read the folder: commit all of a change or stash the rest.
+        unset GIT_DIR GIT_INDEX_FILE
+        blood check >"$t/out" 2>&1 && blood lint >"$t/out" 2>&1 || { cat "$t/out" >&2; die "not passed: blood check or lint"; }
+        . ./scripts/program.sh
+        # blood check lets a program call what only test files have. The build does not.
+        for program in $(program_folders); do
+            entry=$(sed -n 's/^ *entry: "\([^"]*\)".*/\1/p' "$program/package.blood")
+            blood build "$entry" "$1" -o "$t/built" >"$t/out" 2>&1 ||
+                { cat "$t/out" >&2; die "not passed: $program does not build. Mend it, then try: blood build $entry $1"; }
+        done
+        for program in $(program_folders); do
+            if ! (
+                test_model=
+                # shellcheck source=/dev/null
+                . "./$program/build.sh"
+                [ -z "$test_model" ] || [ -f "$test_model" ]
+            ); then
+                echo "hooks: no model for $program, so the tests did not run" >&2
+                exit 3
+            fi
+        done
+        tests=
+        for tag in $left_out; do tests="$tests --skip-tag $tag"; done
+        # Sound and video tests can starve the slow-reader tests past their 30 seconds.
+        # shellcheck disable=SC2086 # two words a tag, or none
+        BLOOD_JOBS=${BLOOD_JOBS-3} blood test --release $tests >"$t/out" 2>&1 || { cat "$t/out" >&2; die "not passed: blood test"; }
+        [ -z "$left_out" ] || echo "hooks: ran $(sed -n 's/.* picked=\([0-9]*\).*/\1/p' "$t/out") of $(blood test --list 2>/dev/null | sed -n 's/^ok listed=\([0-9]*\).*/\1/p') tests, without those tagged: $left_out" >&2
+    )
+    case $? in 0) ;; 3) return ;; *) exit 1 ;; esac
+    [ -n "$exact" ] && folder_is_index || return 0
+    mkdir -p "$passed" && : >"$2" && find "$passed" -type f -mtime +7 -delete || die "cannot write in $passed"
 }
 
 case ${0##*/}:${1:-} in
@@ -32,7 +79,26 @@ hooks.sh:install)
     echo "hooks: installed in $common/hooks"
     exit 0 ;;
 hooks.sh:uninstall) for h in $hooks; do [ ! -e "$common/hooks/$h" ] || ! ours $h || rm "$common/hooks/$h"; done; exit ;;
-hooks.sh:*) die "usage: sh scripts/hooks.sh install [LIST] | uninstall" ;;
+hooks.sh:check)
+    cd "$(git rev-parse --show-toplevel)" || exit 2
+    git diff --cached --quiet && folder_is_index || die "not checked: commit or stash what is changed, and move .blood and .c files that are not in git out of the folder"
+    pass=$(pass_of HEAD)
+    if [ ! -f "$pass" ]; then
+        t=$(mktemp -d) && trap 'rm -rf "$t"' EXIT || exit 2
+        choose_quick_tests
+        run_checks --dev "$pass"
+        [ -f "$pass" ] || die "not passed: the tests did not run, or a file changed meanwhile"
+    fi
+    echo "hooks: $(git rev-parse --short HEAD) has passed, so main may move to it"
+    exit 0 ;;
+hooks.sh:*) die "usage: sh scripts/hooks.sh install [LIST] | uninstall | check" ;;
+reference-transaction:prepared)
+    while read -r _ new ref; do
+        case $ref:$new in refs/heads/main:*[!0]*) ;; *) continue ;; esac
+        [ -f "$(pass_of "$new")" ] || die "main not moved: $(git rev-parse --short "$new") has not passed. In the folder of its branch, run: sh scripts/hooks.sh check"
+    done
+    exit 0 ;;
+reference-transaction:*) exit 0 ;;
 esac
 
 t=$(mktemp -d) && trap 'rm -rf "$t"' EXIT || exit 2
@@ -133,37 +199,20 @@ pre-push)
         added
     fi
     ;;
-*) die "run as a git hook, or: sh scripts/hooks.sh install [LIST] | uninstall" ;;
+*) die "run as a git hook, or: sh scripts/hooks.sh install [LIST] | uninstall | check" ;;
 esac
 judge
 case ${0##*/} in
-pre-commit)
-    left_out=slow
-    [ -x dist/ffmpeg-small ] && [ -x dist/ffmpeg-all ] || left_out="$left_out ffmpeg"
-    [ -d dist/films ] || left_out="$left_out films" ;;
-pre-merge-commit) left_out= ;;
+pre-commit | pre-merge-commit) ;;
 *) exit 0 ;;
 esac
-[ -z "$merged" ] || left_out=
-tests=
-for tag in $left_out; do tests="$tests --skip-tag $tag"; done
-# Git starts these hooks in the workspace root, where the model and test paths start.
-# Commit all of a change or stash the rest.
-unset GIT_DIR GIT_INDEX_FILE
-blood check >"$t/out" 2>&1 && blood lint >"$t/out" 2>&1 || { cat "$t/out" >&2; die "not committed: blood check or lint"; }
-. ./scripts/program.sh
-for program in $(program_folders); do
-    if ! (
-        test_model=
-        # shellcheck source=/dev/null
-        . "./$program/build.sh"
-        [ -z "$test_model" ] || [ -f "$test_model" ]
-    ); then
-        echo "hooks: no model for $program, so the tests did not run" >&2
-        exit 0
-    fi
-done
-# Sound and video tests can starve the slow-reader tests past their 30 seconds.
-# shellcheck disable=SC2086 # two words a tag, or none
-BLOOD_JOBS=${BLOOD_JOBS-3} blood test --release $tests >"$t/out" 2>&1 || { cat "$t/out" >&2; die "not committed: blood test"; }
-[ -z "$left_out" ] || echo "hooks: ran $(sed -n 's/.* picked=\([0-9]*\).*/\1/p' "$t/out") of $(blood test --list 2>/dev/null | sed -n 's/^ok listed=\([0-9]*\).*/\1/p') tests, without those tagged: $left_out" >&2
+pass=$(pass_of "$(git write-tree)")
+if [ "${0##*/}" = pre-merge-commit ] || [ -n "$merged" ]; then
+    left_out=
+    run_checks --release "$pass"
+elif [ -f "$pass" ]; then
+    echo "hooks: all but the pages has passed before, so nothing was built or tested" >&2
+else
+    choose_quick_tests
+    run_checks --dev "$pass"
+fi
