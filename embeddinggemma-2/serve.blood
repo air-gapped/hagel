@@ -206,7 +206,7 @@ fn read_message(b: [u8], m: hagel.Model, t: Tokens, c: std.json.Cursor, mut orde
                 let most = embeddinggemma_2.parts.MAX_SOUND_SECONDS
                 let length = hagel.sound_length(file, most) catch { hagel.WrongSound { say } => fail hagel.wrong(say, param) }
                 let samples: Vec<f32> = if length is .None {
-                    hagel.decode_sound(file, ffmpeg, most, std.u64.MAX, gone, film) catch {
+                    hagel.decode_sound(file, ffmpeg, most, std.u64.MAX, gone) catch {
                         hagel.WrongSound { say } => fail hagel.wrong(say, param)
                         _ => ?
                     }
@@ -450,7 +450,7 @@ fn serve(free: std.sync.Mutex<Vec<std.ReadMap>>, place: Place, m: hagel.Model, t
     let program: Option<str> = if media { std.sys.Env.var("HAGEL_FFMPEG") } else { .None }
     let shut_in = ""
     if program is .Some(path) {
-        shut_in = hagel.probe_ffmpeg(path) catch {
+        shut_in = hagel.probe_ffmpeg(path, 2300 << 20) catch {
             hagel.Wrong { say, .. } => {
                 hagel.log_error("cannot use HAGEL_FFMPEG=$path: $say.")
                 return 2

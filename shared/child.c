@@ -22,8 +22,9 @@
 #include <unistd.h>
 
 struct child {
-    int pid, pipe, input, exe, landlock, limited, absolute;
+    int pid, pipe, input, exe, landlock, wait_ms, absolute;
     int64_t deadline, end, pts;
+    uint64_t limit;
 };
 // A child that cannot be shut in ends with one of these. child.blood names them.
 enum { ALONE = 120, OOM, FILES, LIMITS, LANDLOCK, SECCOMP, EXEC };
@@ -56,7 +57,8 @@ uint64_t hagel_video_left(uint64_t max, uint64_t used, uint64_t file, uint64_t s
 
 // Leave room for incoming frames and hagel's own work. UINT64_MAX says that no
 // cgroup v2 limit can be read. The child's own ceiling is then all there is.
-static uint64_t allowance(uint64_t workers) {
+static uint64_t allowance(uint64_t workers, uint64_t *limit) {
+    *limit = UINT64_MAX;
     uint64_t room = UINT64_MAX;
     char group[4096] = {0}, path[8192];
     int fd = open("/proc/self/cgroup", O_RDONLY | O_CLOEXEC);
@@ -72,6 +74,7 @@ static uint64_t allowance(uint64_t workers) {
         snprintf(path, sizeof path, "/sys/fs/cgroup%s/memory.max", dir);
         uint64_t max = amount(path, NULL);
         if (max != UINT64_MAX) {
+            if (max < *limit) *limit = max;
             snprintf(path, sizeof path, "/sys/fs/cgroup%s/memory.current", dir);
             uint64_t used = amount(path, NULL);
             snprintf(path, sizeof path, "/sys/fs/cgroup%s/memory.stat", dir);
@@ -180,13 +183,14 @@ void hagel_video_begin(struct child *c) { c->end = now_ms() + 90000; }
 int hagel_video_open(struct child *c, const char *path, size_t len, uint64_t workers) {
     char program[4096];
     if (!len || *path != '/' || len >= sizeof program) return -1;
-    if (!c->end) c->end = now_ms() + (workers ? 90000 : 5000);
+    if (!c->end) c->end = now_ms() + (c->wait_ms ? c->wait_ms : workers ? 90000 : 5000);
     if (now_ms() >= c->end) return -3;
     if (atomic_flag_test_and_set(&busy)) { poll(NULL, 0, 20); return 1; }
+    if (c->wait_ms) c->end = now_ms() + 30000; // Sound has its own decoding time after waiting.
     memcpy(program, path, len);
     program[len] = 0;
-    uint64_t room = allowance(workers);
-    c->limited = room != UINT64_MAX;
+    uint64_t room = allowance(workers, &c->limit);
+
     // Ask for the ABI version. Any other error than a missing Landlock stops the child, by name.
     c->landlock = syscall(444, NULL, 0, 1) >= 0 || (errno != ENOSYS && errno != EOPNOTSUPP);
     c->exe = open(program, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
@@ -215,7 +219,7 @@ int hagel_video_launch(struct child *, char **);
 
 int hagel_video_start(struct child *c, int64_t timestamp) {
     char *probe[] = { "ffmpeg", "-version", NULL };
-    char *sound[] = { "ffmpeg", "-nostdin", "-v", "quiet", "-xerror", "-threads", "1",
+    char *sound[] = { "ffmpeg", "-nostdin", "-v", "quiet", "-threads", "1",
         "-filter_threads", "1", "-max_pixels", "9437184", "-protocol_whitelist", "fd", "-i", "fd:",
         "-map", "0:a:0", "-ac", "1", "-ar", "16000", "-f", "f32le", "pipe:1", NULL };
     if (timestamp == -1 || timestamp == -3) return hagel_video_launch(c, timestamp == -1 ? probe : sound);

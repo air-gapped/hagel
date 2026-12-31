@@ -47,7 +47,7 @@ pub struct Done { pub reply: http.Response, pub counts: Vec<u64> = [], pub field
 
 /// The caller can give up while work is running. Room for a large reply is set aside before making it.
 @derive(Copy)
-pub struct Call { priv held: view std.sync.Mutex<Held>, priv conn: http.ConnId, pub request_id: u64 }
+pub struct Call { priv held: view std.sync.Mutex<Held>, priv conn: http.ConnId, pub request_id: u64, pub waited_ns: u64 = 0 }
 
 pub fn Call.new(held: std.sync.Mutex<Held>, conn: http.ConnId, id: u64) -> Call from { held } {
     let lock: view std.sync.Mutex<Held> = held
@@ -128,6 +128,7 @@ layer OnWorker(free: std.sync.Mutex<Vec<std.ReadMap>>, from: u64, to: u64, paths
         })
         meters.working.inc()
         let call = Call.new(held, meta.conn_id, meta.request_id)
+        call.waited_ns = std.u64.saturating_sub(start, meta.start_ns)
         let done = if from == to { Work.answer([], path, req, call) } else {
             lend(free, { map => Work.answer(map.view_of()[from..to], path, req, call) }) ?? Done { reply: overloaded(held.with({ mut h => h.refusal_param.clone() })) }
         }

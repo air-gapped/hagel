@@ -161,6 +161,7 @@ test "the queue, two decoders and the engine fit in one GB" {
     // of a reply being written on each worker.
     let wire = 2 * (limits.all + limits.short + limits.answers) + 6 * ANSWER
     let sockets = limits.conns * (hagel.MARGIN + 2 * (hagel.READ_BUFFER + hagel.SEND_BUFFER).to_u64())
+    assert limits.queue + limits.short_queue + 2 <= limits.conns - limits.conns / 8
     // At least one PCM byte per frame plus the mono float. PCM is gone
     // by the time the mono floats are resampled. The short worker can
     // have eight channels of 32 bits and the mono float at 192 kHz.
@@ -189,11 +190,11 @@ fn queued() -> hagel.Held {
 
 fn turn(mut h: hagel.Held, now: u64) -> u32 { if h.next(2, now) is .Some(one) { one.conn.slot } else { 0 } }
 
-test "waiting short calls leave the four places of long ones alone" {
+test "waiting short calls leave the long queue available" {
     let h = queued()
-    for n in 1..9u64 { waits(mut h, n, .Short, 0)? }
+    for n in 1..39u64 { waits(mut h, n, .Short, 0)? }
     assert h.is_full(2, false)
-    for n in 9..13u64 {
+    for n in 39..58u64 {
         assert !h.is_full(2, true)
         waits(mut h, n, .Long, 0)?
     }

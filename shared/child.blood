@@ -1,7 +1,7 @@
 namespace hagel
 
 @repr(C) @derive(Copy)
-pub struct Child { pub pid: i32 = 0, pub pipe: i32 = -1, pub input: i32 = -1, pub exe: i32 = -1, pub landlock: i32 = 0, pub limited: i32 = 0, pub absolute: i32 = 0, pub deadline: i64 = 0, pub end: i64 = 0, pub pts: i64 = std.i64.MIN }
+pub struct Child { pub pid: i32 = 0, pub pipe: i32 = -1, pub input: i32 = -1, pub exe: i32 = -1, pub landlock: i32 = 0, pub wait_ms: i32 = 0, pub absolute: i32 = 0, pub deadline: i64 = 0, pub end: i64 = 0, pub pts: i64 = std.i64.MIN, pub limit: u64 = std.u64.MAX }
 
 pub shareable extern service DecoderHost {
     fn begin(mut child: Child) = "hagel_video_begin"
@@ -67,16 +67,18 @@ fn decoder_fault(code: i64) -> str {
 
 /// How the child is shut in, for the start line.
 pub fn decoder_fields(c: Child) -> str {
-    let memory = if c.limited != 0 { "400 MB within the cgroup v2 limit" } else { "fixed 400 MB, no cgroup v2 limit found" }
+    let memory = if c.limit != std.u64.MAX { "400 MB within the cgroup v2 limit" } else { "fixed 400 MB, no cgroup v2 limit found" }
     ",\"ffmpeg_landlock\":${c.landlock != 0},\"ffmpeg_memory\":\"$memory\""
 }
 
 /// Use the same sandbox for the startup check as for a request. Returns fields for the start line.
-pub fn probe_ffmpeg(path: str) -> str needs { Decoder } fails { Wrong } {
+pub fn probe_ffmpeg(path: str, server_bytes: u64 = 0) -> str needs { Decoder } fails { Wrong } {
     let c = Child {}
     let code = Decoder.open(mut c, path, 0)
+    defer { if code == 0 { Decoder.stop(mut c) } }
+    let need = server_bytes + 400_000_000
+    if c.limit < need { fail wrong("cgroup memory limit is ${c.limit} bytes. This server with ffmpeg needs at least $need bytes", "") }
     if code != 0 { fail wrong(decoder_fault(code.to_i64()), "") }
-    defer Decoder.stop(mut c)
     if Decoder.file(mut c, []) != 0 { fail wrong("cannot make a memory file for the video", "") }
     if Decoder.start(mut c, -1) != 0 { fail wrong("cannot start a child process", "") }
     let bytes = Vec.filled(65536, 0u8)
@@ -93,10 +95,10 @@ pub fn probe_ffmpeg(path: str) -> str needs { Decoder } fails { Wrong } {
 
 @derive(Copy) pub struct NoRoom {}
 
-pub fn open_decoder(mut c: Child, path: str, gone: || -> bool) needs { Decoder, std.tasks.Tasks } fails { Wrong, NoRoom } {
+pub fn open_decoder(mut c: Child, path: str, gone: || -> bool, max_workers: u64 = std.u64.MAX) needs { Decoder, std.tasks.Tasks } fails { Wrong, NoRoom } {
     loop {
         if gone() { fail wrong(HUNG_UP, "") }
-        let code = Decoder.open(mut c, path, std.tasks.Tasks.width())
+        let code = Decoder.open(mut c, path, std.num.min(max_workers, std.tasks.Tasks.width()))
         if code == 0 { return }
         if code == -2 || code == -3 { fail NoRoom {} }
         if code < 0 { fail wrong("cannot open ffmpeg for this video", "input") }

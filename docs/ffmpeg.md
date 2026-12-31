@@ -27,8 +27,12 @@ Only the runtime can make the root filesystem read-only. Keep the run flags.
 Outside the image, set HAGEL_FFMPEG to the absolute path of a static
 executable built this way. For video, Hagel starts it once for each frame it picks
 from an H.264 or H.265 MP4 or MOV, gives it the film as a memory file and
-reads the RGB frame from a pipe. Give a four-CPU pod 2700 MiB.
+reads the RGB frame from a pipe.
 Film builds can also list video packets with framecrc.
+
+With `HAGEL_FFMPEG`, TinyASR needs at least 1,400,000,000 bytes (`1400M`).
+EmbeddingGemma 2 needs 2,811,724,800 bytes (2300 MiB plus 400 MB). Set `2700Mi`
+for a four-CPU media pod. Both check inherited cgroup v2 limits at startup.
 
 ## Building and sharing
 

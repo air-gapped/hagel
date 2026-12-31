@@ -47,7 +47,7 @@ pub fn main() fails { std.sys.IoError } {
         let program = std.sys.Env.var("HAGEL_FFMPEG")
         let info = about(sum, width, codes, threads)
         if program is .Some(path) {
-            let fields = hagel.probe_ffmpeg(path) catch { w => {
+            let fields = hagel.probe_ffmpeg(path, 1_000_000_000) catch { w => {
                 hagel.log_error("cannot use HAGEL_FFMPEG=$path: ${w.say}.")
                 hagel.close_maps(move maps)
                 return std.sys.Process.exit(2)
