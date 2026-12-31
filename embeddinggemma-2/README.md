@@ -15,7 +15,7 @@ This image takes all the calls below but those marked FFmpeg. [The front page](.
 | Field | Values |
 |---|---|
 | `input` | a text, a list of up to 2,048 texts, token numbers, or [one message with media](#pictures-sound-and-video) |
-| `dimensions` | 768 (default), 512, 256, 128 |
+| `dimensions` | 768 (default), 512, 256, 128. Keep 768 for pictures and film: at 128 the maker's score for them falls from 59.0 to 45.7, for text from 61.4 to 57.9 ([card](https://huggingface.co/google/embeddinggemma-2)) |
 | `encoding_format` | `float` (default), `base64` |
 | `model` | `embeddinggemma-2`, or left out. Another name gets status 404 |
 
@@ -33,7 +33,9 @@ Token numbers must come from this model's own tokenizer, with its first (2) and 
 | LangChain's `OpenAIEmbeddings` | `check_embedding_ctx_length=False`. Without it LangChain sends OpenAI's token numbers |
 | LiteLLM | `dimensions` inside `extra_body`: `extra_body={"dimensions": 128}` |
 
-They were tried on 2026-12-30: openai 3.76.1, langchain-openai 1.8.11 and LiteLLM 1.116.0.
+`<eos>` and the like, written in a text, are read as letters, not as the model's own marks.
+
+The clients were tried on 2026-12-30: openai 3.76.1, langchain-openai 1.8.11 and LiteLLM 1.116.0.
 
 ## Pictures, sound and video
 

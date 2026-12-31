@@ -12,7 +12,7 @@ For TinyASR:
     podman build -f Containerfile.ffmpeg --build-arg KINDS=sound --build-arg HAGEL_IMAGE=ghcr.io/air-gapped/hagel/tinyasr:0.1 -t localhost/hagel-speech .
     podman run --rm --read-only --read-only-tmpfs=false --memory 1400m -p 127.0.0.1:8080:8080 localhost/hagel-speech
 
-FFmpeg takes 400 MB beside the server, which is why the limits are higher than without it. With less than 2300 MiB and 400 MB, or 1400 MB for TinyASR, the server does not start.
+FFmpeg takes 400 MB beside the server, which is why the limits are higher than without it. EmbeddingGemma 2 does not start with less than 2682 MiB, and TinyASR not with less than 1336 MiB.
 
 ## What each build reads
 

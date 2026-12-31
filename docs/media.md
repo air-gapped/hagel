@@ -11,7 +11,7 @@ Off until the owner opens them. Then an `image_url`, `audio_url` or `video_url` 
 | `HAGEL_MEDIA_HOSTS=store.example,other.example:8443,http://audio:9000` | these hosts and no others. A bare name means HTTPS on port 443. With `http://` the traffic is in the clear, and so is a signed address |
 | `HAGEL_MEDIA_PATH=/media` | `file:///media/a%20boat.jpg` and all other ordinary files below that folder. A link must stay inside it |
 
-**Certificates.** Hagel trusts the PEM file in `HAGEL_MEDIA_CA`, else the one in `SSL_CERT_FILE`, else the system's. The image has none of its own, so mount one. Without a valid one hagel does not start. It needs TLS 1.3, and there is no switch to turn the check off. [AWS-LC](https://github.com/aws/aws-lc) does the encryption. **Blood's binding to it is unaudited.**
+**Certificates.** Hagel trusts the PEM file in `HAGEL_MEDIA_CA`, else the one in `SSL_CERT_FILE`, else the system's. The image has none of its own, so mount one. If the list has an HTTPS host and there is no valid file, hagel does not start. It needs TLS 1.3, and there is no switch to turn the check off. [AWS-LC](https://github.com/aws/aws-lc) does the encryption. **Blood's binding to it is unaudited.**
 
 **Hosts.** Hagel follows up to three redirects and checks each against the list. It refuses one from HTTPS to HTTP, and addresses with a user name. A listed name may lead to a private address, but not to the machine itself, a link-local address or a cloud's metadata service. Those must be listed by number.
 

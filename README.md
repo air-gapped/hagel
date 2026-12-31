@@ -92,7 +92,7 @@ Each program's page has its numbers. This is the same for all.
 
 Short calls have extra room and places of their own. With two CPUs or more, long calls also leave a worker free for them, so give hagel at least two when long and short calls mix.
 
-An eighth of the connections is kept free. Above that, one that is open gives way for each new one: first one without a call or an answer, last one with a call still coming in, never one whose call waits or is worked on.
+A few connections are kept free. Above that, one that is open gives way for each new one: first one without a call or an answer, last one with a call still coming in, never one whose call waits or is worked on.
 
 Callers who send large calls slowly hold room while they send, and a handful of them can make others get 503. If you do not know your callers, put a proxy in front that limits each one.
 

@@ -65,7 +65,7 @@ The request log has `language` and `language_source`: `named`, `configured` (onl
 
 It works on two calls at once, of which one can be long, or on one call with a single CPU. A call is short up to five seconds of WAV or FLAC. Short ones go first, until a long one has waited five seconds.
 
-The time depends on the length and on how clear the speech is, since speech it misses is tried again. An early build took 9.4 seconds for ten minutes of English and 28 for thirty (2026-12-30, four cores of an Intel Core Ultra 9 285H, other work running).
+The time depends on the length and on how clear the speech is, since speech it misses is tried again. Six minutes of speech took 11 seconds in Swedish, 12 in Danish and 7 in Russian (2026-12-31, four performance cores of an Intel Core Ultra 9 285H).
 
 ## Build
 
