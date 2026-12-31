@@ -5,8 +5,13 @@
 namespace tinyasr.fbank
 
 pub const BANDS: u64 = 80
-const WINDOW: u64 = 400
-const HOP: u64 = 160
+const WINDOW_SAMPLES: u64 = 400
+const HOP_SAMPLES: u64 = 160
+const SAMPLE_RATE_HERTZ: f64 = 16000.0
+const LOWEST_HERTZ: f64 = 20.0
+const HIGHEST_HERTZ: f64 = 7600.0
+const POVEY_EXPONENT: f64 = 0.85
+const PRE_EMPHASIS: f32 = 0.97
 const FFT_SIZE: u64 = 512
 
 struct MelBand {
@@ -27,11 +32,11 @@ fn hertz_to_mel(hertz: f64) -> f64 { 1127.0 * (1.0 + hertz / 700.0).ln() }
 
 pub fn Fbank.new() -> Fbank {
     let window = Vec.new<f32>()
-    for i in 0..WINDOW {
-        window.push((0.5 - 0.5 * (2.0 * PI * i.to_f64() / (WINDOW - 1).to_f64()).cos()).pow(0.85).to_f32())
+    for i in 0..WINDOW_SAMPLES {
+        window.push((0.5 - 0.5 * (2.0 * PI * i.to_f64() / (WINDOW_SAMPLES - 1).to_f64()).cos()).pow(POVEY_EXPONENT).to_f32())
     }
-    let lowest = hertz_to_mel(20.0)
-    let band_step = (hertz_to_mel(7600.0) - lowest) / (BANDS + 1).to_f64()
+    let lowest = hertz_to_mel(LOWEST_HERTZ)
+    let band_step = (hertz_to_mel(HIGHEST_HERTZ) - lowest) / (BANDS + 1).to_f64()
     let bands = Vec.new<MelBand>()
     for band in 0..BANDS {
         let left = lowest + band.to_f64() * band_step
@@ -40,7 +45,7 @@ pub fn Fbank.new() -> Fbank {
         let first_bin: u64 = 0
         let weights = Vec.new<f32>()
         for i in 0..FFT_SIZE / 2 {
-            let mel = hertz_to_mel(i.to_f64() * 16000.0 / FFT_SIZE.to_f64())
+            let mel = hertz_to_mel(i.to_f64() * SAMPLE_RATE_HERTZ / FFT_SIZE.to_f64())
             if mel > left && mel < right {
                 if weights.len() == 0 { first_bin = i }
                 weights.push((if mel <= center { (mel - left) / (center - left) } else { (right - mel) / (right - center) }).to_f32())
@@ -63,29 +68,29 @@ pub fn fft_twiddles() -> Vec<f32> {
 }
 
 /// How many frames `n` samples make once the sound is complete.
-pub fn frame_count(samples: u64) -> u64 { (samples + HOP / 2) / HOP }
+pub fn frame_count(samples: u64) -> u64 { (samples + HOP_SAMPLES / 2) / HOP_SAMPLES }
 
 /// Frame `i` of the sound whose samples from `off` on are `x`.
 fn Fbank.write_frame(fbank: Fbank, samples: [f32], offset: u64, frame: u64, mut out: [f32]) {
     let end = (offset + samples.len()).to_i64()
-    let start = (frame * HOP + HOP / 2).to_i64() - (WINDOW / 2).to_i64()
+    let start = (frame * HOP_SAMPLES + HOP_SAMPLES / 2).to_i64() - (WINDOW_SAMPLES / 2).to_i64()
     let windowed: [f32; 400] = [0.0f32; 400]
-    for j in 0..WINDOW {
+    for j in 0..WINDOW_SAMPLES {
         let at = start + j.to_i64()
         while at < 0 || at >= end { at = if at < 0 { -at - 1 } else { 2 * end - 1 - at } }
         windowed[j] = samples[at.to_u64() - offset]
     }
     let mean = tinyasr.num.sum_in_order(windowed) / 400.0
-    for j in 0..WINDOW { windowed[j] -= mean }
-    let j = WINDOW - 1
+    for j in 0..WINDOW_SAMPLES { windowed[j] -= mean }
+    let j = WINDOW_SAMPLES - 1
     while j > 0 {
-        windowed[j] -= 0.97 * windowed[j - 1]
+        windowed[j] -= PRE_EMPHASIS * windowed[j - 1]
         j -= 1
     }
-    windowed[0] -= 0.97 * windowed[0]
+    windowed[0] -= PRE_EMPHASIS * windowed[0]
     let re = [0.0f32; 256]
     let im = [0.0f32; 256]
-    for j in 0..WINDOW / 2 {
+    for j in 0..WINDOW_SAMPLES / 2 {
         re[j] = windowed[2 * j] * fbank.window[2 * j]
         im[j] = windowed[2 * j + 1] * fbank.window[2 * j + 1]
     }

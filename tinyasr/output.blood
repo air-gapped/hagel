@@ -1,5 +1,9 @@
 namespace tinyasr
 
+const CUE_PAUSE_SECONDS: f64 = 1.0
+const LONGEST_CUE_SECONDS: f64 = 6.0
+const EARLIEST_SENTENCE_CUT_SECONDS: f64 = 4.0
+
 fn two_digits(number: u64) -> str { if number < 10 { "0$number" } else { "$number" } }
 
 fn stamp(seconds: f64, decimal_mark: str) -> str {
@@ -33,10 +37,10 @@ fn formatted(words: [Word], options: Options, duration: f64, lang: tinyasr.langs
     while first < words.len() {
         let start = words[first].start
         let next = first + 1
-        while next < words.len() && words[next].start - words[next - 1].end < 1.0 && words[next].end - start <= 6.0 { next += 1 }
+        while next < words.len() && words[next].start - words[next - 1].end < CUE_PAUSE_SECONDS && words[next].end - start <= LONGEST_CUE_SECONDS { next += 1 }
         if next < words.len() {
             let cut = next
-            while cut > first && words[cut - 1].end - start >= 4.0 {
+            while cut > first && words[cut - 1].end - start >= EARLIEST_SENTENCE_CUT_SECONDS {
                 if tinyasr.text.is_end(words[cut - 1].text, lang) { next = cut; break }
                 cut -= 1
             }

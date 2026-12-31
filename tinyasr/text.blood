@@ -6,7 +6,11 @@ namespace tinyasr.text
 pub const END_OF_SPEECH: u32 = 12
 
 /// How late the model writes a word after its sound (seconds), as the authors measured it.
-const WRITING_DELAY: f64 = 0.32
+const WRITING_DELAY_SECONDS: f64 = 0.32
+const FRAME_SECONDS: f64 = 0.04
+const CLOSED_GAP_FRAMES: i64 = 3
+const KHMER_SHORT_VOWEL_SIGN: u32 = 0x17CB
+const KHMER_SUBSCRIPT_SIGN: u32 = 0x17D2
 
 /// A word, or a part of one.
 pub struct Word {
@@ -151,7 +155,7 @@ fn split_khmer_syllables(word: Word, mut out: Vec<Word>) {
     for at in 1..letters.len() {
         let now = letters[at]
         let before = letters[at - 1]
-        if before == 0x17D2 { continue }
+        if before == KHMER_SUBSCRIPT_SIGN { continue }
         let begins = if now >= 0x1780 && now <= 0x17B3 { true } else if is_non_khmer_letter(now) { !(is_non_khmer_letter(before) || contains_scalar(".,:'-", before)) } else { contains_scalar("«(\"“", now) }
         if begins {
             clusters.push((start, at))
@@ -162,7 +166,7 @@ fn split_khmer_syllables(word: Word, mut out: Vec<Word>) {
     let closed = Vec.new<bool>()
     let kept = Vec.new<bool>()
     for (from, to) in clusters {
-        closed.push(contains(letters[from..to], 0x17CB))
+        closed.push(contains(letters[from..to], KHMER_SHORT_VOWEL_SIGN))
         kept.push(true)
     }
     for back in 1..clusters.len() {
@@ -173,9 +177,9 @@ fn split_khmer_syllables(word: Word, mut out: Vec<Word>) {
         let next_has_subscript = false
         if at + 1 < clusters.len() {
             let (next_from, next_to) = clusters[at + 1]
-            next_has_subscript = kept[at + 1] && contains(letters[next_from..next_to], 0x17D2)
+            next_has_subscript = kept[at + 1] && contains(letters[next_from..next_to], KHMER_SUBSCRIPT_SIGN)
         }
-        let starts_own = next_has_subscript && is_bare_consonant(letters[before_from..before_to]) && !contains(letters[from..to], 0x17CB)
+        let starts_own = next_has_subscript && is_bare_consonant(letters[before_from..before_to]) && !contains(letters[from..to], KHMER_SHORT_VOWEL_SIGN)
         let letter_before = letters[before_to - 1]
         if is_bare_consonant(letters[from..to]) && !starts_own && !closed[at - 1] && is_khmer(letter_before) && !(letter_before >= 0x17D4 && letter_before <= 0x17DC) {
             clusters[at - 1] = (before_from, to)
@@ -195,10 +199,10 @@ pub fn spoken_spans(words: [Word], start: f64, voiced: i64 -> Option<bool>) -> V
     let previous_end = start
     let frames = Vec.new<(i64, i64)>()
     for word in words {
-        let first = std.f64.round((word.first_at - WRITING_DELAY) / 0.04).to_i64()
-        let earliest = std.f64.round(previous_end / 0.04).to_i64()
+        let first = std.f64.round((word.first_at - WRITING_DELAY_SECONDS) / FRAME_SECONDS).to_i64()
+        let earliest = std.f64.round(previous_end / FRAME_SECONDS).to_i64()
         if earliest > first { first = earliest }
-        let end = std.f64.round((std.f64.max(word.last_sound_at, word.first_at) + 0.04 - WRITING_DELAY) / 0.04).to_i64()
+        let end = std.f64.round((std.f64.max(word.last_sound_at, word.first_at) + FRAME_SECONDS - WRITING_DELAY_SECONDS) / FRAME_SECONDS).to_i64()
         if end < first + 1 { end = first + 1 }
         while end - first > 1 && (voiced(first) ?? true) == false { first += 1 }
         while end - first > 1 && (voiced(end - 1) ?? true) == false { end -= 1 }
@@ -209,10 +213,10 @@ pub fn spoken_spans(words: [Word], start: f64, voiced: i64 -> Option<bool>) -> V
     for i in 1..frames.len() {
         let (first, end) = frames[i - 1]
         let (next_first, _) = frames[i]
-        if next_first - end <= 3 { frames[i - 1] = (first, next_first) }
+        if next_first - end <= CLOSED_GAP_FRAMES { frames[i - 1] = (first, next_first) }
     }
     let seconds = Vec.new<(f64, f64)>()
-    for (first, end) in frames { seconds.push((first.to_f64() * 0.04, end.to_f64() * 0.04)) }
+    for (first, end) in frames { seconds.push((first.to_f64() * FRAME_SECONDS, end.to_f64() * FRAME_SECONDS)) }
     seconds
 }
 

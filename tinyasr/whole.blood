@@ -14,6 +14,14 @@ const STRETCH_CHUNKS: u64 = 625
 const WARM_UP_CHUNKS: u64 = 62
 const CHUNKS_AT_ONCE: u64 = 16
 
+const FRAMES_PER_SECOND: f64 = 25.0
+const LAST_RETRY_FRAMES_BEFORE: u64 = 8
+const LAST_RETRY_FRAMES_AFTER: u64 = 20
+const SPEAKER_PAUSE_FRAMES: u64 = 12
+const CLIP_EDGE_SAMPLES: u64 = 3200
+const CLIP_JOIN_CHUNKS: u64 = 4
+const CLIP_SHORTEST_CHUNKS: u64 = 8
+
 fn probabilities(vad: tinyasr.vad.Vad, samples: [f32], call: hagel.Call) -> Vec<f32> needs { std.tasks.Tasks } {
     let count = samples.len() / tinyasr.vad.CHUNK
     let starts: Vec<u64> = []
@@ -91,9 +99,9 @@ fn frames_to_hear(speech: [bool], start: u64, end: u64, pass: u64, following: bo
     while voice_from < end && !speech[voice_from] { voice_from += 1 }
     while voice_to > voice_from && !speech[voice_to - 1] { voice_to -= 1 }
     if pass == 2 {
-        let from = std.num.max(start, std.u64.saturating_sub(voice_from, 8))
+        let from = std.num.max(start, std.u64.saturating_sub(voice_from, LAST_RETRY_FRAMES_BEFORE))
         let limit = if following { std.num.min(end + OVERLAP_FRAMES, speech.len()) } else { end }
-        return (from, std.num.min(voice_to + 20, limit))
+        return (from, std.num.min(voice_to + LAST_RETRY_FRAMES_AFTER, limit))
     }
     let from = std.u64.saturating_sub(voice_from, FRAMES_BEFORE)
     let to = std.num.min(voice_to + FRAMES_AFTER, speech.len())
@@ -132,7 +140,7 @@ fn skipped(words: [Word], speech: [bool], start: u64, end: u64, pass: u64 = 0) -
     let gaps: Vec<(u64, u64, u64)> = []
     let from = start
     for word in 0..words.len() + 1 {
-        let to = if word < words.len() { std.num.min((words[word].start * 25.0).to_u64(), end) } else { end }
+        let to = if word < words.len() { std.num.min((words[word].start * FRAMES_PER_SECOND).to_u64(), end) } else { end }
         let (voice, voice_end, longest_pause, cut, voice_before_cut) = (0u64, from, 0u64, from, 0u64)
         for frame in from..to {
             if !speech[frame] { continue }
@@ -148,13 +156,13 @@ fn skipped(words: [Word], speech: [bool], start: u64, end: u64, pass: u64 = 0) -
         if pass == 0 && voice < SKIPPED_FRAMES && longest_pause >= SKIPPED_FRAMES && word > 0 && word < words.len() {
             // Scattered marks after a long pause need a fresh detector reading.
             gaps.push((word, cut, std.num.min(to, voice_end + FRAMES_AFTER)))
-        } else if pass == 1 && longest_pause >= 12 && (voice_before_cut >= SKIPPED_FRAMES || voice - voice_before_cut >= SKIPPED_FRAMES) {
+        } else if pass == 1 && longest_pause >= SPEAKER_PAUSE_FRAMES && (voice_before_cut >= SKIPPED_FRAMES || voice - voice_before_cut >= SKIPPED_FRAMES) {
             if voice_before_cut >= SKIPPED_FRAMES { gaps.push((word, from, cut)) }
             if voice - voice_before_cut >= SKIPPED_FRAMES { gaps.push((word, cut, to)) }
         } else if voice >= SKIPPED_FRAMES {
             for (first, next) in cut_at_pauses(speech, from, to) { gaps.push((word, first, next)) }
         }
-        if word < words.len() { from = std.num.max(from, (words[word].end * 25.0).to_u64() + 1) }
+        if word < words.len() { from = std.num.max(from, (words[word].end * FRAMES_PER_SECOND).to_u64() + 1) }
     }
     gaps
 }
@@ -169,14 +177,14 @@ fn words_owned_by(engine: Engine, model: [u8], samples: [f32], speech: [bool], c
     if call.should_stop() { return [] }
     let sound = samples[from * FRAME_SAMPLES..std.num.min(to * FRAME_SAMPLES, samples.len())]
     let words = hear(engine, model, sound, speech[from..to], code, { => call.should_stop() })
-    let offset = from.to_f64() / 25.0
+    let offset = from.to_f64() / FRAMES_PER_SECOND
     for i in 0..words.len() {
         words[i].start += offset
         words[i].end += offset
     }
     // Only the piece containing the middle of a word owns it.
     words.retain({ word =>
-        let middle = (word.start + word.end) * 12.5
+        let middle = (word.start + word.end) / 2.0 * FRAMES_PER_SECOND
         middle >= start.to_f64() && (middle < end.to_f64() || end == speech.len())
     })
     words
@@ -191,7 +199,7 @@ fn words_with_retries(engine: Engine, model: [u8], vad: tinyasr.vad.Vad, samples
         let words = words_owned_by(engine, model, samples, speech, code, start, end, from, to, call)
         // The next word can move a few frames earlier on replay.
         let count = words.len()
-        if to > end && count > 0 && words[count - 1].text == following && words[count - 1].end * 25.0 + OVERLAP_FRAMES.to_f64() >= end.to_f64() {
+        if to > end && count > 0 && words[count - 1].text == following && words[count - 1].end * FRAMES_PER_SECOND + OVERLAP_FRAMES.to_f64() >= end.to_f64() {
             words.truncate(count - 1)
         }
         return words
@@ -250,13 +258,13 @@ fn voice_clip(samples: [f32], chances: [f32], limit: u64) -> Vec<f32> {
         let start = chunk
         let end = chunk + 1
         chunk += 1
-        while chunk < chances.len() && chunk < end + 4 {
+        while chunk < chances.len() && chunk < end + CLIP_JOIN_CHUNKS {
             if chances[chunk] > 0.35 { end = chunk + 1 }
             chunk += 1
         }
-        let from = std.num.max(used_to, std.u64.saturating_sub(start * tinyasr.vad.CHUNK, 3200))
-        let to = std.num.min(samples.len(), end * tinyasr.vad.CHUNK + 3200)
-        if end - start < 8 {
+        let from = std.num.max(used_to, std.u64.saturating_sub(start * tinyasr.vad.CHUNK, CLIP_EDGE_SAMPLES))
+        let to = std.num.min(samples.len(), end * tinyasr.vad.CHUNK + CLIP_EDGE_SAMPLES)
+        if end - start < CLIP_SHORTEST_CHUNKS {
             if short is .None { short = .Some((from, to)) }
             continue
         }
@@ -272,8 +280,8 @@ fn voice_clip(samples: [f32], chances: [f32], limit: u64) -> Vec<f32> {
 fn unheard(words: [Word], speech: [bool], duration: f64) -> Vec<(f64, f64)> {
     let gaps: Vec<(f64, f64)> = []
     for (_, first, next) in skipped(words, speech, 0, speech.len(), 2) {
-        let start = first.to_f64() / 25.0
-        let end = std.num.min(next.to_f64() / 25.0, duration)
+        let start = first.to_f64() / FRAMES_PER_SECOND
+        let end = std.num.min(next.to_f64() / FRAMES_PER_SECOND, duration)
         let count = gaps.len()
         if count > 0 && gaps[count - 1].1 == start { gaps[count - 1].1 = end }
         else { gaps.push((start, end)) }

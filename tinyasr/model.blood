@@ -76,6 +76,11 @@ const LONGEST_DURATION: u64 = 16
 /// Most tokens in a row that last nothing, before the search moves on.
 const MOST_STILL_TOKENS: u64 = 5
 
+const FRAMES_BETWEEN_STOP_CHECKS: u64 = 16
+const TOKEN_PRODUCTS_KEPT: u64 = 64
+const OUTPUTS_AT_ONCE: u64 = 32
+const FEWEST_FEATURE_FRAMES: u64 = 16
+
 // ---- the text so far
 
 /// The decoder after some tokens.
@@ -228,7 +233,7 @@ fn Model.add_waiting_tokens(model: Model, weights: [u8], mut hypotheses: Vec<Hyp
 
 fn TokenProducts.product_of(mut seen: TokenProducts, weights: [u8], model: Model, layer: Lstm, id: u32) -> Vec<f32> {
     for i in 0..seen.ids.len() { if seen.ids[i] == id { return seen.rows[i].clone() } }
-    if seen.ids.len() == 64 {
+    if seen.ids.len() == TOKEN_PRODUCTS_KEPT {
         seen.ids.drop_front(1)
         seen.rows.drop_front(1)
     }
@@ -278,7 +283,7 @@ fn Model.greedy_search(model: Model, weights: [u8], should_stop: || -> bool, enc
     let frame = 0u64
     let tokens_here: u64 = 0
     while frame < frames {
-        if frame % 16 == 0 && should_stop() { return Vec.new() }
+        if frame % FRAMES_BETWEEN_STOP_CHECKS == 0 && should_stop() { return Vec.new() }
         let joined = projected[frame * width..(frame + 1) * width].to_vec()
         hagel.add_to(mut joined, memory.decoded)
         tinyasr.num.tanh_each(mut joined)
@@ -313,6 +318,7 @@ fn Model.greedy_search(model: Model, weights: [u8], should_stop: || -> bool, enc
 struct Choice {
     score: f32,
     hypothesis: u64,
+    duration: u64 = 0,
     output: u64,
     token_log_probability: f32,
 }
@@ -370,7 +376,7 @@ fn blank_output(ids: [u32]) -> u64 {
 fn keep_best_outputs(mut best: Vec<Choice>, logits: [f32], log_sum: f32, log_probability: f32, hypothesis: u64, most: u64) {
     let start: u64 = 0
     while start < logits.len() {
-        let end = std.num.min(start + 32, logits.len())
+        let end = std.num.min(start + OUTPUTS_AT_ONCE, logits.len())
         if best.len() == most && !(log_probability + tinyasr.num.largest(logits[start..end]) - log_sum > best[most - 1].score) {
             start = end
             continue
@@ -389,7 +395,7 @@ fn Model.beam_search_by_frame(model: Model, weights: [u8], should_stop: || -> bo
     let seen = TokenProducts { ids: Vec.new(), rows: Vec.new() }
     let blank = blank_output(model.outputs[language].ids)
     for frame in 0..frames {
-        if frame % 16 == 0 && should_stop() { return Vec.new() }
+        if frame % FRAMES_BETWEEN_STOP_CHECKS == 0 && should_stop() { return Vec.new() }
         let count = hypotheses.len()
         let logits = model.outputs[language].linear.apply_here(weights, joiner_inputs(projected[frame * width..(frame + 1) * width], hypotheses), count)
         let outputs = logits.len() / count
@@ -445,7 +451,7 @@ fn Model.beam_search_by_duration(model: Model, weights: [u8], should_stop: || ->
     let best_at = Vec.filled<f32>(frames, -std.f32.MAX)
     waiting_at[0].push(Hypothesis { memory: model.new_memory(weights, language), log_probability: 0.0, tokens: Vec.new(), needs_advance: false })
     for frame in 0..frames {
-        if frame % 16 == 0 && should_stop() { return Vec.new() }
+        if frame % FRAMES_BETWEEN_STOP_CHECKS == 0 && should_stop() { return Vec.new() }
         let current = std.mem.take(mut waiting_at[frame])
         for _ in 0..MOST_STILL_TOKENS + 1 {
             if current.len() == 0 { break }
@@ -474,18 +480,18 @@ fn Model.beam_search_by_duration(model: Model, weights: [u8], should_stop: || ->
                 for choice in best_tokens {
                     for length in 0..durations {
                         if model.outputs[language].ids[choice.output] == 0 && length == 0 { continue }
-                        keep_best(mut best, Choice { score: current[index].log_probability + choice.token_log_probability + duration_shares[length], hypothesis: length, output: choice.output, token_log_probability: choice.token_log_probability }, beam)
+                        keep_best(mut best, Choice { score: current[index].log_probability + choice.token_log_probability + duration_shares[length], hypothesis: index, duration: length, output: choice.output, token_log_probability: choice.token_log_probability }, beam)
                     }
                 }
                 for choice in best {
                     let next = current[index].extended(choice, model.outputs[language].ids[choice.output], frame)
-                    if choice.hypothesis == 0 {
+                    if choice.duration == 0 {
                         put_or_merge(mut same_frame, next)
-                    } else if frame + choice.hypothesis >= frames {
+                    } else if frame + choice.duration >= frames {
                         put_or_merge(mut finished, next)
                     } else {
-                        best_at[frame + choice.hypothesis] = best_at[frame + choice.hypothesis].max(next.log_probability)
-                        put_or_merge(mut waiting_at[frame + choice.hypothesis], next)
+                        best_at[frame + choice.duration] = best_at[frame + choice.duration].max(next.log_probability)
+                        put_or_merge(mut waiting_at[frame + choice.duration], next)
                     }
                 }
             }
@@ -504,7 +510,7 @@ fn Model.beam_search_by_duration(model: Model, weights: [u8], should_stop: || ->
 /// short to hold a word.
 pub fn Model.encode(model: Model, weights: [u8], fbank: tinyasr.fbank.Fbank, should_stop: || -> bool, audio: [f32], language: u64) -> Option<(Vec<f32>, u64)> needs { std.tasks.Tasks } {
     let frames = tinyasr.fbank.frame_count(audio.len())
-    if frames < 16 { return .None }
+    if frames < FEWEST_FEATURE_FRAMES { return .None }
     let features = fbank.frames(audio, 0, 0, frames)
     if should_stop() { return .None }
     let language_vector = model.encoder_language[language].to_floats(weights)

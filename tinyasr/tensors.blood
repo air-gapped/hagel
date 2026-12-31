@@ -34,6 +34,12 @@ const MISSING_TENSOR: str = "model file: a tensor is missing (corrupted or wrong
 const WRONG_SHAPE: str = "model file: a tensor has an unexpected shape (corrupted or wrong version?)"
 const BAD_SETTING: str = "model file: a setting is missing or out of range (corrupted or wrong version?)"
 
+const FLOAT_VECTOR: u64 = 0
+const INLINE_FLOATS: u64 = 1
+const FLOAT_PANELS: u64 = 32
+const ONE_SCALE_PER_OUTPUT: u64 = 0
+const TOKEN_ROWS: u64 = 1
+
 pub fn wrong_shape() -> Wrong { Wrong { why: WRONG_SHAPE } }
 
 @derive(Copy)
@@ -134,7 +140,7 @@ pub fn Tensors.rows_and_cols(tensors: Tensors, name: str) -> (u64, u64) fails { 
 /// Only small inline weights are copied from the index.
 fn Tensors.inline_floats(tensors: Tensors, name: str) -> Vec<f32> fails { Wrong } {
     let .Some(record) = tensors.records.get_view_str(name) else { fail Wrong { why: MISSING_TENSOR } }
-    if record.bits != 1 { fail wrong_shape() }
+    if record.bits != INLINE_FLOATS { fail wrong_shape() }
     record.inline_values.clone()
 }
 
@@ -167,7 +173,7 @@ fn read_record(index: [u8], mut reader: Reader, panel_bytes: u64, value_bytes: u
     let panels_at = reader.word(index)?
     let values_at = reader.word(index)?
     if rows == 0 || cols == 0 || rows > 1 << 24 || cols > 1 << 20 { fail wrong_shape() }
-    if bits == 1 {
+    if bits == INLINE_FLOATS {
         if cols != 1 || rows > 128 { fail wrong_shape() }
         let inline_values: Vec<f32> = []
         for _ in 0..rows { inline_values.push(std.f32.from_bits(reader.word(index)?.to_u32())) }
@@ -176,22 +182,22 @@ fn read_record(index: [u8], mut reader: Reader, panel_bytes: u64, value_bytes: u
     let padded_rows = (rows + 15) / 16 * 16
     let panel_size = 0u64
     let value_count = rows * cols
-    if bits == 32 {
+    if bits == FLOAT_PANELS {
         value_count = padded_rows * cols
-    } else if bits == 8 && group <= 1 {
-        value_count = if group == 1 { rows } else { padded_rows }
+    } else if bits == 8 && (group == ONE_SCALE_PER_OUTPUT || group == TOKEN_ROWS) {
+        value_count = if group == TOKEN_ROWS { rows } else { padded_rows }
         panel_size = value_count * cols
     } else if (bits == 4 || bits == 8) && group > 0 && group % 16 == 0 && cols % group == 0 {
         value_count = padded_rows * (cols / group)
         panel_size = padded_rows * cols * bits / 8
-    } else if bits != 0 { fail wrong_shape() }
+    } else if bits != FLOAT_VECTOR { fail wrong_shape() }
     if panels_at + panel_size > panel_bytes || values_at + value_count * 4 > value_bytes { fail Wrong { why: BAD_HEADER } }
     Tensor { rows, cols, bits, group, panels_at, values_at, inline_values: Vec.new() }
 }
 
 pub fn Tensors.embedding_places(tensors: Tensors) -> (u64, u64) fails { Wrong } {
     let .Some(record) = tensors.records.get_view_str("decoder.embedding.weight") else { fail wrong_shape() }
-    if record.bits != 8 || record.group != 1 { fail wrong_shape() }
+    if record.bits != 8 || record.group != TOKEN_ROWS { fail wrong_shape() }
     (tensors.panels_at() + record.panels_at, record.values_at)
 }
 
@@ -202,14 +208,14 @@ pub fn Tensors.linear(tensors: Tensors, name: str, bias: bool, outputs: u64, inp
 pub fn Tensors.linear_named(tensors: Tensors, name: str, bias_name: str, expected_outputs: u64, inputs: u64) -> tinyasr.linear.Linear fails { Wrong } {
     let .Some(record) = tensors.records.get_view_str(name) else { fail Wrong { why: "model file: missing $name" } }
     let outputs = record.rows
-    if (expected_outputs != 0 && outputs != expected_outputs) || inputs != record.cols || record.bits <= 1 || record.group == 1 { fail wrong_shape() }
+    if (expected_outputs != 0 && outputs != expected_outputs) || inputs != record.cols || record.bits == FLOAT_VECTOR || record.bits == INLINE_FLOATS || record.group == TOKEN_ROWS { fail wrong_shape() }
     let bias = if bias_name.len() > 0 { tensors.vector(bias_name, outputs)? } else { Vector {} }
     let values_at = record.values_at
-    if record.bits == 32 {
+    if record.bits == FLOAT_PANELS {
         return tinyasr.linear.Linear { weight: .F32(tinyasr.linear.FloatMatrix { outputs, inputs, mapped_at: values_at }), bias }
     }
     let weights_at = tensors.panels_at() + record.panels_at
-    if record.group == 0 {
+    if record.group == ONE_SCALE_PER_OUTPUT {
         return tinyasr.linear.Linear { weight: .Byte(tinyasr.linear.ByteMatrix { outputs, inputs, weights_at, scales_at: values_at }), bias }
     }
     tinyasr.linear.Linear { weight: .Int(tinyasr.linear.IntMatrix { outputs, inputs, group: record.group, four_bit: record.bits == 4, weights_at, scales_at: values_at }), bias }

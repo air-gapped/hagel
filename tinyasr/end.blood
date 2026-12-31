@@ -14,7 +14,7 @@ struct SentenceEndHead {
     bias: f32,
 }
 
-const HEAD_FRAMES: u64 = 50
+const MOST_HEAD_FRAMES: u64 = 50
 
 /// Run greedy search on the same encoder rows that beam search can reuse.
 pub fn Model.speaker_finished(model: Model, weights: [u8], encoded: [f32], frames: u64, lang: u64, should_stop: || -> bool) -> bool needs { std.tasks.Tasks } {
@@ -30,7 +30,7 @@ pub fn Model.speaker_finished(model: Model, weights: [u8], encoded: [f32], frame
         for i in model.context_length - 1..context.len() { layer.step(weights, model.token_vector(weights, context[i]), mut hidden, mut cell) }
         tinyasr.num.add_scaled(mut decoded, layer.gate, layer.proj.apply_here(weights, hidden, 1))
     }
-    let used_frames = if frames < HEAD_FRAMES { frames } else { HEAD_FRAMES }
+    let used_frames = if frames < MOST_HEAD_FRAMES { frames } else { MOST_HEAD_FRAMES }
     head.chance(weights, encoded[(frames - used_frames) * width..frames * width], used_frames, decoded) > 0.5
 }
 
@@ -39,7 +39,7 @@ fn SentenceEndHead.chance(head: SentenceEndHead, weights: [u8], encoded: [f32], 
     let rows = head.encoder.apply_here(weights, encoded, frames)
     gelu(mut rows)
     let width = rows.len() / frames
-    hagel.add_to(mut rows, head.positions.to_floats(weights)[(HEAD_FRAMES - frames) * width..HEAD_FRAMES * width])
+    hagel.add_to(mut rows, head.positions.to_floats(weights)[(MOST_HEAD_FRAMES - frames) * width..MOST_HEAD_FRAMES * width])
     let attention = head.attention.apply_here(weights, rows, frames)
     let largest = tinyasr.num.largest(attention)
     tinyasr.num.exp_shifted_each(mut attention, largest)
@@ -62,7 +62,7 @@ fn SentenceEndHead.load(tensors: tinyasr.tensors.Tensors, encoder_width: u64, de
     let decoder = tensors.linear("eou_head.d.0", true, 0, decoder_width)?
     let hidden_output = tensors.linear("eou_head.out.0", true, 0, 2 * width + decoder.outputs())?
     .Some(SentenceEndHead {
-        positions: tensors.vector("eou_head.pos", HEAD_FRAMES * width)?,
+        positions: tensors.vector("eou_head.pos", MOST_HEAD_FRAMES * width)?,
         // A common attention bias cancels in softmax.
         attention: tensors.linear("eou_head.att", false, 1, width)?,
         bias: tensors.scalar("eou_head.out.2.bias")?,
