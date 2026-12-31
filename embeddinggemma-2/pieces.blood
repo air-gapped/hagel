@@ -92,7 +92,7 @@ fn indexed_pieces(mut c: Child, one: hagel.Opened, param: str, gone: || -> bool,
     hagel.Media.read(one, 0, mut head, gone)?
     let kind = head[4..8]
     if kind != b"ftyp" && kind != b"moov" && kind != b"mdat" && kind != b"free" && kind != b"wide" && kind != b"skip" {
-        fail NeedList { reason: "ffmpeg cannot list this film" }
+        fail NeedList {}
     }
     let plan = Plan { ranges: one.disk.fd < 0 }
     if plan.ranges {

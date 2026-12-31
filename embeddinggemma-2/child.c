@@ -215,7 +215,7 @@ int hagel_video_start(struct child *c, int64_t timestamp) {
     char *probe[] = { "ffmpeg", "-version", NULL };
     char *list[] = { "ffmpeg", "-nostdin", "-v", "quiet", "-threads", "2", "-filter_threads", "1",
         "-max_pixels", "9437184", "-copyts", "-fflags", "+genpts", "-protocol_whitelist", "fd", "-i", "fd:",
-        "-map", "0:v:0", "-c", "copy", "-copyinkf", "-copytb", "1", "-f", "framecrc", "pipe:1", NULL };
+        "-map", "0:V:0", "-c", "copy", "-copyinkf", "-copytb", "1", "-f", "framecrc", "pipe:1", NULL };
     char *absolute = c->absolute ? "1" : "0";
     char *mp4[] = { "ffmpeg", "-nostdin", "-v", "quiet", "-xerror", "-threads", "2",
         "-filter_threads", "1", "-max_pixels", "9437184", "-protocol_whitelist", "fd",
@@ -228,7 +228,7 @@ int hagel_video_start(struct child *c, int64_t timestamp) {
     snprintf(filter, sizeof filter, "select=eq(pts\\,%ld),scale=in_chroma_loc=center", (long)c->pts);
     char *pick[] = { "ffmpeg", "-ss", at, "-noaccurate_seek", "-nostdin", "-v", "quiet",
         "-threads", "2", "-filter_threads", "1", "-max_pixels", "9437184", "-copyts",
-        "-protocol_whitelist", "fd", "-apply_cropping", "codec", "-i", "fd:", "-map", "0:v:0", "-vf", filter,
+        "-protocol_whitelist", "fd", "-apply_cropping", "codec", "-i", "fd:", "-map", "0:V:0", "-vf", filter,
         "-frames:v", "1", "-fps_mode", "passthrough", "-threads", "1", "-c:v", "ppm",
         "-pix_fmt", "rgb24", "-f", "image2pipe", "pipe:1", NULL };
     // Omit all three seek arguments for a read from the beginning.
