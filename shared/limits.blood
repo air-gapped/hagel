@@ -2,23 +2,23 @@ namespace hagel
 
 @derive(std.Json)
 pub struct Limits {
-    @std.Json(rename: "body") pub max_body_bytes: u64
-    @std.Json(rename: "all") pub max_all_calls_bytes: u64
-    @std.Json(rename: "short") pub small_call_extra_bytes: u64
-    @std.Json(rename: "answers") pub max_all_answers_bytes: u64
-    @std.Json(rename: "stop_ms") pub call_stall_timeout_ms: u64
-    @std.Json(rename: "call_ms") pub call_arrival_timeout_ms: u64
-    @std.Json(rename: "answer_ns") pub answer_read_timeout_ns: u64
-    @std.Json(rename: "read_ns") pub answer_stall_timeout_ns: u64
-    @std.Json(rename: "wait_ns") pub max_short_call_wait_ns: u64
-    @std.Json(rename: "long_wait_ns") pub max_long_call_wait_ns: u64
-    @std.Json(rename: "media_wait_ns") pub max_media_call_wait_ns: u64
-    @std.Json(rename: "queue") pub queue_places: u64
-    @std.Json(rename: "short_queue") pub short_call_extra_places: u64
-    @std.Json(rename: "conns") pub max_connections: u64
-    @std.Json(rename: "leave_ns") pub refused_caller_keep_open_ns: u64
-    @std.Json(rename: "small") pub small_body_bytes: u64 = SMALL_BODY_BYTES
-    @std.Json(rename: "work_ns") pub max_work_ns: u64 = NO_WORK_LIMIT
+    pub max_body_bytes: u64
+    pub max_all_calls_bytes: u64
+    pub small_call_extra_bytes: u64
+    pub max_all_answers_bytes: u64
+    pub call_stall_timeout_ms: u64
+    pub call_arrival_timeout_ms: u64
+    pub answer_read_timeout_ns: u64
+    pub answer_stall_timeout_ns: u64
+    pub max_short_call_wait_ns: u64
+    pub max_long_call_wait_ns: u64
+    pub max_media_call_wait_ns: u64
+    pub queue_places: u64
+    pub short_call_extra_places: u64
+    pub max_connections: u64
+    pub refused_caller_keep_open_ns: u64
+    pub small_body_bytes: u64 = SMALL_BODY_BYTES
+    pub max_work_ns: u64 = NO_WORK_LIMIT
 }
 
 priv const NO_WORK_LIMIT: u64 = 0

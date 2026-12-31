@@ -777,8 +777,8 @@ fn log_when_started_by_main(takes_media: bool) -> str needs { hagel.Decoder, Loc
     }
 }
 
-test "the start log keeps its names for the limits" {
-    assert std.json.encode(LIMITS) == r#"{"body":8000000,"all":80000000,"short":16000000,"answers":84000000,"stop_ms":5000,"call_ms":30000,"answer_ns":60000000000,"read_ns":10000000000,"wait_ns":30000000000,"long_wait_ns":120000000000,"media_wait_ns":300000000000,"queue":64,"short_queue":16,"conns":256,"leave_ns":3000000000,"small":65536,"work_ns":0}"#
+test "the start log names each limit as the code does" {
+    assert std.json.encode(LIMITS) == r#"{"max_body_bytes":8000000,"max_all_calls_bytes":80000000,"small_call_extra_bytes":16000000,"max_all_answers_bytes":84000000,"call_stall_timeout_ms":5000,"call_arrival_timeout_ms":30000,"answer_read_timeout_ns":60000000000,"answer_stall_timeout_ns":10000000000,"max_short_call_wait_ns":30000000000,"max_long_call_wait_ns":120000000000,"max_media_call_wait_ns":300000000000,"queue_places":64,"short_call_extra_places":16,"max_connections":256,"refused_caller_keep_open_ns":3000000000,"small_body_bytes":65536,"max_work_ns":0}"#
 }
 
 test "main starts the server with these limits" {
