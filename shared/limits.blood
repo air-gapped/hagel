@@ -379,7 +379,7 @@ pub layer LimitedNet(traffic_lock: std.sync.Mutex<Traffic>, meters: Meters, call
         traffic_lock.with({ mut traffic => traffic.keep_open_unless_already(raw_fd, now_ns + traffic.limits.refused_caller_keep_open_ns) })
         let status = if body_too_large { 413u16 } else { 503u16 }
         let refusal = if body_too_large { traffic_lock.with({ mut traffic => traffic.body_too_large_response(received.len()) }) } else { overloaded_response(traffic_lock.with({ mut traffic => traffic.refusal_param.clone() })) }
-        std.sys.Net.send(fd, std.bytes.of_str(raw_http_text(refusal))) ?? ()
+        std.sys.Net.send(fd, std.bytes.of_str(json_refusal_as_http_text(refusal))) ?? ()
         std.sys.Net.shutdown_write(fd) ?? ()
         meters.count_response(path, status)
         log_request(http.RequestMeta { start_ns: now_ns }, if path == OTHER_PATH { "" } else { "POST" }, path, status, .None, 0)

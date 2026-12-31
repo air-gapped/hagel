@@ -104,8 +104,8 @@ test "a call logs at most three unknown field names without changing its answer"
         let odd_answer = answer(model_file, model, tokenizer, odd_call, mut facts_of_odd_call, { _ => true }, { => false })
         assert plain_answer.status == 200 && odd_answer.status == 200
         assert plain_answer.body is .Text(plain_json) && odd_answer.body is .Text(odd_json) && plain_json == odd_json
-        assert !facts_of_plain_call.log_fields().contains("unknown_fields")
-        assert facts_of_odd_call.log_fields().ends_with(",\"unknown_fields\":[\"dimesions\",\"$long_name\",\"odd field\"]")
+        assert !facts_of_plain_call.comma_led_log_json().contains("unknown_fields")
+        assert facts_of_odd_call.comma_led_log_json().ends_with(",\"unknown_fields\":[\"dimesions\",\"$long_name\",\"odd field\"]")
     }
 }
 
@@ -473,7 +473,7 @@ test "the version in the log is the package's" {
 }
 
 test "the metrics show the queue under hagel's names and llm-d's" {
-    let meters = hagel.Meters.new(2, program_facts(false, LIMITS))?
+    let meters = hagel.Meters.new(2, program_config(false, LIMITS))?
     defer hagel.Meters.close(move meters)
     meters.working.inc()
     meters.record_worked_call(EMBEDDINGS_PATH, 200, 500_000_000, 100_000_000, [8, 2, 3])

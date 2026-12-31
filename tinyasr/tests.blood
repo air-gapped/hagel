@@ -57,7 +57,7 @@ test "a quiet gap after a change of speaker still gets its words" {
         let model = map.view_of()
         let engine = open_engine(model)?
         let vad = tinyasr.vad.Vad.from_onnx(std.sys.Fs.read("models/silero_vad.onnx")?)?
-        let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: program_facts("", 1, languages(engine)).limits })
+        let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: program_config("", 1, languages(engine)).limits })
         defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
         let call = hagel.Call.new(traffic_lock, http.ConnId { slot: 1, gen: 1 }, 1)
         for (lang, start, end, phrase) in [("da", 0u64, 478u64, "yderliggende øer"), ("ru", 36u64, 136u64, "главное направление"), ("ru", 0u64, 316u64, "Она")] {
@@ -91,7 +91,7 @@ fn recordings(files: [(str,str)], missed: str = "") needs { hagel.Decoder, std.s
     let vad = tinyasr.vad.Vad.from_onnx(std.sys.Fs.read("models/silero_vad.onnx")?)?
     let width = max_pieces_at_once(std.tasks.Tasks.width())
     assert width > 0 && width * work_bytes(30) + work_bytes(SHORT_CALL_SECONDS) <= MAX_ENGINE_WORK_BYTES
-    let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: program_facts("", width, codes).limits })
+    let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: program_config("", width, codes).limits })
     defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
     let conn = http.ConnId { slot: 1, gen: 1 }
     let call = hagel.Call.new(traffic_lock, conn, 1)
@@ -103,7 +103,7 @@ fn recordings(files: [(str,str)], missed: str = "") needs { hagel.Decoder, std.s
         let gap = answer_json.field("unheard")?.index(0)?
         assert gap.field("start")?.as_f64()? == 5.92
         assert gap.field("end")?.as_f64()? == answer_json.field("duration")?.as_f64()?
-        let logged = "{\"request\":1${done.log_fields}}"
+        let logged = "{\"request\":1${done.comma_led_log_json}}"
         assert (std.json.Cursor.new(logged).field("unheard_seconds")?.as_f64()? - 5.9).abs() < 0.000001
     }
     for (file, first) in files {
@@ -138,7 +138,7 @@ fn recordings(files: [(str,str)], missed: str = "") needs { hagel.Decoder, std.s
             assert done.response.status == 200 && done.counter_increments[0] == 1
             let .Text(text) = done.response.body else { assert false; return }
             if first == "" {
-                assert !done.log_fields.contains("unheard_seconds")
+                assert !done.comma_led_log_json.contains("unheard_seconds")
                 if format == "json" { assert text == "{\"text\":\"\"}"; continue }
                 assert text.contains("\"unheard\":[]")
                 return
@@ -173,7 +173,7 @@ fn recordings(files: [(str,str)], missed: str = "") needs { hagel.Decoder, std.s
 }
 
 test "the queue, two decoders and the engine fit in one GB" {
-    let limits = program_facts("", 1, ["en"]).limits
+    let limits = program_config("", 1, ["en"]).limits
     // Allow for receive buffer growth, buffered answers and three copies
     // of a reply being written on each worker.
     let wire = 2 * (limits.max_all_calls_bytes + limits.small_call_extra_bytes + limits.max_all_answers_bytes) + 6 * MAX_ANSWER_BYTES
@@ -201,7 +201,7 @@ fn add_waiting_call(mut traffic: hagel.Traffic, number: u64, kind: hagel.CallKin
 }
 
 fn traffic_with_queue() -> hagel.Traffic {
-    let info = program_facts("", 1, ["en"])
+    let info = program_config("", 1, ["en"])
     hagel.Traffic { limits: info.limits.clone(), queue_counts_only_waiting: info.queue_counts_only_waiting, short_calls_first: info.short_calls_first }
 }
 
@@ -248,9 +248,9 @@ test "work on a call stops 300 seconds after it began, however long it waited" {
     let call = hagel.Call.new(traffic_lock, http.ConnId { slot: 1, gen: 1 }, 1)
     assert traffic_lock.with({ mut traffic => { traffic.mark_overdue_work(100 * SECOND); start_next_slot(mut traffic, 100 * SECOND) } }) == 1
     traffic_lock.with({ mut traffic => traffic.mark_overdue_work(400 * SECOND) })
-    assert !call.should_stop() && !call.is_out_of_time()
+    assert !call.should_stop() && !call.is_past_work_deadline()
     traffic_lock.with({ mut traffic => traffic.mark_overdue_work(400 * SECOND + 1) })
-    assert call.should_stop() && call.is_out_of_time() && stopped_call_result(call).response.status == 400
+    assert call.should_stop() && call.is_past_work_deadline() && stopped_call_result(call).response.status == 400
 }
 
 test "a sentence continues in the next cue and a late full stop makes a cut" {

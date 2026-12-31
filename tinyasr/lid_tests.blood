@@ -79,7 +79,7 @@ test "two callers get their own language and silence has a default" {
         let engine = open_engine(model)?
         let codes = languages(engine, true)
         let vad = tinyasr.vad.Vad.from_onnx(std.sys.Fs.read("models/silero_vad.onnx")?)?
-        let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: program_facts("", 1, codes).limits })
+        let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: program_config("", 1, codes).limits })
         defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
         let kind = "multipart/form-data; boundary=a"
         let finder_file = std.sys.Fs.read("models/tinylid.bin")?
@@ -89,7 +89,7 @@ test "two callers get their own language and silence has a default" {
         let results = std.tasks.par_map_dynamic([1u64, 2], 1) { number =>
             let call = hagel.Call.new(traffic_lock, http.ConnId { slot: number.to_u32(), gen: 1 }, number)
             let done = transcribe_call(engine, model, vad, codes, 1, call, kind, if number == 1 { swedish } else { english }, guess)
-            (done.response.header("Content-Language") ?? "", done.log_fields)
+            (done.response.header("Content-Language") ?? "", done.comma_led_log_json)
         }
         assert results[0].0 == "sv" && results[1].0 == "en"
         for result in results { assert result.1.contains("guessed") }
@@ -100,7 +100,7 @@ test "two callers get their own language and silence has a default" {
             let choice = LanguageGuess.new(engine, setting, if setting.len() == 2 { finder_file[..0] } else { finder_file[..] })?
             let done = transcribe_call(engine, model, vad, codes, 1, call, kind, upload(path, lang)?, choice)
             assert done.response.header("Content-Language") == .Some(expected.clone())
-            if lang != "" { assert done.log_fields.contains("named") }
+            if lang != "" { assert done.comma_led_log_json.contains("named") }
             let .Text(text) = done.response.body else { assert false; return }
             assert std.json.Cursor.new(text).field("language")?.as_str()? == expected
             assert std.json.Cursor.new(text).field("text")?.as_str()? == ""

@@ -57,8 +57,8 @@ test "rerank reports passage cuts and returns only the requested results" {
         assert cut.u64_or("max_tokens_per_doc", 0)? == 2
         assert cut.u64_or("max_pair_tokens", 0)? == 512
         assert result.counter_increments == [2u64, 10u64]
-        assert result.log_fields.contains("\"truncated_documents\":1")
-        assert result.log_fields.contains("\"unknown_fields\":[\"client_tag\"]")
+        assert result.comma_led_log_json.contains("\"truncated_documents\":1")
+        assert result.comma_led_log_json.contains("\"unknown_fields\":[\"client_tag\"]")
     }
 }
 
@@ -105,7 +105,7 @@ test "rerank estimates repeated query work and the number of passages in the sho
 }
 
 fn traffic_with_waiting(short_calls: u64, long_calls: u64) -> hagel.Traffic fails { http.Rejected } {
-    let traffic = hagel.Traffic { limits: program_facts().limits, queue_counts_only_waiting: program_facts().queue_counts_only_waiting }
+    let traffic = hagel.Traffic { limits: program_config().limits, queue_counts_only_waiting: program_config().queue_counts_only_waiting }
     let head = "POST / HTTP/1.1\r\nHost: x\r\n\r\n"
     for i in 0..short_calls + long_calls {
         let received = std.bytes.Bytes.new()

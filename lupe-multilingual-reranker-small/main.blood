@@ -23,7 +23,7 @@ pub fn main() fails { std.sys.IoError } {
         let tokenizer = open_tokenizer(model_file, model)
         let free_maps = std.sync.Mutex.new(move maps)
         let code = try {
-            provide { Rerank(model, tokenizer), RerankCallClassifier } { hagel.serve_until_stopped(free_maps, model_start, model_end, program_facts())? }
+            provide { Rerank(model, tokenizer), RerankCallClassifier } { hagel.serve_from_environment(free_maps, model_start, model_end, program_config())? }
         } catch {
             std.sys.IoError { kind, path } => {
                 hagel.log_error("cannot serve. ${std.sys.IoError { kind, path: path.clone() }}")

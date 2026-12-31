@@ -469,7 +469,7 @@ pub layer EmbeddingHandler(model: hagel.Model, tokenizer: Tokenizer, ffmpeg_path
         } else {
             answer_with_addresses(model_file, model, tokenizer, req, call, mut facts, ffmpeg_path, fetch_config, media_root, media_folder_fd, call.shared_traffic_lock(), calls_fetching)
         }
-        hagel.CallResult { response: move response, counter_increments: [facts.total_tokens, facts.text_count, facts.picture_count], log_fields: facts.log_fields(), logged_error: facts.refusal_message.clone() }
+        hagel.CallResult { response: move response, counter_increments: [facts.total_tokens, facts.text_count, facts.picture_count], comma_led_log_json: facts.comma_led_log_json(), logged_error: facts.refusal_message.clone() }
     }
 }
 
@@ -487,8 +487,8 @@ pub fn serve(free_maps: std.sync.Mutex<Vec<std.ReadMap>>, model_range: ModelRang
         }
     }
     let ffmpeg_path = ffmpeg_setting ?? ""
-    let facts = program_facts(model.has_media, limits_for(model.has_media), ffmpeg_path)
-    facts.start_log_fields.push(ffmpeg_log_fields)
+    let facts = program_config(model.has_media, limits_for(model.has_media), ffmpeg_path)
+    facts.comma_led_start_log_json.push(ffmpeg_log_fields)
     let media_root = if model.has_media { std.sys.Env.var("HAGEL_MEDIA_PATH") ?? "" } else { "" }
     let media_folder_fd = if media_root.len() > 0 { LocalHost.open_folder(media_root) } else { -1i32 }
     if media_root.len() > 0 && media_folder_fd < 0 {
@@ -499,6 +499,6 @@ pub fn serve(free_maps: std.sync.Mutex<Vec<std.ReadMap>>, model_range: ModelRang
     let fetch_config = if model.has_media { hagel.FetchConfig.from_env() } else { hagel.FetchConfig {} }
     fetch_config.max_calls_fetching = max_calls_fetching(std.tasks.Tasks.width())
     provide { EmbeddingHandler(model, tokenizer, ffmpeg_path, media_root, media_folder_fd, fetch_config), EmbeddingCallClassifier(model.has_media) } {
-        hagel.serve_until_stopped(free_maps, model_range.start, model_range.end, facts)?
+        hagel.serve_from_environment(free_maps, model_range.start, model_range.end, facts)?
     }
 }

@@ -51,23 +51,23 @@ priv fn read_setting(name: str, default: str) -> Setting needs { std.sys.Env } {
     }
 }
 
-priv fn log_server_start(settings: [Setting], threads: u64, facts: ProgramFacts, max_calls_and_long_calls: (u64, u64), memory_limit_bytes: Option<u64>) needs { std.sys.Clock, std.sys.Stdio } {
+priv fn log_server_start(settings: [Setting], threads: u64, config: ProgramConfig, max_calls_and_long_calls: (u64, u64), memory_limit_bytes: Option<u64>) needs { std.sys.Clock, std.sys.Stdio } {
     let log_line = start_log_line("info", "start")
-    log_line.add_text("version", facts.program_version)
-    log_line.add_text("model", facts.model_name)
-    log_line.add_text("model_origin", facts.model_origin)
-    log_line.add_text("model_file", facts.model_file_name)
-    log_line.add_text("model_format", facts.model_format)
-    log_line.add_text("model_sha256", facts.model_sha256)
-    log_line.add_text("model_license", facts.model_license)
-    log_line.add_text("takes", facts.accepted_input)
-    log_line.json.push(facts.start_log_fields)
+    log_line.add_text("version", config.program_version)
+    log_line.add_text("model", config.model_name)
+    log_line.add_text("model_origin", config.model_origin)
+    log_line.add_text("model_file", config.model_file_name)
+    log_line.add_text("model_format", config.model_format)
+    log_line.add_text("model_sha256", config.model_sha256)
+    log_line.add_text("model_license", config.model_license)
+    log_line.add_text("takes", config.accepted_input)
+    log_line.json.push(config.comma_led_start_log_json)
     log_line.add_number("threads", threads)
     log_line.add_number("calls_at_once", max_calls_and_long_calls.0)
     log_line.add_number("long_calls_at_once", max_calls_and_long_calls.1)
     if memory_limit_bytes is .Some(limit) { log_line.add_number("memory_limit", limit) }
     log_line.begin_field("limits")
-    log_line.json.push(limits_json(facts))
+    log_line.json.push(limits_json(config))
     log_line.begin_field("config")
     log_line.json.push("{")
     for i in 0..settings.len() {
@@ -95,10 +95,10 @@ priv fn log_request(meta: http.RequestMeta, method: str, path: str, status: u16,
     log_line.write()
 }
 
-pub fn limits_json(facts: ProgramFacts) -> str {
-    let json = std.json.encode(facts.limits.clone())
+pub fn limits_json(config: ProgramConfig) -> str {
+    let json = std.json.encode(config.limits.clone())
     let first_comma = std.bytes.find(std.bytes.of_str(json), 0, json.len(), b",")
-    "${std.text.from_utf8_slice(std.bytes.of_str(json)[0..first_comma]) ?? ""}${facts.limits_log_fields}${std.text.from_utf8_slice(std.bytes.of_str(json)[first_comma..]) ?? ""}"
+    "${std.text.from_utf8_slice(std.bytes.of_str(json)[0..first_comma]) ?? ""}${config.comma_led_limits_log_json}${std.text.from_utf8_slice(std.bytes.of_str(json)[first_comma..]) ?? ""}"
 }
 
 priv const MAX_LOGGED_UNKNOWN_FIELDS: u64 = 3

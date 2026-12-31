@@ -14,11 +14,11 @@ const AUDIO_LIMITS: hagel.Limits = hagel.Limits {
     queue_places: 4, short_call_extra_places: 0, max_connections: 16, refused_caller_keep_open_ns: SECOND
 }
 
-fn transcription_facts() -> hagel.ProgramFacts {
-    hagel.ProgramFacts {
+fn transcription_config() -> hagel.ProgramConfig {
+    hagel.ProgramConfig {
         model_name: "test-transcription", model_owner: "hagel", model_origin: "", model_file_name: "", model_format: "", model_sha256: "", model_license: "",
         program_version: "0", accepted_input: "file", call_paths: [TRANSCRIPTION_PATH], limits: AUDIO_LIMITS, drain_ms: 1000, max_answer_bytes: 4096,
-        counters: [("hagel_seconds_total", "Seconds worked"), ("hagel_files_total", "Files read")],
+        counter_names_and_help: [("hagel_seconds_total", "Seconds worked"), ("hagel_files_total", "Files read")],
         body_too_large_json_halves: .Some(FILE_TOO_LARGE_JSON_HALVES), queue_counts_only_waiting: true
     }
 }
@@ -84,7 +84,7 @@ layer SumOfFileBytes: hagel.CallHandler needs { std.sys.Clock } {
         for byte in req.body_bytes()[start..end] { sum += byte.to_u64() }
         hagel.CallResult {
             response: http.Response.text(200, "{\"length\":$length,\"sum\":$sum}").with_content_type("application/json"),
-            counter_increments: [WORK_SECONDS, 1], log_fields: ",\"seconds\":$WORK_SECONDS,\"files\":1"
+            counter_increments: [WORK_SECONDS, 1], comma_led_log_json: ",\"seconds\":$WORK_SECONDS,\"files\":1"
         }
     }
 }
@@ -213,10 +213,10 @@ fn check_transcription_server(handle: http.ServerHandle, traffic_lock: std.sync.
 test "model-free transcription uses the shared server over HTTP" {
     provide { std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.PoolTasks } {
         provide { std.sys.Stdio.Capture, std.sys.Signals.Test, http.SseHub.None, http.PipeLane.None, SumOfFileBytes, EveryCallIsMedia } {
-            let program_facts = transcription_facts()
-            let pool = hagel.open_worker_pool(1, program_facts)?
+            let program_config = transcription_config()
+            let pool = hagel.open_worker_pool(1, program_config)?
             defer pool.release()
-            let meters = hagel.Meters.new(1, program_facts)?
+            let meters = hagel.Meters.new(1, program_config)?
             defer hagel.Meters.close(move meters)
             let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: AUDIO_LIMITS })
             defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
@@ -224,11 +224,11 @@ test "model-free transcription uses the shared server over HTTP" {
             defer hagel.close_maps(std.sync.Mutex.into_inner(move no_maps))
             let signals = std.sys.Signals.open([.Term])?
             defer signals.close() ?? ()
-            let (server, handle) = http.BoundServer.bind(hagel.http_server_config(AUDIO_LIMITS, http.LOOPBACK, 0, program_facts.drain_ms))?
+            let (server, handle) = http.BoundServer.bind(hagel.http_server_config(AUDIO_LIMITS, http.LOOPBACK, 0, program_config.drain_ms))?
             defer handle.release()
             scope {
                 let caller = fork { try check_transcription_server(handle, traffic_lock) }
-                let served = try { hagel.run_server(move server, signals, pool, no_maps, 0, 0, program_facts, meters, traffic_lock, 1)?; true } catch {
+                let served = try { hagel.run_server(move server, signals, pool, no_maps, 0, 0, program_config, meters, traffic_lock, 1)?; true } catch {
                     _ => { std.sys.Stdio.eprintln("the transcription server failed"); false }
                 }
                 std.tasks.Task.join_ok(move caller)?

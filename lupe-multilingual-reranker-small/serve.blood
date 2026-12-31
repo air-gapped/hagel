@@ -159,11 +159,11 @@ pub fn answer(model_file: [u8], model: hagel.Model, tokenizer: Tokenizer, path: 
         hagel.Refusal { message, param } => {
             let status = if param == "model" { 404u16 } else if param == "" { 499u16 } else { 400u16 }
             let reply = hagel.error_response(status, hagel.Refusal.new(message, if param == "" { "documents" } else { param }))
-            return hagel.CallResult { response: move reply, log_fields: move unknown_fields, logged_error: move message }
+            return hagel.CallResult { response: move reply, comma_led_log_json: move unknown_fields, logged_error: move message }
         }
         std.json.Bad { .. } => {
             let message = "the body is not the JSON this call takes"
-            return hagel.CallResult { response: hagel.error_response(400, hagel.Refusal.new(message, "body")), log_fields: move unknown_fields, logged_error: move message }
+            return hagel.CallResult { response: hagel.error_response(400, hagel.Refusal.new(message, "body")), comma_led_log_json: move unknown_fields, logged_error: move message }
         }
     }
     let max_answer_bytes = ANSWER_FRAME_BYTES + request.result_count * RESULT_WITHOUT_TEXT_BYTES + request.max_echoed_bytes
@@ -171,7 +171,7 @@ pub fn answer(model_file: [u8], model: hagel.Model, tokenizer: Tokenizer, path: 
     let logits = score(model_file, model, request.pairs, should_stop)
     let document_count = request.pairs.len()
     if should_stop() || logits.len() != document_count {
-        return hagel.CallResult { response: hagel.error_response(499, hagel.Refusal.new(hagel.CALLER_HUNG_UP, "documents")), log_fields: move unknown_fields, logged_error: hagel.CALLER_HUNG_UP }
+        return hagel.CallResult { response: hagel.error_response(499, hagel.Refusal.new(hagel.CALLER_HUNG_UP, "documents")), comma_led_log_json: move unknown_fields, logged_error: hagel.CALLER_HUNG_UP }
     }
     let ranked = sort_by_relevance(logits)
     let json = std.text.Builder.with_capacity(max_answer_bytes)
@@ -200,7 +200,7 @@ pub fn answer(model_file: [u8], model: hagel.Model, tokenizer: Tokenizer, path: 
         log_fields.add_number("max_tokens_per_doc", request.max_passage_tokens)
     }
     log_fields.json.push(unknown_fields)
-    hagel.CallResult { response: http.Response.text(200, json.finish()).with_content_type("application/json"), counter_increments: [document_count, request.total_tokens], log_fields: move log_fields.json }
+    hagel.CallResult { response: http.Response.text(200, json.finish()).with_content_type("application/json"), counter_increments: [document_count, request.total_tokens], comma_led_log_json: move log_fields.json }
 }
 
 pub layer Rerank(model: hagel.Model, tokenizer: Tokenizer): hagel.CallHandler needs { std.tasks.Tasks } {

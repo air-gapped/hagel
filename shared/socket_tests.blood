@@ -169,11 +169,11 @@ priv fn check_sockets(watch: std.sync.Mutex<SocketWatch>) needs { std.sys.Host, 
             max_short_call_wait_ns: 10 * second, max_long_call_wait_ns: second, max_media_call_wait_ns: second,
             queue_places: 64, short_call_extra_places: 4, max_connections: 48, refused_caller_keep_open_ns: second / 5
         }
-        let facts = queue_test_facts(limits)
-        facts.max_answer_bytes = LONG_ANSWER_BYTES
-        let pool = open_worker_pool(2, facts)?
+        let config = queue_test_config(limits)
+        config.max_answer_bytes = LONG_ANSWER_BYTES
+        let pool = open_worker_pool(2, config)?
         defer pool.release()
-        let meters = Meters.new(2, facts)?
+        let meters = Meters.new(2, config)?
         defer Meters.close(move meters)
         let traffic_lock = std.sync.Mutex.new(Traffic { limits: limits.clone() })
         defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
@@ -181,12 +181,12 @@ priv fn check_sockets(watch: std.sync.Mutex<SocketWatch>) needs { std.sys.Host, 
         defer close_maps(std.sync.Mutex.into_inner(move free))
         let signals = std.sys.Signals.open([.Term])?
         defer signals.close() ?? ()
-        let (server, handle) = provide { WatchedNet(watch) } { http.BoundServer.bind(http_server_config(limits, http.LOOPBACK, 0, facts.drain_ms))? }
+        let (server, handle) = provide { WatchedNet(watch) } { http.BoundServer.bind(http_server_config(limits, http.LOOPBACK, 0, config.drain_ms))? }
         defer handle.release()
         let tally = scope {
             let callers = fork { try storm(handle) }
             let served = provide { WatchedNet(watch), WatchedPoll(watch), EchoWork } {
-                try { run_server(move server, signals, pool, free, 0, 0, facts, meters, traffic_lock, 2)?; true } catch {
+                try { run_server(move server, signals, pool, free, 0, 0, config, meters, traffic_lock, 2)?; true } catch {
                     _ => { std.sys.Stdio.eprintln("the server failed"); false }
                 }
             }

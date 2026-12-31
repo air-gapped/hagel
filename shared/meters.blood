@@ -14,25 +14,25 @@ pub struct Meters {
     waiting: metrics.Gauge
 }
 
-pub fn Meters.new(threads: u64, facts: ProgramFacts) -> Meters fails { metrics.Error } {
+pub fn Meters.new(threads: u64, config: ProgramConfig) -> Meters fails { metrics.Error } {
     let registry = metrics.Registry.new()
     errdefer metrics.Registry.close(move registry)
     let model_info = registry.gauge_vec("hagel_info", "The model and the version", ["model", "model_file", "version"])?
     defer metrics.GaugeVec.close(move model_info)
-    model_info.set([facts.model_name.clone(), facts.model_file_name.clone(), facts.program_version.clone()], 1)?
+    model_info.set([config.model_name.clone(), config.model_file_name.clone(), config.program_version.clone()], 1)?
     let thread_count = registry.gauge("hagel_threads", "Threads at work on one request")?
     defer metrics.Gauge.close(move thread_count)
     thread_count.set(threads.to_i64())
     let kv_cache_usage = registry.gauge_vec("vllm:kv_cache_usage_perc", "Always 0: no KV cache", ["engine", "model_name"])?
     defer metrics.GaugeVec.close(move kv_cache_usage)
-    kv_cache_usage.set(["0", facts.model_name.clone()], 0)?
+    kv_cache_usage.set(["0", config.model_name.clone()], 0)?
     let counters = Vec.new_linear<metrics.Counter>()
     errdefer { for counter in move counters { metrics.Counter.close(move counter) } }
-    for (name, help) in facts.counters { counters.push_linear(registry.counter(name, help)?) }
+    for (name, help) in config.counter_names_and_help { counters.push_linear(registry.counter(name, help)?) }
     Meters {
         requests: registry.counter_vec("hagel_requests_total", "Requests answered, without /health and /metrics", ["path", "status"])?
         counters: move counters
-        model_name: facts.model_name.clone()
+        model_name: config.model_name.clone()
         answer_seconds: registry.histogram("hagel_request_seconds", "Time from when the whole request has come to its answer", SECONDS_BUCKETS)?
         queue_seconds: registry.histogram("hagel_queue_seconds", "The part of it spent waiting", SECONDS_BUCKETS)?
         working: registry.gauge("hagel_requests_running", "Requests being worked on")?

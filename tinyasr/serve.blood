@@ -65,15 +65,15 @@ pub fn max_pieces_at_once(threads: u64) -> u64 {
     std.num.min(threads, (MAX_ENGINE_WORK_BYTES - short_piece_bytes) / std.num.max(1, long_piece_bytes))
 }
 
-pub fn program_facts(model_sha256: str, pieces_at_once: u64, codes: Vec<str>, threads: u64 = 1) -> hagel.ProgramFacts {
-    hagel.ProgramFacts {
+pub fn program_config(model_sha256: str, pieces_at_once: u64, codes: Vec<str>, threads: u64 = 1) -> hagel.ProgramConfig {
+    hagel.ProgramConfig {
         model_name: MODEL_NAME, model_origin: "TelegramMessenger/TinyASR", model_owner: "TelegramMessenger", model_file_name: MODEL_FILE,
         model_sha256: model_sha256.clone(), model_format: "GGUF", model_license: "Apache-2.0", program_version: "0.1.0",
         accepted_input: "WAV or FLAC", call_paths: ["/v1/audio/transcriptions"],
         refusal_param: "file", queue_counts_only_waiting: true, max_workers: MAX_WORKERS, short_calls_first: true,
         body_too_large_json_halves: .Some(("{\"error\":{\"message\":\"a call may hold 25 MB (25,000,000 bytes). Received ", " bytes\",\"type\":\"invalid_request_error\",\"param\":\"file\",\"code\":null}}")),
-        start_log_fields: ",\"model_revision\":\"$MODEL_REVISION\",\"languages\":${std.json.encode(codes.clone())}",
-        limits_log_fields: ",\"seconds\":$MAX_RECORDING_SECONDS,\"short_seconds\":$SHORT_CALL_SECONDS,\"flac_expanded_bytes\":$MAX_EXPANDED_BYTES,\"workers\":${std.num.min(threads, MAX_WORKERS)},\"sustained_connections\":40,\"spare_connections\":5,\"pieces\":$pieces_at_once,\"piece_work_bytes\":${work_bytes(MAX_PIECE_SECONDS)},\"short_work_bytes\":${work_bytes(SHORT_CALL_SECONDS)},\"answer_bytes\":$MAX_ANSWER_BYTES",
+        comma_led_start_log_json: ",\"model_revision\":\"$MODEL_REVISION\",\"languages\":${std.json.encode(codes.clone())}",
+        comma_led_limits_log_json: ",\"seconds\":$MAX_RECORDING_SECONDS,\"short_seconds\":$SHORT_CALL_SECONDS,\"flac_expanded_bytes\":$MAX_EXPANDED_BYTES,\"workers\":${std.num.min(threads, MAX_WORKERS)},\"sustained_connections\":40,\"spare_connections\":5,\"pieces\":$pieces_at_once,\"piece_work_bytes\":${work_bytes(MAX_PIECE_SECONDS)},\"short_work_bytes\":${work_bytes(SHORT_CALL_SECONDS)},\"answer_bytes\":$MAX_ANSWER_BYTES",
         limits: hagel.Limits {
             max_body_bytes: 25_000_000, max_all_calls_bytes: 52_000_000, small_call_extra_bytes: 4_000_000, max_all_answers_bytes: 24_000_000,
             call_stall_timeout_ms: 5_000, call_arrival_timeout_ms: 60_000, answer_read_timeout_ns: 60_000_000_000, answer_stall_timeout_ns: 10_000_000_000,
@@ -82,7 +82,7 @@ pub fn program_facts(model_sha256: str, pieces_at_once: u64, codes: Vec<str>, th
                 small_body_bytes: SHORT_CALL_BODY_BYTES, max_work_ns: MAX_WORK_SECONDS * 1_000_000_000
         },
         drain_ms: 45_000, max_answer_bytes: MAX_ANSWER_BYTES,
-        counters: [("hagel_calls_total", "Recordings transcribed"), ("hagel_seconds_total", "Seconds of sound, rounded up per recording")]
+        counter_names_and_help: [("hagel_calls_total", "Recordings transcribed"), ("hagel_seconds_total", "Seconds of sound, rounded up per recording")]
     }
 }
 
@@ -102,7 +102,7 @@ fn bad_request_result(refusal: hagel.Refusal) -> hagel.CallResult {
 
 // 400 for one that is late: clients send a call again by themselves after a 5xx.
 fn stopped_call_result(call: hagel.Call) -> hagel.CallResult {
-    if call.is_out_of_time() { return bad_request_result(hagel.Refusal.new("the recording took more than $MAX_WORK_SECONDS seconds to transcribe here. Split it, or check that the language is the one spoken.", "file")) }
+    if call.is_past_work_deadline() { return bad_request_result(hagel.Refusal.new("the recording took more than $MAX_WORK_SECONDS seconds to transcribe here. Split it, or check that the language is the one spoken.", "file")) }
     hagel.CallResult { response: http.Response.status(499), logged_error: hagel.CALLER_HUNG_UP }
 }
 
@@ -145,7 +145,7 @@ fn transcribe_call(engine: Engine, model: [u8], vad: tinyasr.vad.Vad, codes: Vec
     for (start, end) in gaps { unheard_seconds += end - start }
     if unheard_seconds > 0.0 { fields.push(",\"unheard_seconds\":${round_to_milliseconds(unheard_seconds)}") }
     if options.unknown.len() > 0 { fields.push(",\"unknown_fields\":${std.json.encode(options.unknown.clone())}") }
-    hagel.CallResult { response: move response, counter_increments: [1, (samples.len() + SAMPLES_PER_SECOND - 1) / SAMPLES_PER_SECOND], log_fields: fields }
+    hagel.CallResult { response: move response, counter_increments: [1, (samples.len() + SAMPLES_PER_SECOND - 1) / SAMPLES_PER_SECOND], comma_led_log_json: fields }
 }
 
 fn configured_languages(setting: str, codes: Vec<str>) -> Vec<str> fails { hagel.Refusal } {

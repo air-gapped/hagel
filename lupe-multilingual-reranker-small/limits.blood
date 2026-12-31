@@ -46,17 +46,17 @@ pub fn memory_at_all_ceilings() -> hagel.MemoryNeeds {
     hagel.MemoryNeeds { fixed_bytes: IDLE_PROGRAM_BYTES + LIMITS.max_server_bytes(MAX_ANSWER_BYTES) + LIMITS.max_all_calls_bytes, short_call_bytes: one_call, long_call_bytes: one_call }
 }
 
-pub fn program_facts() -> hagel.ProgramFacts {
-    hagel.ProgramFacts {
+pub fn program_config() -> hagel.ProgramConfig {
+    hagel.ProgramConfig {
         model_name: NAME, model_origin: "syntriq/lupe-multilingual-reranker-small", model_owner: "syntriq", model_file_name: MODEL_FILE,
         model_sha256: MODEL_SHA256, model_format: "GGUF Q8_0", model_license: "Apache-2.0", program_version: "0.1.0",
         accepted_input: "query and documents (text)", call_paths: ["/v1/rerank", "/rerank", "/v2/rerank"],
         refusal_param: "documents", queue_counts_only_waiting: true,
         body_too_large_json_halves: .Some(("{\"error\":{\"message\":\"a call may hold 20 MB (20,000,000 bytes). Send less in one call. Received ", " bytes\",\"type\":\"invalid_request_error\",\"param\":\"documents\",\"code\":null}}")),
-        start_log_fields: ",\"model_revision\":\"$MODEL_REVISION\"",
-        limits_log_fields: ",\"documents\":$MAX_DOCUMENTS,\"tokens\":$MAX_CALL_TOKENS,\"query_tokens\":$MAX_QUERY_TOKENS,\"pair_tokens\":$MAX_PAIR_TOKENS,\"short_work\":$SHORT_CALL_MAX_ESTIMATED_TOKENS,\"short_documents\":$SHORT_CALL_MAX_DOCUMENTS,\"short_scan_bytes\":$SHORT_CALL_MAX_BODY_BYTES,\"work_bytes_per_worker\":${scoring_bytes(MAX_PAIR_TOKENS)}",
+        comma_led_start_log_json: ",\"model_revision\":\"$MODEL_REVISION\"",
+        comma_led_limits_log_json: ",\"documents\":$MAX_DOCUMENTS,\"tokens\":$MAX_CALL_TOKENS,\"query_tokens\":$MAX_QUERY_TOKENS,\"pair_tokens\":$MAX_PAIR_TOKENS,\"short_work\":$SHORT_CALL_MAX_ESTIMATED_TOKENS,\"short_documents\":$SHORT_CALL_MAX_DOCUMENTS,\"short_scan_bytes\":$SHORT_CALL_MAX_BODY_BYTES,\"work_bytes_per_worker\":${scoring_bytes(MAX_PAIR_TOKENS)}",
         limits: LIMITS, memory_needs: .Some(memory_at_all_ceilings()),
         drain_ms: 20_000, max_answer_bytes: MAX_ANSWER_BYTES,
-        counters: [("hagel_documents_total", "Documents scored"), ("hagel_tokens_total", "Tokens worked on")]
+        counter_names_and_help: [("hagel_documents_total", "Documents scored"), ("hagel_tokens_total", "Tokens worked on")]
     }
 }
