@@ -11,15 +11,15 @@ TinyASR hears the first audio track. The same 30-minute limit applies.
 
 ## Build and run
 
-[Convert the model](converter/README.md) to `models/tinyasr.gguf` and save
-[Silero VAD](https://raw.githubusercontent.com/snakers4/silero-vad/63d4a2a7bfce8cd9bb39ed8fa0afcb5236d73e01/src/silero_vad/data/silero_vad.onnx)
-as `models/silero_vad.onnx`. Put the uncompressed `tinylid.bin` from the
-same TinyASR revision in `models/`. The build checks all three files
-against [MODEL](MODEL) and embeds them. No download is needed at runtime.
 With [Blood and musl](../README.md#build), run
 
+    scripts/models.sh tinyasr
     ./build.sh tinyasr
     dist/tinyasr &
+
+The first line fetches 1.4 GB: 38 recognisers, which [the converter](converter/README.md) makes
+into `models/tinyasr.gguf`, the language finder and the voice detector. The build checks all three
+files against [MODEL](MODEL) and embeds them. No download is needed at runtime.
 
 ## Transcribe a recording
 

@@ -140,7 +140,7 @@ Prometheus metrics include the numbers of tokens, texts and pictures.
 
 ## Build and deploy
 
-Get `embeddinggemma-2-Q8_0.gguf` (309,855,456 bytes) from [ggml-org/embeddinggemma-2-GGUF](https://huggingface.co/ggml-org/embeddinggemma-2-GGUF). Put it in `models/` at the workspace root. For the media build, also put `mmproj-embeddinggemma-2-Q8_0.gguf` (554,821,056 bytes) from the same place there. `blood test` needs both.
+`scripts/models.sh embeddinggemma-2` fetches `embeddinggemma-2-Q8_0.gguf` (309,855,456 bytes) and, for the media build, `mmproj-embeddinggemma-2-Q8_0.gguf` (554,821,056 bytes) from [ggml-org/embeddinggemma-2-GGUF](https://huggingface.co/ggml-org/embeddinggemma-2-GGUF) into `models/` at the workspace root. `blood test` needs both.
 
     scripts/awslc.sh                                                    # once, dist/awslc-musl
     BLOOD_MUSL_SYSROOT=/path/to/musl ./build.sh embeddinggemma-2        # dist/hagel

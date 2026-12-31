@@ -1,0 +1,34 @@
+#!/bin/sh
+# Makes the images of one program from nothing, as the workflow does, and pushes nothing: scripts/ci.sh PROGRAM [REGISTRY]
+# For Ubuntu 24.04 or newer on x86-64 with git, curl, make, gcc, clang, lld and Podman.
+set -eu
+cd "$(dirname "$0")/.."
+program=${1:-}
+. ./scripts/program.sh
+choose_program "$program"
+step() { printf '\n== %s %s\n' "$(date -u +%H:%M:%S)" "$*"; }
+
+step tools
+set_up=$(scripts/tools.sh)
+eval "$set_up"
+if grep -q '"tls.awslc"' "$program/package.blood" && [ ! -e dist/awslc-musl ]; then
+    step AWS-LC
+    scripts/awslc.sh
+fi
+step models
+scripts/models.sh "$program"
+step check
+blood check
+blood lint
+step quick tests
+BLOOD_JOBS=${BLOOD_JOBS-3} blood test --release --skip-tag slow shared "$program" # The other programs' models are not here.
+media_binary=
+# shellcheck source=/dev/null
+. "./$program/build.sh"
+step image
+./image.sh "$program" ${2:+"$2"}
+if [ -n "$media_binary" ]; then
+    step media image
+    ./image.sh "$program" media ${2:+"$2"}
+fi
+step finished

@@ -79,8 +79,11 @@ Use Blood 0.0.28, clang and a folder with musl's headers and libraries. To make 
 
 For EmbeddingGemma 2, run `scripts/awslc.sh` once. It needs Podman and the internet, and makes the [AWS-LC](https://github.com/aws/aws-lc) library in `dist/awslc-musl`. The other programs do without it.
 
-Get the model files listed on the program's page. Run from the workspace root and use its folder name as PROGRAM.
+`scripts/tools.sh` can fetch the pinned Blood and make musl for you, in `dist/tools`. It prints the two lines that set them up.
 
+Run from the workspace root and use the program's folder name as PROGRAM. `scripts/models.sh` fetches the model files at pinned revisions, checks their sums and converts them where that is needed.
+
+    scripts/models.sh PROGRAM
     BLOOD_MUSL_SYSROOT=/path/to/musl ./build.sh PROGRAM [media]
     BLOOD_MUSL_SYSROOT=/path/to/musl ./image.sh PROGRAM [media] [REGISTRY]
     BLOOD_JOBS=3 blood test --release
@@ -91,6 +94,8 @@ The build takes them from the versions it links in, and stops if one is missing.
 The name on the `image:` line of the program's `deploy.yaml` goes with the media image or the only image.
 For a program with both builds, omit `media` to build the text image with `-text` at the end of its name.
 REGISTRY goes in front of the last two parts of the name. Use `localhost` or a name with a dot, colon or slash.
+
+`scripts/ci.sh PROGRAM` does all of this from nothing on Ubuntu 24.04. The [workflow](.github/workflows/images.yml) runs it, and on a tag that begins with `v` also `scripts/push.sh`.
 
 Three test jobs leave the slow-reader tests enough processor time to finish within 30 seconds while sound and video tests run.
 Before committing, run `sh scripts/hooks.sh install LIST`. LIST is your own file of names that must not get out.
@@ -112,5 +117,7 @@ Before committing, run `sh scripts/hooks.sh install LIST`. LIST is your own file
 | `shared/limits.blood` | how much comes in at a time, and the queue |
 | `shared/meters.blood` | the metrics |
 | `scripts/awslc.sh` | makes AWS-LC for musl by its packagers' own recipe |
+| `scripts/tools.sh`, `scripts/models.sh` | fetch Blood, musl and the model files by sum |
+| `scripts/ci.sh`, `scripts/push.sh` | make a program's images from nothing, and push them |
 
 See [how to add a program](docs/many-models.md).

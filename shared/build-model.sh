@@ -4,6 +4,16 @@ blood_string() {
     sed -n "s/^const $1: str = \"\(.*\)\"$/\1/p" "$program/$2"
 }
 
+# has_sum SUM FILE
+has_sum() {
+    [ -f "$2" ] && printf '%s  %s\n' "$1" "$2" | sha256sum -c --status
+}
+
+# The address of a file at the first Hugging Face revision that the program's MODEL names.
+at_revision() {
+    printf '%s/%s\n' "$(sed -n 's|^\(https://huggingface.co/.*\)/tree/|\1/resolve/|p' "$program/MODEL" | head -n 1)" "$1"
+}
+
 # A length in eight bytes, the lowest first.
 length() {
     size=$(stat -Lc %s "$1")

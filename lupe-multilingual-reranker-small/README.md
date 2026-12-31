@@ -4,7 +4,7 @@ Use your search engine to find ten passages with [EmbeddingGemma 2](../embedding
 
 ## Build and run
 
-Nobody publishes this model at eight bits, so make the file first: get two files from the maker and run [the converter](converter/README.md). It takes seconds and writes `models/lupe-multilingual-reranker-small-Q8_0.gguf`. The build checks its SHA-256 sum and puts the model inside one executable. Run these commands from the workspace root with Blood 0.0.28, clang and a musl sysroot.
+Nobody publishes this model at eight bits, so make the file first: `scripts/models.sh lupe-multilingual-reranker-small` gets two files from the maker, runs [the converter](converter/README.md) and writes `models/lupe-multilingual-reranker-small-Q8_0.gguf`. The build checks its SHA-256 sum and puts the model inside one executable. Run these commands from the workspace root with Blood 0.0.28, clang and a musl sysroot.
 
 ```sh
 BLOOD_MUSL_SYSROOT=/path/to/musl ./build.sh lupe-multilingual-reranker-small

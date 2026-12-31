@@ -15,6 +15,14 @@ model_file() {
 
 test_model=$(model_file MODEL_FILE)
 
+# For scripts/models.sh, a line for each file: SUM FILE ADDRESS
+model_sources() {
+    for name in MODEL MEDIA; do
+        file=$(model_file "${name}_FILE")
+        echo "$(blood_string "${name}_SHA256" serve.blood) $file $(at_revision "${file##*/}")"
+    done
+}
+
 check() {
     printf '%s  %s\n' "$(blood_string "$1" serve.blood)" "$2" | sha256sum -c --quiet
 }

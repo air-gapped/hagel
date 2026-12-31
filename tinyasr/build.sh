@@ -10,10 +10,31 @@ model_sum() {
     awk -v file="${1##*/}" -v RS='' '$1 == file && $(NF-1) == "SHA-256" { print $NF }' "$program/MODEL"
 }
 
+# For scripts/models.sh, a line for each file: SUM FILE ADDRESS
+model_sources() {
+    echo "$(model_sum "$finder") $finder $(at_revision models/tinylid.bin.gz)"
+    echo "$(model_sum "$voice") $voice $(sed -n 's|^https://github.com/\(.*\)/blob/|https://raw.githubusercontent.com/\1/|p' "$program/MODEL")"
+    has_sum "$(model_sum "$test_model")" "$test_model" || while read -r sum name; do
+        echo "$sum models/fetched/tinyasr/$name $(at_revision "models/$name")"
+    done <"$program/recognisers.sha256"
+}
+
+convert_model() {
+    sum=$(model_sum "$test_model")
+    ! has_sum "$sum" "$test_model" || return 0
+    mkdir -p dist
+    blood build tinyasr_converter.main --release -o dist/tinyasr-converter
+    gunzip -f models/fetched/tinyasr/*.gz
+    dist/tinyasr-converter models/fetched/tinyasr >"$test_model.new"
+    has_sum "$sum" "$test_model.new" || { echo "models.sh: the converter gave another sum than MODEL says" >&2; exit 1; }
+    mv "$test_model.new" "$test_model"
+    rm -r models/fetched/tinyasr
+}
+
 build_program() {
     [ -z "$1" ] || { echo "usage: build.sh $binary" >&2; exit 2; }
     if [ ! -f "$test_model" ]; then
-        echo "build.sh: make $test_model first with the converter in tinyasr/converter (see tinyasr/converter/README.md)" >&2
+        echo "build.sh: no $test_model; run scripts/models.sh tinyasr to make it" >&2
         exit 1
     fi
     printf '%s  %s\n' "$(model_sum "$voice")" "$voice" | sha256sum -c --quiet
