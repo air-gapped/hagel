@@ -26,3 +26,65 @@ test "the sound pipe counts decoded samples and accepts a film soundtrack" {
         assert (decode_sound(b"ID3broken", path, 4, std.u64.MAX, { => false }) ?? []).is_empty()
     }
 }
+
+priv const MP3_FRAME_BYTES: u64 = 384
+priv const LINES_BEFORE_THE_TONE: u64 = 20
+
+priv fn push_bits(mut bits: Vec<bool>, value: u64, count: u64) { for i in 0..count { bits.push((value >> (count - 1 - i)) & 1 == 1) } }
+
+@derive(Copy)
+priv enum Tone { Silent, Played, TurnedOver }
+
+priv fn mp3_at_48_khz_and_128_kbit(channels: [Tone]) -> Vec<u8> {
+    let (skipped_pairs, table_with_ones, loudness) = (LINES_BEFORE_THE_TONE / 2, 1u64, 209u64)
+    let tone_bits = skipped_pairs + 3
+    let bits: Vec<bool> = []
+    push_bits(mut bits, 0xFFFB94, 24)
+    push_bits(mut bits, if channels.len() == 1 { 0xC0 } else { 0 }, 8)
+    push_bits(mut bits, 0, if channels.len() == 1 { 9 + 5 + 4 } else { 9 + 3 + 8 })
+    for _ in 0..2 {
+        for tone in channels {
+            let is_silent = tone is .Silent
+            push_bits(mut bits, if is_silent { 0 } else { tone_bits }, 12)
+            push_bits(mut bits, if is_silent { 0 } else { skipped_pairs + 1 }, 9)
+            push_bits(mut bits, loudness, 8)
+            push_bits(mut bits, 0, 5)
+            for _ in 0..3 { push_bits(mut bits, table_with_ones, 5) }
+            push_bits(mut bits, 0, 10)
+        }
+    }
+    for _ in 0..2 {
+        for tone in channels {
+            if tone is .Silent { continue }
+            for _ in 0..skipped_pairs { bits.push(true) }
+            push_bits(mut bits, 0b01, 2)
+            bits.push(tone is .TurnedOver)
+        }
+    }
+    while bits.len() < MP3_FRAME_BYTES * 8 { bits.push(false) }
+    let frame: Vec<u8> = []
+    for at in 0..MP3_FRAME_BYTES {
+        let byte = 0u64
+        for bit in bits[at * 8..at * 8 + 8] { byte = byte * 2 + if bit { 1 } else { 0 } }
+        frame.push(byte.to_u8())
+    }
+    let file: Vec<u8> = []
+    for _ in 0..42 { file.push_bytes(frame) }
+    file
+}
+
+@tag("ffmpeg")
+test "stereo through ffmpeg is the mean of its channels, as in FLAC" {
+    provide { std.sys.Host, std.tasks.PoolTasks, DecoderHost, Decoder.Ffmpeg } {
+        let path = test_file("dist/ffmpeg-all")
+        let one_channel = decode_sound(mp3_at_48_khz_and_128_kbit([.Played]), path, 4, std.u64.MAX, { => false })?
+        let loudest = 0.0f32
+        for sample in one_channel { loudest = loudest.max(sample.abs()) }
+        assert loudest > 0.8 && loudest < 1.0
+        for (channels, share) in [([Tone.Played, Tone.Played], 1.0f32), ([Tone.Played, Tone.Silent], 0.5f32), ([Tone.Silent, Tone.Played], 0.5f32), ([Tone.Played, Tone.TurnedOver], 0.0f32)] {
+            let mixed = decode_sound(mp3_at_48_khz_and_128_kbit(channels), path, 4, std.u64.MAX, { => false })?
+            assert mixed.len() == one_channel.len()
+            for i in 0..mixed.len() { assert (mixed[i] - one_channel[i] * share).abs() < 0.00001 }
+        }
+    }
+}

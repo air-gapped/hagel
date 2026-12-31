@@ -232,7 +232,7 @@ int hagel_video_start(struct child *child, int64_t timestamp) {
     char *version_check[] = { "ffmpeg", "-version", NULL };
     char *sound[] = { "ffmpeg", "-nostdin", "-v", "quiet", "-threads", "1",
         "-filter_threads", "1", "-max_pixels", "9437184", "-protocol_whitelist", "fd", "-i", "fd:",
-        "-map", "0:a:0", "-ac", "1", "-ar", "16000", "-f", "f32le", "pipe:1", NULL };
+        "-map", "0:a:0", "-ac", "1", "-rematrix_maxval", "1", "-ar", "16000", "-f", "f32le", "pipe:1", NULL };
     if (timestamp == VERSION_CHECK || timestamp == SOUND) return hagel_video_launch(child, timestamp == VERSION_CHECK ? version_check : sound);
     return hagel_video_film ? hagel_video_film(child, timestamp, child->absolute_seek, child->pts) : -1;
 }
