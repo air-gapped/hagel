@@ -4,22 +4,16 @@
 It selects one of 38 recognisers, cuts at pauses and returns text, timed
 words or subtitles. Silence gives an empty transcript.
 
-For MP3, M4A (AAC), Ogg and WebM (Opus or Vorbis), start with
-`HAGEL_FFMPEG=/full/path/to/ffmpeg dist/tinyasr` using the [static sound build](../docs/ffmpeg.md).
+For MP3, M4A (AAC), Ogg and WebM (Opus or Vorbis), build
+[an image with FFmpeg](../docs/ffmpeg.md#for-tinyasr) or point `HAGEL_FFMPEG` at such a build.
 Upload the file as usual. The bytes decide the format. For MP4 or WebM films
 TinyASR hears the first audio track. The same 30-minute limit applies.
 
-## Build and run
+## Start
 
-With [Blood and musl](../README.md#build), run
+    podman run --rm --read-only --memory 1024m -p 127.0.0.1:8080:8080 ghcr.io/air-gapped/hagel/tinyasr:0.1
 
-    scripts/models.sh tinyasr
-    ./build.sh tinyasr
-    dist/tinyasr &
-
-The first line fetches 1.4 GB: 38 recognisers, which [the converter](converter/README.md) makes
-into `models/tinyasr.gguf`, the language finder and the voice detector. The build checks all three
-files against [MODEL](MODEL) and embeds them. No download is needed at runtime.
+[The front page](../README.md#start) has more on starting.
 
 ## Transcribe a recording
 
@@ -48,7 +42,12 @@ console.log(result.text, result.words)
 `response_format` accepts `json`, `text`, `srt`, `vtt` and `verbose_json`.
 All five return the code in the `Content-Language` header. The last also
 returns it as `language`. Each segment has only `id`, `start`,
-`end` and `text`. For word times add `-F 'timestamp_granularities[]=word'`.
+`end` and `text`. Word times need both fields:
+
+    curl http://127.0.0.1:8080/v1/audio/transcriptions -F file=@speech.wav \
+      -F response_format=verbose_json -F 'timestamp_granularities[]=word'
+
+
 Times are seconds from the start. Only empty prompts, zero temperature
 and non-streaming calls are supported.
 
@@ -67,7 +66,7 @@ Omit `language` to let TinyLID choose the likeliest recogniser from up to
 30 seconds of speech, starting at the first voice. It guesses even with
 less than a second or low confidence. Silence gives empty text and `en`.
 
-Set `HAGEL_LANGUAGES=sv,en,no` to limit guesses to those codes. The first
+Set `HAGEL_LANGUAGES=sv,en,no` (`podman run -e HAGEL_LANGUAGES=sv,en,no …`) to limit guesses to those codes. The first
 code then applies to silence. One code skips loading and running TinyLID.
 An unknown code stops startup and lists the choices. The request log
 records `language` and `language_source` (`named`, `configured` or `guessed`).
@@ -136,6 +135,18 @@ requests 448 MiB and limits memory to 1 GiB. With FFmpeg set the limit to at lea
 The test allows 208 MB for buffers, 42 MB for sockets, 316 MB for decoding
 and 320 MiB for recognition,
 leaving over 160 MiB for the detector, runtime and other allocations.
+
+## Build
+
+With [Blood and musl](../README.md#build), run
+
+    scripts/models.sh tinyasr
+    ./build.sh tinyasr
+    dist/tinyasr
+
+The first line fetches 1.4 GB: 38 recognisers, which [the converter](converter/README.md) makes
+into `models/tinyasr.gguf`, the language finder and the voice detector. The build checks all three
+files against [MODEL](MODEL) and embeds them. No download is needed at runtime.
 
 ## Speech test
 

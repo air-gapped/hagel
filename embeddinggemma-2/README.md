@@ -4,9 +4,9 @@ An 8-bit model. The media build takes text, pictures, sound and video frames.
 
 ## Use
 
-Run `dist/hagel` for text or `dist/hagel-media` for the media calls below. With arguments, the program prints one line of JSON per text.
+Start the image. It is the media build, for all the calls below. [The front page](../README.md#start) has more on starting.
 
-    dist/hagel "a text" "more"
+    podman run --rm --read-only --memory 2300m -p 127.0.0.1:8080:8080 ghcr.io/air-gapped/hagel/embeddinggemma-2:0.1
 
     curl http://127.0.0.1:8080/v1/embeddings -d '{"input": ["a text", "more"]}'
 
@@ -21,6 +21,11 @@ Run `dist/hagel` for text or `dist/hagel-media` for the media calls below. With 
 Send PDF pages as PNG or JPEG. Another name than `embeddinggemma-2` in `model` gets status 404. The model name is optional, and there is no login.
 Token numbers must come from this model's own tokenizer. They get status 400 without its first (2) and last (1) token. LangChain's `OpenAIEmbeddings` sends OpenAI's numbers unless told otherwise. Set `model="embeddinggemma-2"` and `check_embedding_ctx_length=False`.
 Put the model's task words first. Use `task: search result | query: ` for a question and `title: none | text: ` for a document. Replace `none` with its title if it has one.
+For example:
+
+    curl http://127.0.0.1:8080/v1/embeddings -d '{"input": ["task: search result | query: When does the library open?", "title: none | text: The library opens at nine.", "title: none | text: The boat is red."]}'
+
+Every embedding has length one, so the dot product of two says how near they are: the higher, the nearer. Here the question and the right text give 0.91, the question and the other text 0.61.
 Hagel ignores fields it does not know and lists up to three of their names in `unknown_fields` in the request log.
 
 LiteLLM refuses `dimensions` for this model on its own. Pass `extra_body={"dimensions": 128}` to `litellm.embedding`, or send `"extra_body":{"dimensions":128}` in a call to the LiteLLM proxy.
@@ -71,12 +76,12 @@ need an indexed H.264 or H.265 MP4 or MOV. See [reading pieces](video.md#reading
 
 ## Pictures
 
-From the checkout, this prints `768`, the length of one embedding. Set `picture` to your PNG.
+From the checkout, this prints `768`, the length of one embedding. Set `picture` to your PNG. The calls with `--json` need curl 7.82 or newer.
 
     picture=embeddinggemma-2/tests/pictures/exact.png
     curl -fsS http://127.0.0.1:8080/v1/embeddings --json @- <<END | jq '.data[0].embedding | length'
     {"input": [{"role": "user", "content": [
-      {"type": "text", "text": "a red boat"},
+      {"type": "text", "text": "a red house"},
       {"type": "image_url", "image_url": {"url": "data:image/png;base64,$(base64 -w0 "$picture")"}}]}]}
     END
 
@@ -139,6 +144,8 @@ The request log counts texts, pictures and tokens. It leaves out the text, pictu
 Prometheus metrics include the numbers of tokens, texts and pictures.
 
 ## Build and deploy
+
+Built by yourself, the program is `dist/hagel` for text or `dist/hagel-media` for media. With arguments it prints one line of JSON per text: `dist/hagel "a text" "more"`.
 
 `scripts/models.sh embeddinggemma-2` fetches `embeddinggemma-2-Q8_0.gguf` (309,855,456 bytes) and, for the media build, `mmproj-embeddinggemma-2-Q8_0.gguf` (554,821,056 bytes) from [ggml-org/embeddinggemma-2-GGUF](https://huggingface.co/ggml-org/embeddinggemma-2-GGUF) into `models/` at the workspace root. `blood test` needs both.
 

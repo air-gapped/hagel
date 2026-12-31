@@ -20,20 +20,21 @@ You need Linux on x86-64, a CPU with AVX2 (nearly every server since 2015) and P
 | `ghcr.io/air-gapped/hagel/lupe-multilingual-reranker-small:0.1` | 0.2 GB | 1024 MiB |
 | `ghcr.io/air-gapped/hagel/tinyasr:0.1` | 1.9 GB | 1024 MiB |
 
-Start one, then ask it from another terminal.
+Start one, then ask it from another terminal. It is ready when `curl http://127.0.0.1:8080/health` answers `ok`, after a second or a few.
+All the examples use port 8080. To run several at once, change the first `8080` in `-p`, and the port in the calls.
 
     podman run --rm --read-only --memory 2300m -p 127.0.0.1:8080:8080 ghcr.io/air-gapped/hagel/embeddinggemma-2:0.1
     curl http://127.0.0.1:8080/v1/embeddings -d '{"input": "a red boat"}'
 
-    podman run --rm --read-only --memory 1024m -p 127.0.0.1:8081:8080 ghcr.io/air-gapped/hagel/lupe-multilingual-reranker-small:0.1
-    curl http://127.0.0.1:8081/v1/rerank -d '{"query": "What is the capital of Sweden?", "documents": ["Oslo is the capital of Norway.", "Stockholm is the capital of Sweden."]}'
+    podman run --rm --read-only --memory 1024m -p 127.0.0.1:8080:8080 ghcr.io/air-gapped/hagel/lupe-multilingual-reranker-small:0.1
+    curl http://127.0.0.1:8080/v1/rerank -d '{"query": "What is the capital of Sweden?", "documents": ["Oslo is the capital of Norway.", "Stockholm is the capital of Sweden."]}'
 
-    podman run --rm --read-only --memory 1024m -p 127.0.0.1:8082:8080 ghcr.io/air-gapped/hagel/tinyasr:0.1
-    curl http://127.0.0.1:8082/v1/audio/transcriptions -F file=@speech.wav
+    podman run --rm --read-only --memory 1024m -p 127.0.0.1:8080:8080 ghcr.io/air-gapped/hagel/tinyasr:0.1
+    curl http://127.0.0.1:8080/v1/audio/transcriptions -F file=@speech.wav
 
 `speech.wav` is a recording of your own, WAV or FLAC. There is no login: whoever reaches the port can use the model. The commands above let only your own computer in.
 
-The images hold no FFmpeg. What that means:
+The `embeddinggemma-2` image is the media build: it takes text, pictures, sound and frames. The images hold no FFmpeg. What that means:
 
 | Program | Works as it is | Needs [an image you build with FFmpeg](docs/ffmpeg.md) |
 |---|---|---|
@@ -41,7 +42,9 @@ The images hold no FFmpeg. What that means:
 | Lupe | everything (it takes only text) | nothing |
 | TinyASR | WAV, FLAC | MP3, M4A, Ogg, WebM and the sound of MP4 films |
 
-In Kubernetes, apply the program's `deploy.yaml`. It needs no special rights and asks for four CPUs; lower that on a small cluster.
+In Kubernetes, apply the program's `deploy.yaml`. It needs no special rights. It has four CPUs in both `requests` and `limits`. The limit decides how many threads it starts, the request what a node must have free. On a small cluster lower the request, or both; one CPU works, but slower. Then try it with `kubectl port-forward deploy/hagel 8080:8080` and the calls above (`hagel-lupe` and `hagel-tinyasr` for the others).
+
+Its NetworkPolicy lets nothing out, but every pod in the cluster in, and there is no login. Narrow `ingress` if that is too open. The tag `0.1` moves with each build, so a restart can bring a newer one. To stay on one, use its long tag, `0.1.` and a date and time, listed with the image on GitHub.
 
 To use a program you have built yourself, start it from `dist/`: `HAGEL_LISTEN_PORT=18080 dist/hagel`. Without the setting it listens on port 8080.
 
@@ -70,6 +73,8 @@ When connections are full, one gives way for each new one. First to go is one wi
 Callers who send large calls slowly hold that room while they send. A handful of them can make others with large calls get 503. If you do not know your callers, put a proxy in front that limits each one.
 
 ## Settings
+
+Give them as environment variables, for example `podman run -e HAGEL_LANGUAGES=sv,en …`. These are for every program. Each program's page names its own.
 
 | Setting | Default |
 |---|---|

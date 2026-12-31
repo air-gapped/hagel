@@ -2,13 +2,12 @@
 
 Use your search engine to find ten passages with [EmbeddingGemma 2](../embeddinggemma-2/README.md) vectors. Give Lupe the question and the passages. It scores each passage against the question and returns the best ones first.
 
-## Build and run
+## Use
 
-Nobody publishes this model at eight bits, so make the file first: `scripts/models.sh lupe-multilingual-reranker-small` gets two files from the maker, runs [the converter](converter/README.md) and writes `models/lupe-multilingual-reranker-small-Q8_0.gguf`. The build checks its SHA-256 sum and puts the model inside one executable. Run these commands from the workspace root with Blood 0.0.28, clang and a musl sysroot.
+Start the image. [The front page](../README.md#start) has more on starting.
 
 ```sh
-BLOOD_MUSL_SYSROOT=/path/to/musl ./build.sh lupe-multilingual-reranker-small
-dist/lupe-multilingual-reranker-small &
+podman run --rm --read-only --memory 1024m -p 127.0.0.1:8080:8080 ghcr.io/air-gapped/hagel/lupe-multilingual-reranker-small:0.1
 curl http://127.0.0.1:8080/v1/rerank -H 'Content-Type: application/json' \
   -d '{"query":"What is the capital of Sweden?","documents":["Oslo is the capital of Norway.","Stockholm is the capital of Sweden."],"top_n":1,"return_documents":true}'
 ```
@@ -19,7 +18,7 @@ Send a nonempty string as `query` and a nonempty list as `documents`. Each docum
 
 Set `top_n` to the number of results you want. Omit it or send zero for all. Set `return_documents` to `true` to get the original texts back (default `false`). To cap each passage, set `max_tokens_per_doc` to a positive integer.
 
-Scores are sigmoid values from 0 to 1. Ties keep the caller's order. Each result carries its original zero-based index. `usage` counts all scored pairs, even when only some results are returned.
+Scores are sigmoid values from 0 to 1. They put the passages of one question in order. We have not measured a score below which a passage should be dropped. Ties keep the caller's order. Each result carries its original zero-based index. `usage` counts all scored pairs, even when only some results are returned.
 
 ## Limits
 
@@ -33,7 +32,7 @@ Scores are sigmoid values from 0 to 1. Ties keep the caller's order. Each result
 
 Shorten a query over 256 tokens. Split a call that exceeds the document or total token limit. A passage that runs past the pair limit or the requested `max_tokens_per_doc` loses its end. If any passages are cut, the reply includes `truncation.documents`, `truncation.max_tokens_per_doc` (the effective passage allowance) and `truncation.max_pair_tokens`. Empty document text is valid.
 
-A call is short if its body is at most 4,096 bytes, it has at most eight documents, and their estimated total paired work is at most 512. The estimate uses JSON string bytes, caps each passage at the requested limit or 512, and adds the query bytes and three special tokens to each pair. With two or more workers, long calls leave a worker free for short ones. With one thread, long calls can be turned away while many short ones come. `/health` and `/metrics` answer while the model works. Metrics include total documents and tokens scored.
+Short calls get ahead of long ones when many wait. A call is short if its body is at most 4,096 bytes, it has at most eight documents, and their estimated total paired work is at most 512. The estimate uses JSON string bytes, caps each passage at the requested limit or 512, and adds the query bytes and three special tokens to each pair. With two or more workers, long calls leave a worker free for short ones. With one thread, long calls can be turned away while many short ones come. `/health` and `/metrics` answer while the model works. Metrics include total documents and tokens scored.
 
 ## How many passages and how long?
 
@@ -67,3 +66,12 @@ We used EmbeddingGemma 2 vectors to search and let the eight-bit model put the f
 | Chinese Wikipedia | 100 | 60 | 62 |
 
 Differences of two or three can be chance. Lupe can only reorder the passages it receives. It matters whether the search found the right passage and where the answer lies in it.
+
+## Build
+
+Nobody publishes this model at eight bits, so make the file first: `scripts/models.sh lupe-multilingual-reranker-small` gets two files from the maker, runs [the converter](converter/README.md) and writes `models/lupe-multilingual-reranker-small-Q8_0.gguf`. The build checks its SHA-256 sum and puts the model inside one executable. Run these commands from the workspace root with Blood 0.0.28, clang and a musl sysroot.
+
+```sh
+BLOOD_MUSL_SYSROOT=/path/to/musl ./build.sh lupe-multilingual-reranker-small
+dist/lupe-multilingual-reranker-small
+```
