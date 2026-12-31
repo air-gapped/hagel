@@ -1,7 +1,7 @@
 namespace tinyasr
 
-const SWEDISH: str = "known/recordings/sv/10038003841559301831.wav"
-const ENGLISH: str = "known/recordings/en/10052240106321793346.wav"
+const SWEDISH: str = "tinyasr/speech/sv.wav"
+const ENGLISH: str = "tinyasr/speech/en.wav"
 
 test "voice joins nearby edges, skips long silence and keeps short speech" {
     let samples = Vec.filled<f32>(512 * 100, 1.0)
@@ -38,8 +38,7 @@ test "two simultaneous guesses agree with TinyLID on one second and whole speech
         let vad = tinyasr.vad.Vad.from_onnx(std.sys.Fs.read("models/silero_vad.onnx")?)?
         let sounds: Vec<Vec<f32>> = []
         for path in [SWEDISH, ENGLISH] {
-            if missing_recording(path)? { return }
-            let samples = hagel.read_sound(std.sys.Fs.read(path)?, 60, 60)?
+            let samples = hagel.read_sound(clip(path)?, 60, 60)?
             let state = tinyasr.vad.State.new()
             let chances = vad.chunks(mut state, samples[..samples.len() / 512 * 512])
             sounds.push(voice_clip(samples, chances, 480000))
@@ -56,15 +55,15 @@ test "two simultaneous guesses agree with TinyLID on one second and whole speech
             }
         }
         let chance = finder.predict(sounds[0][..8000])
-        assert ["en", "no"].any({ code => finder.best(chance, ["en", "no"]).0 == code })
+        assert finder.best(chance, ["en", "no"]).0 == "no"
         assert finder.best(finder.predict(sounds[0]), ["en", "no"]).0 == "no"
     }
 }
 
-fn upload(path: str, language: str = "") -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+fn upload(path: str, language: str = "") -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     let form: Vec<u8> = []
     form.push_bytes(b"--a\r\nContent-Disposition: form-data; name=file\r\n\r\n")
-    form.push_bytes(std.sys.Fs.read(path)?)
+    form.push_bytes(clip(path)?)
     if language != "" { form.push_bytes(std.bytes.of_str("\r\n--a\r\nContent-Disposition: form-data; name=language\r\n\r\n$language")) }
     form.push_bytes(b"\r\n--a\r\nContent-Disposition: form-data; name=response_format\r\n\r\nverbose_json\r\n--a--")
     form
@@ -85,7 +84,6 @@ test "two callers get their own language and silence has a default" {
         let kind = "multipart/form-data; boundary=a"
         let finder_file = std.sys.Fs.read("models/tinylid.bin")?
         let guess = Guess.new(engine, "sv,en", finder_file)?
-        if missing_recording(SWEDISH)? || missing_recording(ENGLISH)? { return }
         let swedish = upload(SWEDISH)?
         let english = upload(ENGLISH)?
         let results = std.tasks.par_map_dynamic([1u64, 2], 1) { number =>

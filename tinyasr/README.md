@@ -71,8 +71,7 @@ The time depends on the length and on how clear the speech is, since speech it m
 
 [The front page](../README.md#build) has the steps. The program holds the 38 recognisers as one GGUF file, the language finder and the voice detector. [MODEL](MODEL) says where they come from, and `scripts/models.sh` fetches and converts them.
 
-Some tests need recordings that are not in the repository, and print `SKIP` with the path without them. From [FLEURS](https://huggingface.co/datasets/google/fleurs/tree/70bb2e84b976b7e960aa89f1c648e09c59f894dd/data) take the WAV files named in [tests.blood](tests.blood) and [lid_test.blood](lid_test.blood), out of `audio/test.tar.gz` for `sv_se`, `en_us` and `cmn_hans_cn`, and put them in `known/recordings/` under `sv`, `en` and `zh`.
-[test-burst.sh](test-burst.sh) sends 16 calls at once to a built program with FFmpeg.
+The tests listen to the clips in [speech](speech/ORIGIN), which are free to share. [test-burst.sh](test-burst.sh) sends 16 calls at once to a built program with FFmpeg.
 
 ## Thanks
 

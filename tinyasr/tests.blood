@@ -33,17 +33,17 @@ test "long gaps are split on the second pass as well" {
 }
 
 test "unheard speech in the last part of a recording" {
-    provide { hagel.DecoderHost, hagel.Ffmpeg, std.sys.Host, std.tasks.PoolTasks } { recordings([], "known/gone/more/pt.wav")? }
+    provide { hagel.DecoderHost, hagel.Ffmpeg, std.sys.Host, std.tasks.PoolTasks } { recordings([], "tinyasr/speech/pt.flac")? }
 }
 
 test "silence gives empty text" {
-    provide { hagel.DecoderHost, hagel.Ffmpeg, std.sys.Host, std.tasks.PoolTasks } { recordings([("en","","")])? }
+    provide { hagel.DecoderHost, hagel.Ffmpeg, std.sys.Host, std.tasks.PoolTasks } { recordings([("silence","")])? }
 }
 
 @tag("slow")
 test "FLEURS first words, times and subtitles across languages" {
     provide { hagel.DecoderHost, hagel.Ffmpeg, std.sys.Host, std.tasks.PoolTasks } {
-        recordings([("sv","10038003841559301831","De andra nomineringarna"), ("en","10052240106321793346","All nouns"), ("zh","10026684690566417990","这")])?
+        recordings([("sv.wav","De andra nomineringarna"), ("en.wav","All nouns"), ("zh.flac","这")])?
     }
 }
 
@@ -60,10 +60,8 @@ test "a quiet gap after a change of speaker still gets its words" {
         let held = std.sync.Mutex.new(hagel.Held { limits: about("", 1, languages(engine)).limits })
         defer { let _ = std.sync.Mutex.into_inner(move held) }
         let call = hagel.Call.new(held, http.ConnId { slot: 1, gen: 1 }, 1)
-        for (lang, start, end, phrase) in [("da", 4100u64, 4578u64, "yderliggende øer"), ("ru", 8200u64, 8300u64, "главное направление"), ("ru", 8164u64, 8480u64, "Она")] {
-            let path = "known/gone/$lang-1.wav"
-            if missing_recording(path)? { return }
-            let samples = hagel.read_sound(std.sys.Fs.read(path)?, 400, 400)?
+        for (lang, start, end, phrase) in [("da", 0u64, 478u64, "yderliggende øer"), ("ru", 36u64, 136u64, "главное направление"), ("ru", 0u64, 316u64, "Она")] {
+            let samples = hagel.read_sound(clip("tinyasr/speech/$lang.flac")?, 30, 30)?
             let words: Vec<Word> = []
             let part = samples[start * FRAME_SAMPLES..end * FRAME_SAMPLES]
             transcribe(engine, model, vad, part, probabilities(vad, part, call), lang, 1, call) { _start, _end, heard => for word in heard { words.push(word.clone()) } }
@@ -73,13 +71,12 @@ test "a quiet gap after a change of speaker still gets its words" {
     }
 }
 
-fn missing_recording(path: str) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
-    if std.sys.Fs.exists(path)? { return false }
-    std.sys.Stdio.eprintln("SKIP missing $path")
-    true
+fn clip(path: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(path)? { std.sys.Stdio.eprintln("no $path. It is in git, and tinyasr/speech/ORIGIN says where it comes from") }
+    std.sys.Fs.read(path)?
 }
 
-fn recordings(files: [(str,str,str)], missed: str = "") needs { hagel.Decoder, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, std.test.Asserts } fails { std.sys.IoError, tinyasr.onnx.Wrong, tinyasr.tensors.Wrong, hagel.Wrong, std.json.Bad } {
+fn recordings(files: [(str,str)], missed: str = "") needs { hagel.Decoder, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, std.test.Asserts } fails { std.sys.IoError, tinyasr.onnx.Wrong, tinyasr.tensors.Wrong, hagel.Wrong, std.json.Bad } {
     let file = std.sys.Fs.open("models/$MODEL_FILE", std.sys.OpenHow.Read)?
     defer std.sys.close_quiet(move file)
     let map = std.sys.Fs.mmap_ro_fd(file)?
@@ -98,7 +95,7 @@ fn recordings(files: [(str,str,str)], missed: str = "") needs { hagel.Decoder, s
     defer { let _ = std.sync.Mutex.into_inner(move held) }
     let conn = http.ConnId { slot: 1, gen: 1 }
     let call = hagel.Call.new(held, conn, 1)
-    if missed != "" && !missing_recording(missed)? {
+    if missed != "" {
         let done = answer(engine, model, vad, codes, width, call, "multipart/form-data; boundary=a", upload(missed, "pt")?, guess)
         held.with({ mut held_now => held_now.answers.clear() })
         let .Text(text) = done.reply.body else { assert false; return }
@@ -109,12 +106,12 @@ fn recordings(files: [(str,str,str)], missed: str = "") needs { hagel.Decoder, s
         let logged = "{\"request\":1${done.fields}}"
         assert (std.json.Cursor.new(logged).field("unheard_seconds")?.as_f64()? - 5.9).abs() < 0.000001
     }
-    for (lang, id, first) in files {
-        let path = if id != "" { "known/recordings/$lang/$id.wav" } else { "embeddinggemma-2/tests/sound/silence.flac" }
-        if id != "" && missing_recording(path)? { return }
+    for (file, first) in files {
+        let path = if first != "" { "tinyasr/speech/$file" } else { "embeddinggemma-2/tests/sound/silence.flac" }
+        let lang = if first != "" { std.text.split(file, ".")[0].clone() } else { "en" }
         let body: Vec<u8> = []
         body.push_bytes(b"--a\r\nContent-Disposition: form-data; name=file\r\n\r\n")
-        body.push_bytes(std.sys.Fs.read(path)?)
+        body.push_bytes(clip(path)?)
         let answers: Vec<str> = []
         for format in ["json", "verbose_json", "srt"] {
             let form = body.clone()
@@ -128,7 +125,7 @@ fn recordings(files: [(str,str,str)], missed: str = "") needs { hagel.Decoder, s
                 assert answer(engine, model, vad, codes, width, call, "multipart/form-data; boundary=a", form, guess).reply.status == 499
                 held.with({ mut held_now => held_now.callers.clear() })
             }
-            if id == "" {
+            if first == "" {
                 held.with({ mut held_now => held_now.callers.push(hagel.Caller { fd: 1, conn, late: true }) })
                 let late = answer(engine, model, vad, codes, width, call, "multipart/form-data; boundary=a", form, guess)
                 let .Text(why) = late.reply.body else { assert false; return }
@@ -140,7 +137,7 @@ fn recordings(files: [(str,str,str)], missed: str = "") needs { hagel.Decoder, s
             held.with({ mut held_now => held_now.answers.clear() })
             assert done.reply.status == 200 && done.counts[0] == 1
             let .Text(text) = done.reply.body else { assert false; return }
-            if id == "" {
+            if first == "" {
                 assert !done.fields.contains("unheard_seconds")
                 if format == "json" { assert text == "{\"text\":\"\"}"; continue }
                 assert text.contains("\"unheard\":[]")
