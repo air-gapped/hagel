@@ -564,7 +564,7 @@ test "index fallback preserves the native reason and never starts on a frame lim
         let cut = try test_film_index(mut c, file[..40])
         assert Result.err(move cut) is .Some(e) && e.say == "the MP4 index is broken or cut short"
         let at = box_at(file, "stsz") + 16
-        add_be32(mut file, at, MAX_FRAMES)
+        add_be32(mut file, at, MAX_FILM_FRAMES)
         let starts = std.sync.Mutex.new(0u64)
         no_list_on_limit(starts, file)
         assert std.sync.Mutex.into_inner(move starts) == 0
@@ -575,7 +575,7 @@ fn no_list_on_limit(starts: std.sync.Mutex<u64>, file: [u8]) needs { std.test.As
     provide { FailedDecoder(starts, 0) } {
         let c = hagel.Child {}
         let over = try test_film_index(mut c, file)
-        assert Result.err(move over) is .Some(e) && e.say.contains("$MAX_FRAMES frames")
+        assert Result.err(move over) is .Some(e) && e.say.contains("$MAX_FILM_FRAMES frames")
     }
 }
 

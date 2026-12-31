@@ -1,179 +1,179 @@
 namespace embeddinggemma_2
 
 const MAX_VIDEO_PIXELS: u64 = 4096 * 2304
-const MAX_SECONDS: u64 = 7_200
-const MAX_FRAMES: u64 = 432_000
+const MAX_FILM_SECONDS: u64 = 7_200
+const MAX_FILM_FRAMES: u64 = 432_000
 const MAX_DECODE_PIXELS: u64 = 20_000_000_000
 
-struct Movie { absolute: bool = false, disk: hagel.DiskFile = hagel.DiskFile {}, source: Option<hagel.Opened> = .None, more: Vec<Vec<Span>> = [], size: (u32, u32), turn: u64, codec: str, work: u64, seek_us: Vec<u64>, pts: Vec<i64> = [], packets: u64 = 0, frames: u64, rate: f64, seconds: f64, picks: Vec<u64> }
+struct Movie { absolute: bool = false, disk: hagel.DiskFile = hagel.DiskFile {}, source: Option<hagel.Opened> = .None, more: Vec<Vec<Span>> = [], size: (u32, u32), turn: u64, codec: str, frames_to_decode: u64, seek_us: Vec<u64>, pts: Vec<i64> = [], packet_count: u64 = 0, frames: u64, rate: f64, seconds: f64, picks: Vec<u64> }
 
 /// Google's sample_frames at one per second. Take the linspace through the seconds,
 /// including its last point, before multiplying by the (possibly fractional) rate.
 fn sample_frames(frames: u64, rate: f64, seconds: f64) -> Vec<u64> {
-    let n = std.num.max(1u64, seconds.to_u64())
-    let cap = embeddinggemma_2.parts.MAX_VIDEO_FRAMES
+    let whole_seconds = std.num.max(1u64, seconds.to_u64())
+    let most_picks = embeddinggemma_2.parts.MAX_VIDEO_FRAMES
     let picks: Vec<u64> = []
-    for i in 0..std.num.min(n, cap) {
-        let second = if n <= cap { i } else { i * (n - 1) / (cap - 1) }
+    for i in 0..std.num.min(whole_seconds, most_picks) {
+        let second = if whole_seconds <= most_picks { i } else { i * (whole_seconds - 1) / (most_picks - 1) }
         picks.push(std.num.min(frames - 1, (second.to_f64() * rate).to_u64()))
     }
     picks
 }
 
 // All offsets below are relative to the containing box. Leave the file where it lies.
-priv fn be(b: [u8], at: u64, width: u64 = 4) -> u64 fails { std.Malformed } {
-    if at > b.len() || width > b.len() - at { fail std.Malformed { at } }
-    number(b, at, width, true)
+priv fn be(bytes: [u8], at: u64, width: u64 = 4) -> u64 fails { std.Malformed } {
+    if at > bytes.len() || width > bytes.len() - at { fail std.Malformed { at } }
+    number(bytes, at, width, true)
 }
 
-priv fn boxes(b: [u8], name: [u8], mut at: u64, whole: bool = false) -> [u8] from { b } fails { std.Malformed } {
-    while at < b.len() {
-        let start = at
-        let n = be(b, start)?
-        let header = if n == 1 { 16u64 } else { 8u64 }
-        if n == 1 { n = be(b, start + 8, 8)? } else if n == 0 { n = b.len() - start }
-        if n < header || n > b.len() - start { fail std.Malformed { at: start } }
-        at += n
-        if b[start + 4..start + 8] == name {
-            if whole { return b[start..at] }
-            return b[start + header..at]
+priv fn boxes(parent: [u8], name: [u8], mut cursor: u64, with_header: bool = false) -> [u8] from { parent } fails { std.Malformed } {
+    while cursor < parent.len() {
+        let box_start = cursor
+        let box_bytes = be(parent, box_start)?
+        let header_bytes = if box_bytes == 1 { 16u64 } else { 8u64 }
+        if box_bytes == 1 { box_bytes = be(parent, box_start + 8, 8)? } else if box_bytes == 0 { box_bytes = parent.len() - box_start }
+        if box_bytes < header_bytes || box_bytes > parent.len() - box_start { fail std.Malformed { at: box_start } }
+        cursor += box_bytes
+        if parent[box_start + 4..box_start + 8] == name {
+            if with_header { return parent[box_start..cursor] }
+            return parent[box_start + header_bytes..cursor]
         }
     }
-    b[0..0]
+    parent[0..0]
 }
 
-priv fn child_box(b: [u8], name: [u8]) -> [u8] from { b } fails { std.Malformed } {
-    let at = 0u64
-    boxes(b, name, mut at)?
+priv fn child_box(parent: [u8], name: [u8]) -> [u8] from { parent } fails { std.Malformed } {
+    let cursor = 0u64
+    boxes(parent, name, mut cursor)?
 }
 
-priv fn entries(b: [u8], width: u64, start: u64 = 8) -> u64 fails { std.Malformed } {
-    let count = be(b, start - 4)?
-    if count * width != b.len() - start { fail std.Malformed { at: start } }
+priv fn entries(table: [u8], entry_width: u64, entries_start: u64 = 8) -> u64 fails { std.Malformed } {
+    let count = be(table, entries_start - 4)?
+    if count * entry_width != table.len() - entries_start { fail std.Malformed { at: entries_start } }
     count
 }
 
-priv fn version(b: [u8]) -> u64 fails { std.Malformed } {
-    let v = be(b, 0, 1)?
-    if v > 1 { fail std.Malformed { at: 0 } }
-    v
+priv fn version(bytes: [u8]) -> u64 fails { std.Malformed } {
+    let value = be(bytes, 0, 1)?
+    if value > 1 { fail std.Malformed { at: 0 } }
+    value
 }
 
-priv fn scale(b: [u8]) -> u64 fails { std.Malformed } {
-    let n = be(b, 12 + 8 * version(b)?)?
-    if n == 0 { fail std.Malformed { at: 12 } }
-    n
+priv fn scale(header: [u8]) -> u64 fails { std.Malformed } {
+    let ticks = be(header, 12 + 8 * version(header)?)?
+    if ticks == 0 { fail std.Malformed { at: 12 } }
+    ticks
 }
 
 priv fn rotation(track: [u8]) -> u64 fails { std.Malformed } {
-    let head = child_box(track, b"tkhd")?
-    let at = 40 + 12 * version(head)?
-    let a = be(head, at)?.to_i32()
-    let b = be(head, at + 4)?.to_i32()
-    if b < 0 { 90 } else if b > 0 { 270 } else if a < 0 { 180 } else { 0 }
+    let header = child_box(track, b"tkhd")?
+    let matrix_start = 40 + 12 * version(header)?
+    let cosine = be(header, matrix_start)?.to_i32()
+    let sine = be(header, matrix_start + 4)?.to_i32()
+    if sine < 0 { 90 } else if sine > 0 { 270 } else if cosine < 0 { 180 } else { 0 }
 }
 
 /// Sample sizes and chunk addresses must describe bytes in this file.
-priv fn check_samples(table: [u8], file: [u8], n: u64, mut plan: Plan) fails { std.Malformed } {
-    let sizes = child_box(table, b"stsz")?
-    let fixed = be(sizes, 4)?
-    let _ = entries(sizes, if fixed == 0 { 4 } else { 0 }, 12)?
-    let small = child_box(table, b"stco")?
-    let width = if small.len() == 0 { 8u64 } else { 4u64 }
-    let offsets = if width == 8 { child_box(table, b"co64")? } else { small }
-    let chunks = entries(offsets, width)?
-    let runs = child_box(table, b"stsc")?
-    let count = entries(runs, 12)?
-    let (start, stop) = (0u64, 0u64)
-    let segment = 0u64
-    let sample = 0u64
+priv fn check_samples(table: [u8], file: [u8], sample_count: u64, mut plan: Plan) fails { std.Malformed } {
+    let size_table = child_box(table, b"stsz")?
+    let fixed_size = be(size_table, 4)?
+    let _ = entries(size_table, if fixed_size == 0 { 4 } else { 0 }, 12)?
+    let offsets_32 = child_box(table, b"stco")?
+    let offset_width = if offsets_32.len() == 0 { 8u64 } else { 4u64 }
+    let offset_table = if offset_width == 8 { child_box(table, b"co64")? } else { offsets_32 }
+    let chunk_count = entries(offset_table, offset_width)?
+    let run_table = child_box(table, b"stsc")?
+    let run_count = entries(run_table, 12)?
+    let (data_start, data_end) = (0u64, 0u64)
+    let next_data = 0u64
+    let sample_index = 0u64
     let chunk = 1u64
-    for i in 0..count {
-        let at = 8 + i * 12
-        let per = be(runs, at + 4)?
-        let end = if i + 1 == count { chunks + 1 } else { be(runs, at + 12)? }
-        if be(runs, at)? != chunk || be(runs, at + 8)? != 1 || per == 0 || end <= chunk || end > chunks + 1 { fail std.Malformed { at } }
-        while chunk < end {
-            let pos = be(offsets, 8 + (chunk - 1) * width, width)?
-            while pos >= stop {
-                if !plan.data.is_empty() {
-                    if segment == plan.data.len() { fail std.Malformed { at: pos } }
-                    start = plan.data[segment].start
-                    stop = plan.data[segment].end
-                    segment += 1
+    for run in 0..run_count {
+        let run_at = 8 + run * 12
+        let samples_per_chunk = be(run_table, run_at + 4)?
+        let end_chunk = if run + 1 == run_count { chunk_count + 1 } else { be(run_table, run_at + 12)? }
+        if be(run_table, run_at)? != chunk || be(run_table, run_at + 8)? != 1 || samples_per_chunk == 0 || end_chunk <= chunk || end_chunk > chunk_count + 1 { fail std.Malformed { at: run_at } }
+        while chunk < end_chunk {
+            let position = be(offset_table, 8 + (chunk - 1) * offset_width, offset_width)?
+            while position >= data_end {
+                if !plan.data_spans.is_empty() {
+                    if next_data == plan.data_spans.len() { fail std.Malformed { at: position } }
+                    data_start = plan.data_spans[next_data].start
+                    data_end = plan.data_spans[next_data].end
+                    next_data += 1
                     continue
                 }
-                let data = boxes(file, b"mdat", mut stop)?
-                if data.len() == 0 { fail std.Malformed { at: pos } }
-                start = stop - data.len()
+                let media_data = boxes(file, b"mdat", mut data_end)?
+                if media_data.len() == 0 { fail std.Malformed { at: position } }
+                data_start = data_end - media_data.len()
             }
-            if pos < start || per > n - sample { fail std.Malformed { at } }
-            for _ in 0..per {
-                let size = if fixed > 0 { fixed } else { be(sizes, 12 + sample * 4)? }
-                if size == 0 || size > stop - pos { fail std.Malformed { at } }
-                if plan.ranges { plan.samples.push(Span { start: pos, end: pos + size }) }
-                pos += size
-                sample += 1
+            if position < data_start || samples_per_chunk > sample_count - sample_index { fail std.Malformed { at: run_at } }
+            for _ in 0..samples_per_chunk {
+                let sample_bytes = if fixed_size > 0 { fixed_size } else { be(size_table, 12 + sample_index * 4)? }
+                if sample_bytes == 0 || sample_bytes > data_end - position { fail std.Malformed { at: run_at } }
+                if plan.is_remote { plan.sample_spans.push(Span { start: position, end: position + sample_bytes }) }
+                position += sample_bytes
+                sample_index += 1
             }
             chunk += 1
         }
     }
-    if sample != n { fail std.Malformed { at: sample } }
+    if sample_index != sample_count { fail std.Malformed { at: sample_index } }
 }
 
 /// Decode times plus composition offsets give presentation times, including B frames.
-priv fn timeline(table: [u8], n: u64, mut plan: Plan) -> (Vec<i64>, Vec<i64>, i64) fails { std.Malformed } {
+priv fn timeline(table: [u8], sample_count: u64, mut plan: Plan) -> (Vec<i64>, Vec<i64>, i64) fails { std.Malformed } {
     let times: Vec<i64> = []
     let clock = 0i64
     for name in [b"stts", b"ctts"] {
-        let runs = child_box(table, name)?
-        let offsets = name == b"ctts"
-        if offsets && runs.len() == 0 { break }
-        let _ = version(runs)?
-        let (last, end) = (std.i64.MIN, clock)
-        let index = 0u64
-        for i in 0..entries(runs, 8)? {
-            let count = be(runs, 8 + i * 8)?
-            let delta = be(runs, 12 + i * 8)?
-            if count == 0 || count > n - index { fail std.Malformed { at: i } }
+        let run_table = child_box(table, name)?
+        let is_composition = name == b"ctts"
+        if is_composition && run_table.len() == 0 { break }
+        let _ = version(run_table)?
+        let (latest, latest_end) = (std.i64.MIN, clock)
+        let sample_index = 0u64
+        for run in 0..entries(run_table, 8)? {
+            let count = be(run_table, 8 + run * 8)?
+            let delta = be(run_table, 12 + run * 8)?
+            if count == 0 || count > sample_count - sample_index { fail std.Malformed { at: run } }
             for _ in 0..count {
-                if offsets {
-                    let until = if index + 1 == n { clock } else { times[index + 1] }
-                    let length = until - times[index]
+                if is_composition {
+                    let next_time = if sample_index + 1 == sample_count { clock } else { times[sample_index + 1] }
+                    let shown_for = next_time - times[sample_index]
                     // QuickTime also writes negative offsets in version zero.
-                    times[index] += delta.to_i32().to_i64()
-                    if times[index] > last { last = times[index]; end = last + length }
+                    times[sample_index] += delta.to_i32().to_i64()
+                    if times[sample_index] > latest { latest = times[sample_index]; latest_end = latest + shown_for }
                 } else {
                     times.push(clock)
                     clock += delta.to_i64()
                 }
-                index += 1
+                sample_index += 1
             }
         }
-        if index != n { fail std.Malformed { at: index } }
-        if offsets { clock = end }
+        if sample_index != sample_count { fail std.Malformed { at: sample_index } }
+        if is_composition { clock = latest_end }
     }
     // stss names decode samples, starting at one. Find their times before sorting.
-    let sync = child_box(table, b"stss")?
-    let keys: Vec<i64> = []
-    if sync.len() > 0 {
-        let count = entries(sync, 4)?
-        if count == 0 || count > n { fail std.Malformed { at: 4 } }
-        let previous = 0u64
-        for i in 0..count {
-            let sample = be(sync, 8 + i * 4)?
-            if sample <= previous || sample > n { fail std.Malformed { at: i } }
-            keys.push(times[sample - 1])
-            previous = sample
+    let sync_table = child_box(table, b"stss")?
+    let key_times: Vec<i64> = []
+    if sync_table.len() > 0 {
+        let count = entries(sync_table, 4)?
+        if count == 0 || count > sample_count { fail std.Malformed { at: 4 } }
+        let previous_sample = 0u64
+        for run in 0..count {
+            let sample = be(sync_table, 8 + run * 4)?
+            if sample <= previous_sample || sample > sample_count { fail std.Malformed { at: run } }
+            key_times.push(times[sample - 1])
+            previous_sample = sample
         }
-        keys.sort()
+        key_times.sort()
     }
-    if plan.ranges { plan.times = times.clone(); plan.wanted = Vec.filled(n, false) }
+    if plan.is_remote { plan.sample_times = times.clone(); plan.wanted = Vec.filled(sample_count, false) }
     times.sort()
     // TorchCodec measures from the first presentation to the end of the last.
     // In a variable-rate track the sum of decode deltas can be shorter.
     let duration = clock - times[0]
-    (move times, move keys, duration)
+    (move times, move key_times, duration)
 }
 
 // Native index errors survive a failed listing and are returned directly for remote films.
@@ -189,101 +189,101 @@ fn read_index(file: [u8], param: str, mut plan: Plan) -> Movie fails { hagel.Wro
 }
 
 priv fn index_movie(file: [u8], param: str, mut plan: Plan) -> Movie fails { std.Malformed, hagel.Wrong, NeedList } {
-    let movie = child_box(file, b"moov")?
-    let movie_scale = scale(child_box(movie, b"mvhd")?)?
+    let movie_box = child_box(file, b"moov")?
+    let movie_scale = scale(child_box(movie_box, b"mvhd")?)?
     let cursor = 0u64
-    while cursor < movie.len() {
-        let track = boxes(movie, b"trak", mut cursor)?
-        if track.len() == 0 { break }
-        let media = child_box(track, b"mdia")?
-        if be(child_box(media, b"hdlr")?, 8)? != 0x76696465 { continue } // vide
-        let ticks = scale(child_box(media, b"mdhd")?)?
-        let table = child_box(child_box(media, b"minf")?, b"stbl")?
-        let desc = child_box(table, b"stsd")?
-        if be(desc, 4)? != 1 || be(desc, 8)? != desc.len() - 8 { fail std.Malformed { at: 4 } }
-        let w = be(desc, 40, 2)?
-        let h = be(desc, 42, 2)?
-        let kind = std.text.from_utf8_slice(desc[12..16])?
-        let edits = child_box(child_box(track, b"edts")?, b"elst")?
-        let width = if edits.len() == 0 { 4u64 } else { 4 + 4 * version(edits)? }
-        let stride = width * 2 + 4
-        let count = if edits.len() == 0 { 0u64 } else { entries(edits, stride)? }
-        let too_long = "an MP4 may last at most $MAX_SECONDS seconds"
-        let (edit, length) = (-1i64, 0.0f64)
-        for i in 0..count {
-            let at = 8 + i * stride
-            let span = be(edits, at, width)?.to_f64() / movie_scale.to_f64()
-            if span > MAX_SECONDS.to_f64() { fail hagel.wrong(too_long, param) }
-            let raw = be(edits, at + width, width)?
-            let start = if width == 4 { raw.to_i32().to_i64() } else { raw.to_i64() }
-            if start == -1 { continue }
-            if edit >= 0 || start < 0 || be(edits, at + width * 2)? != 65536 { fail unsupported("an MP4 with several edits or a changed speed is not supported. Encode it anew with ffmpeg -i in.mp4 out.mp4") }
-            edit = start
-            length = span
+    while cursor < movie_box.len() {
+        let track_box = boxes(movie_box, b"trak", mut cursor)?
+        if track_box.len() == 0 { break }
+        let media_box = child_box(track_box, b"mdia")?
+        if be(child_box(media_box, b"hdlr")?, 8)? != 0x76696465 { continue } // vide
+        let ticks_per_second = scale(child_box(media_box, b"mdhd")?)?
+        let sample_table = child_box(child_box(media_box, b"minf")?, b"stbl")?
+        let description = child_box(sample_table, b"stsd")?
+        if be(description, 4)? != 1 || be(description, 8)? != description.len() - 8 { fail std.Malformed { at: 4 } }
+        let stored_width = be(description, 40, 2)?
+        let stored_height = be(description, 42, 2)?
+        let sample_kind = std.text.from_utf8_slice(description[12..16])?
+        let edits = child_box(child_box(track_box, b"edts")?, b"elst")?
+        let edit_width = if edits.len() == 0 { 4u64 } else { 4 + 4 * version(edits)? }
+        let edit_stride = edit_width * 2 + 4
+        let edit_count = if edits.len() == 0 { 0u64 } else { entries(edits, edit_stride)? }
+        let too_long = "an MP4 may last at most $MAX_FILM_SECONDS seconds"
+        let (edit_start, edit_seconds) = (-1i64, 0.0f64)
+        for i in 0..edit_count {
+            let edit_at = 8 + i * edit_stride
+            let span_seconds = be(edits, edit_at, edit_width)?.to_f64() / movie_scale.to_f64()
+            if span_seconds > MAX_FILM_SECONDS.to_f64() { fail hagel.wrong(too_long, param) }
+            let raw_media_time = be(edits, edit_at + edit_width, edit_width)?
+            let media_time = if edit_width == 4 { raw_media_time.to_i32().to_i64() } else { raw_media_time.to_i64() }
+            if media_time == -1 { continue }
+            if edit_start >= 0 || media_time < 0 || be(edits, edit_at + edit_width * 2)? != 65536 { fail unsupported("an MP4 with several edits or a changed speed is not supported. Encode it anew with ffmpeg -i in.mp4 out.mp4") }
+            edit_start = media_time
+            edit_seconds = span_seconds
         }
         // Some complete phone movies have an empty mvex. Only a fragment itself counts.
-        let top = 0u64
-        if boxes(file, b"moof", mut top, true)?.len() > 0 {
+        let file_cursor = 0u64
+        if boxes(file, b"moof", mut file_cursor, true)?.len() > 0 {
             fail NeedList { reason: "this decoder cannot read fragments. Join them with ffmpeg -i in.mp4 -c copy out.mp4" }
         }
-        let codec = match kind {
+        let codec = match sample_kind {
             "avc1" | "avc3" => "h264"
             "hvc1" | "hev1" => "hevc"
             _ => {
-                let name = match kind { "vp09" => "VP9 (vp09)", "av01" => "AV1 (av01)", "mp4v" => "MPEG-4 Visual (mp4v)", _ => kind.clone() }
+                let name = match sample_kind { "vp09" => "VP9 (vp09)", "av01" => "AV1 (av01)", "mp4v" => "MPEG-4 Visual (mp4v)", _ => sample_kind.clone() }
                 fail NeedList { reason: "MP4 video kind $name is not supported. Send H.264 or H.265." }
             }
         }
-        if w == 0 || h == 0 { fail std.Malformed { at: 40 } }
-        if w * h > MAX_VIDEO_PIXELS { fail hagel.wrong("an MP4 picture exceeds 4096 × 2304 pixels in area ($MAX_VIDEO_PIXELS pixels)", param) }
-        let turn = rotation(track)?
-        let size = if turn == 90 || turn == 270 { (h.to_u32(), w.to_u32()) } else { (w.to_u32(), h.to_u32()) }
-        let n = be(child_box(table, b"stsz")?, 8)?
-        if n == 0 { fail std.Malformed { at: 8 } }
-        if n > MAX_FRAMES { fail hagel.wrong("an MP4 may hold at most $MAX_FRAMES frames", param) }
-        check_samples(table, file, n, mut plan)?
-        let (times, keys, duration) = timeline(table, n, mut plan)?
-        if duration > (MAX_SECONDS * ticks).to_i64() { fail hagel.wrong(too_long, param) }
-        let first = 0u64
-        let frames = n
-        let seconds = duration.to_f64() / ticks.to_f64()
-        if edit >= 0 {
+        if stored_width == 0 || stored_height == 0 { fail std.Malformed { at: 40 } }
+        if stored_width * stored_height > MAX_VIDEO_PIXELS { fail hagel.wrong("an MP4 picture exceeds 4096 × 2304 pixels in area ($MAX_VIDEO_PIXELS pixels)", param) }
+        let turn = rotation(track_box)?
+        let size = if turn == 90 || turn == 270 { (stored_height.to_u32(), stored_width.to_u32()) } else { (stored_width.to_u32(), stored_height.to_u32()) }
+        let sample_count = be(child_box(sample_table, b"stsz")?, 8)?
+        if sample_count == 0 { fail std.Malformed { at: 8 } }
+        if sample_count > MAX_FILM_FRAMES { fail hagel.wrong("an MP4 may hold at most $MAX_FILM_FRAMES frames", param) }
+        check_samples(sample_table, file, sample_count, mut plan)?
+        let (shown_times, key_times, duration) = timeline(sample_table, sample_count, mut plan)?
+        if duration > (MAX_FILM_SECONDS * ticks_per_second).to_i64() { fail hagel.wrong(too_long, param) }
+        let first_shown = 0u64
+        let frames = sample_count
+        let seconds = duration.to_f64() / ticks_per_second.to_f64()
+        if edit_start >= 0 {
             frames = 0
-            for pts in times {
-                if pts < edit { first += 1 } else if (pts - edit).to_f64() < length * ticks.to_f64() { frames += 1 }
+            for pts in shown_times {
+                if pts < edit_start { first_shown += 1 } else if (pts - edit_start).to_f64() < edit_seconds * ticks_per_second.to_f64() { frames += 1 }
             }
-            if frames < n { seconds = length }
+            if frames < sample_count { seconds = edit_seconds }
         }
         if frames == 0 || seconds <= 0.0 { fail std.Malformed { at: 0 } }
         let rate = frames.to_f64() / seconds
         let picks = sample_frames(frames, rate, seconds)
         // A cut between samples can leave a negative first packet after FFmpeg
         // rebases the edit. Seek on the original media clock in that case.
-        let absolute = edit >= 0 && (first > 0 || times[first] != edit)
+        let absolute = edit_start >= 0 && (first_shown > 0 || shown_times[first_shown] != edit_start)
         let seek_us: Vec<u64> = []
-        let work = 0u64
-        let (key, at, sync, previous) = (0u64, 0u64, 0u64, 0u64)
+        let frames_to_decode = 0u64
+        let (next_key, scanned, key_sample, previous_key_sample) = (0u64, 0u64, 0u64, 0u64)
         for i in 0..picks.len() {
-            let target = first + picks[i]
-            let elapsed = if absolute { times[target] } else { times[target] - times[first] }
-            seek_us.push((elapsed.to_f64() * 1_000_000.0 / ticks.to_f64()).to_u64())
-            if i > 0 && picks[i] == picks[i - 1] { if plan.ranges { plan.more.push([]) }; continue }
+            let target_sample = first_shown + picks[i]
+            let seek_ticks = if absolute { shown_times[target_sample] } else { shown_times[target_sample] - shown_times[first_shown] }
+            seek_us.push((seek_ticks.to_f64() * 1_000_000.0 / ticks_per_second.to_f64()).to_u64())
+            if i > 0 && picks[i] == picks[i - 1] { if plan.is_remote { plan.more.push([]) }; continue }
             // With no stss every frame is a key frame.
-            if keys.is_empty() {
-                sync = target
-                previous = std.u64.saturating_sub(target, 1)
+            if key_times.is_empty() {
+                key_sample = target_sample
+                previous_key_sample = std.u64.saturating_sub(target_sample, 1)
             } else {
-                while at <= target {
-                    while key < keys.len() && keys[key] <= times[at] { previous = sync; sync = at; key += 1 }
-                    at += 1
+                while scanned <= target_sample {
+                    while next_key < key_times.len() && key_times[next_key] <= shown_times[scanned] { previous_key_sample = key_sample; key_sample = scanned; next_key += 1 }
+                    scanned += 1
                 }
             }
             // Even a seek exactly on a key may start decoding one group earlier.
-            let start = if times[target] - times[sync] <= (ticks / 1_000_000).to_i64() { previous } else { sync }
-            if plan.ranges { plan.pick(times[start], times[target])? }
-            work += target - start + 1
+            let decode_start = if shown_times[target_sample] - shown_times[key_sample] <= (ticks_per_second / 1_000_000).to_i64() { previous_key_sample } else { key_sample }
+            if plan.is_remote { plan.pick(shown_times[decode_start], shown_times[target_sample])? }
+            frames_to_decode += target_sample - decode_start + 1
         }
-        return Movie { absolute, size, turn, codec, work, seek_us, frames, rate, seconds, picks }
+        return Movie { absolute, size, turn, codec, frames_to_decode, seek_us, frames, rate, seconds, picks }
     }
     fail unsupported("the MP4 has no video track. A cover picture alone is not a film")
 }
@@ -299,11 +299,11 @@ fn native_index(file: [u8], param: str) -> Movie fails { hagel.Wrong, NeedList }
 }
 
 /// Each seek decodes from the preceding key frame through the selected frame.
-fn Movie.check_work(v: Movie, param: str, prior: u64 = 0) -> u64 fails { hagel.Wrong } {
-    let (w, h) = v.size
-    let total = prior + w.to_u64() * h.to_u64() * v.work
-    if total > MAX_DECODE_PIXELS {
+fn Movie.check_work(movie: Movie, param: str, prior_pixels: u64 = 0) -> u64 fails { hagel.Wrong } {
+    let (width, height) = movie.size
+    let total_pixels = prior_pixels + width.to_u64() * height.to_u64() * movie.frames_to_decode
+    if total_pixels > MAX_DECODE_PIXELS {
         fail hagel.wrong("too few key frames or too much video. Decoding this call would read more than $MAX_DECODE_PIXELS pixels. Send fewer or shorter videos, or JPEG frames.", param)
     }
-    total
+    total_pixels
 }

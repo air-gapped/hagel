@@ -75,8 +75,8 @@ priv fn new_scratch(max_tokens: u64) -> Scratch {
     }
 }
 
-pub fn score(model_file: [u8], model: hagel.Model, pairs: Vec<Vec<u32>>, caller_left: || -> bool) -> Vec<f32> needs { std.tasks.Tasks } {
-    if pairs.len() == 0 || caller_left() { return [] }
+pub fn score(model_file: [u8], model: hagel.Model, pairs: Vec<Vec<u32>>, should_stop: || -> bool) -> Vec<f32> needs { std.tasks.Tasks } {
+    if pairs.len() == 0 || should_stop() { return [] }
     let (longest_pair, longest_short_pair, short_pair_count) = (0u64, 0u64, 0u64)
     for ids in pairs {
         longest_pair = std.num.max(longest_pair, ids.len())
@@ -93,11 +93,11 @@ pub fn score(model_file: [u8], model: hagel.Model, pairs: Vec<Vec<u32>>, caller_
     while next_pair < pairs.len() {
         let short_run = short_pairs_from(pairs, next_pair, scratch_count * SHORT_PAIRS_PER_ROUND)
         if short_run < worker_count || scratch_count == 1 {
-            let logit = score_pair(model_file, model, rotary_angles, pairs[next_pair], mut scratches[0], caller_left, worker_count == 1)
+            let logit = score_pair(model_file, model, rotary_angles, pairs[next_pair], mut scratches[0], should_stop, worker_count == 1)
             if logit is .Some(value) { logits[next_pair] = value } else { return [] }
             next_pair += 1
         } else {
-            if caller_left() { return [] }
+            if should_stop() { return [] }
             let lane_count = std.num.min(short_run, scratch_count)
             let first_pair = next_pair
             std.tasks.par_for_chunks_mut(mut scratches[0..lane_count], 1) { lane, mut lane_scratch =>
@@ -111,7 +111,7 @@ pub fn score(model_file: [u8], model: hagel.Model, pairs: Vec<Vec<u32>>, caller_
             next_pair += short_run
         }
     }
-    if caller_left() { [] } else { logits }
+    if should_stop() { [] } else { logits }
 }
 
 priv fn short_pairs_from(pairs: Vec<Vec<u32>>, first: u64, most: u64) -> u64 {
@@ -137,17 +137,17 @@ priv fn layer_norm(mut rows: [f32], weight: [f32]) {
 @inline
 priv fn gelu(x: f32) -> f32 { 0.5f32 * x * (1.0f32 + (x * 0.7071067812f32).erf()) }
 
-priv fn score_pair(model_file: [u8], model: hagel.Model, rotary_angles: RotaryAngles, ids: [u32], mut scratch: Scratch, caller_left: || -> bool, on_one_worker: bool = false) -> Option<f32> needs { std.tasks.Tasks } {
-    if caller_left() { return .None }
+priv fn score_pair(model_file: [u8], model: hagel.Model, rotary_angles: RotaryAngles, ids: [u32], mut scratch: Scratch, should_stop: || -> bool, on_one_worker: bool = false) -> Option<f32> needs { std.tasks.Tasks } {
+    if should_stop() { return .None }
     scratch.hidden.clear()
     hagel.word_rows(model_file, find_tensor(model, "model.embeddings.tok_embeddings.weight"), ids, 1.0f32, mut scratch.hidden)
     layer_norm(mut scratch.hidden.items.slice_mut(0, ids.len() * HIDDEN_WIDTH), hagel.numbers(model_file, find_tensor(model, "model.embeddings.norm.weight")))
     for layer_index in 0..LAYER_COUNT {
-        if caller_left() { return .None }
+        if should_stop() { return .None }
         add_attention(model_file, model, layer_index, rotary_angles, ids.len(), mut scratch, on_one_worker)
         add_feed_forward(model_file, model, layer_index, ids.len(), mut scratch, on_one_worker)
     }
-    if caller_left() { return .None }
+    if should_stop() { return .None }
     .Some(classify(model_file, model, ids.len(), mut scratch, on_one_worker))
 }
 

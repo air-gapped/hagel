@@ -24,50 +24,50 @@ fn limits_for(media: bool) -> hagel.Limits { if media { hagel.Limits { body: 20_
 const TEXT_WORK_BYTES: u64 = 269_000_000
 
 /// Working memory of one admitted long call. Its HTTP body is counted separately.
-priv fn work_bytes(media: bool, l: hagel.Limits) -> u64 {
+priv fn work_bytes(media: bool, limits: hagel.Limits) -> u64 {
     if !media { return TEXT_WORK_BYTES }
     // The total decoded file bytes cannot exceed three quarters of the body.
-    let files = l.body * 3 / 4
+    let file_bytes = limits.body * 3 / 4
     let samples = embeddinggemma_2.parts.MAX_SOUND_SECONDS * hagel.SOUND_RATE.to_u64()
-    let mono = samples * 4
-    let bands = sound_frames(samples) * SOUND_BAND_COUNT * 4
-    let rows = MAX_TOKENS * 512 * 4
+    let mono_bytes = samples * 4
+    let band_bytes = sound_frames(samples) * SOUND_BAND_COUNT * 4
+    let row_bytes = MAX_TOKENS * 512 * 4
     // One picture or frame is decoded and worked on at a time. Frames use the same JPEG caps
     // and a smaller patch grid. The decoded sound can hold its mono samples here.
-    let vision = 268_000_000 + mono
+    let vision = 268_000_000 + mono_bytes
     // RssAnon sampled on four cores in a native release server. A 69 KB, 30 s,
     // 192 kHz, 8-channel, 32-bit FLAC added up to 206 MB, with and without a sample count.
     // Allow room for all 184.32 MB of PCM, 23.04 MB of mono and the largest FLAC frame scratch.
     // A WAV can need one copy to add a pad byte. Its 15 MB plus one byte and up to 23.04 MB of mono fit here too.
-    let unpack = 215_000_000u64 + rows
+    let unpack = 215_000_000u64 + row_bytes
     // After unpacking, the converter holds the original mono, the 16 kHz copy and its weights.
-    let convert = embeddinggemma_2.parts.MAX_SOUND_SECONDS * hagel.MAX_SOUND_RATE.to_u64() * 4 + mono + hagel.resample_table_bytes() + rows
+    let convert = embeddinggemma_2.parts.MAX_SOUND_SECONDS * hagel.MAX_SOUND_RATE.to_u64() * 4 + mono_bytes + hagel.resample_table_bytes() + row_bytes
     // A 30 s WAV added 50.2 MB. Round up for the layers and count the input and rows here too.
-    let hearing = 55_000_000u64 + mono + bands + rows
-    std.num.max(TEXT_WORK_BYTES, files + std.num.max(vision, std.num.max(unpack, std.num.max(convert, hearing))))
+    let hearing = 55_000_000u64 + mono_bytes + band_bytes + row_bytes
+    std.num.max(TEXT_WORK_BYTES, file_bytes + std.num.max(vision, std.num.max(unpack, std.num.max(convert, hearing))))
 }
 
 /// The memory it all takes when every ceiling is reached at once. ffmpeg has its own 400 MB.
-priv fn load(media: bool, l: hagel.Limits, ffmpeg: bool = false) -> hagel.Load {
+priv fn load(media: bool, limits: hagel.Limits, ffmpeg: bool = false) -> hagel.Load {
     // Four bytes for each number, twice that while the list grows, and the last text can be all bytes.
-    let numbers = 4 * 2 * (MAX_CALL_TOKENS + MAX_BYTES)
+    let token_list_bytes = 4 * 2 * (MAX_CALL_TOKENS + MAX_BYTES)
     hagel.Load {
         // Measured: hagel at rest takes 20 MB.
-        rest: 20_000_000 + l.most_bytes(answer_size(MAX_TEXTS, 768, false)) + if ffmpeg { 400_000_000 } else { 0 }
+        rest: 20_000_000 + limits.most_bytes(answer_size(MAX_TEXTS, 768, false)) + if ffmpeg { 400_000_000 } else { 0 }
         // The work on one text grows with its tokens. A short call of 1 KB can have a token for each byte.
-        short: TEXT_WORK_BYTES * LONG_CALL / MAX_TOKENS + numbers
-        long: work_bytes(media, l) + numbers
+        short: TEXT_WORK_BYTES * MAX_SHORT_CALL_BYTES / MAX_TOKENS + token_list_bytes
+        long: work_bytes(media, limits) + token_list_bytes
     }
 }
 
 /// A call with a longer body is a long one. Long calls leave one worker to the others.
-const LONG_CALL: u64 = 1024
+const MAX_SHORT_CALL_BYTES: u64 = 1024
 
 /// A media part lies in an object within the body's own, so a call with a second { may hold one.
 fn is_long(media: bool, body: [u8]) -> bool {
-    if body.len() > LONG_CALL { return true }
+    if body.len() > MAX_SHORT_CALL_BYTES { return true }
     let objects = 0u64
-    for c in body { if c == '{' { objects += 1 } }
+    for byte in body { if byte == '{' { objects += 1 } }
     media && objects > 1
 }
 

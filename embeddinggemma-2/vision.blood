@@ -71,11 +71,11 @@ fn upright(move picture: image.Image, orientation: u64) -> Vec<u8> {
 }
 
 /// The tokens of a picture, 512 numbers each. Asks gone before each layer.
-fn look_at(model_file: [u8], model: hagel.Model, move picture: image.Image, orientation: u64, caller_left: || -> bool, token_budget: u64 = PICTURE_BUDGET) -> Option<Vec<f32>> needs { std.tasks.Tasks } {
+fn look_at(model_file: [u8], model: hagel.Model, move picture: image.Image, orientation: u64, should_stop: || -> bool, token_budget: u64 = PICTURE_BUDGET) -> Option<Vec<f32>> needs { std.tasks.Tasks } {
     let (width, height) = upright_size(picture.w, picture.h, orientation)
     let (upright_width, upright_height) = (width.to_u64(), height.to_u64())
     let rgb = fit_rgb(upright(move picture, orientation), upright_width, upright_height, token_budget)
-    vision(model_file, model, rgb, fit(upright_width, upright_height, token_budget), caller_left)
+    vision(model_file, model, rgb, fit(upright_width, upright_height, token_budget), should_stop)
 }
 
 fn fit_rgb(move rgb: Vec<u8>, width: u64, height: u64, token_budget: u64) -> Vec<u8> {
@@ -85,7 +85,7 @@ fn fit_rgb(move rgb: Vec<u8>, width: u64, height: u64, token_budget: u64) -> Vec
     resize_turned(resize_turned(rgb, width, height, target_width), height, target_width, target_height)
 }
 
-fn vision(model_file: [u8], model: hagel.Model, rgb: [u8], grid: (u64, u64), caller_left: || -> bool) -> Option<Vec<f32>> needs { std.tasks.Tasks } {
+fn vision(model_file: [u8], model: hagel.Model, rgb: [u8], grid: (u64, u64), should_stop: || -> bool) -> Option<Vec<f32>> needs { std.tasks.Tasks } {
     let (across, down) = grid
     let (patches_across, patches_down) = (across * 3, down * 3)
     let patch_count = patches_across * patches_down
@@ -112,7 +112,7 @@ fn vision(model_file: [u8], model: hagel.Model, rgb: [u8], grid: (u64, u64), cal
     let gate: Vec<f32> = Vec.filled(patch_count * 3072, 0.0f32)
     let axis_angles = hagel.angles(if patches_across > patches_down { patches_across } else { patches_down }, 32, 100.0)
     for layer_index in 0..VISION_LAYER_COUNT {
-        if caller_left() { return .None }
+        if should_stop() { return .None }
         hagel.copy(mut branch, hidden)
         hagel.norm(mut branch, VISION_WIDTH, block_numbers(model, model_file, layer_index, "ln1"))
         hagel.times(model_file, block(model, layer_index, "attn_q"), branch, patch_count, mut multiply_scratch, mut q)

@@ -5,11 +5,11 @@ const LAYER_COUNT: u64 = 24
 fn embed(model_file: [u8], model: hagel.Model, ids: [u32]) -> Vec<f32> needs { std.tasks.Tasks } { embed_for(model_file, model, ids, { => false }) ?? [] }
 
 /// Asks before each layer whether the caller is gone, and then stops with nothing.
-fn embed_for(model_file: [u8], model: hagel.Model, ids: [u32], caller_left: || -> bool) -> Option<Vec<f32>> needs { std.tasks.Tasks } {
-    if caller_left() { return .None }
+fn embed_for(model_file: [u8], model: hagel.Model, ids: [u32], should_stop: || -> bool) -> Option<Vec<f32>> needs { std.tasks.Tasks } {
+    if should_stop() { return .None }
     let embeddings: Vec<f32> = Vec.with_capacity(ids.len() * 512)
     look_up(model_file, model, ids, mut embeddings)
-    embed_rows(model_file, model, move embeddings, caller_left)
+    embed_rows(model_file, model, move embeddings, should_stop)
 }
 
 /// The 512 numbers that stand for each token.
@@ -18,7 +18,7 @@ fn look_up(model_file: [u8], model: hagel.Model, ids: [u32], mut embeddings: Vec
 }
 
 /// x holds 512 numbers a token, from words or from pictures. Asks gone before each layer.
-fn embed_rows(model_file: [u8], model: hagel.Model, move hidden: Vec<f32>, caller_left: || -> bool) -> Option<Vec<f32>> needs { std.tasks.Tasks } {
+fn embed_rows(model_file: [u8], model: hagel.Model, move hidden: Vec<f32>, should_stop: || -> bool) -> Option<Vec<f32>> needs { std.tasks.Tasks } {
     let token_count = hidden.len() / 512
     let sqrt_width = 512.0f32.sqrt()
     let multiply_scratch = hagel.Room.for_matrix(token_count, layer(model, 0, "ffn_up"))
@@ -33,7 +33,7 @@ fn embed_rows(model_file: [u8], model: hagel.Model, move hidden: Vec<f32>, calle
     let local_angles = hagel.angles(token_count, 256, 10000.0)
     let global_angles = hagel.angles(token_count, 512, 1000000.0)
     for layer_index in 0..LAYER_COUNT {
-        if caller_left() { return .None }
+        if should_stop() { return .None }
         let is_global = layer_index % 6 == 5
         let (head_width, kv_heads) = if is_global { (512u64, 1u64) } else { (256u64, 2u64) }
         let layer_angles = if is_global { global_angles.view_of() } else { local_angles.view_of() }
