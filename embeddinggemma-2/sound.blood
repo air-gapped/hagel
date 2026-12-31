@@ -1,15 +1,15 @@
 namespace embeddinggemma_2
 
-const SOUND_HOP: u64 = 160
-const SOUND_WINDOW: u64 = 320
-const SOUND_FFT: u64 = 512
-const SOUND_BANDS: u64 = 128
+const SOUND_HOP_SAMPLES: u64 = 160
+const SOUND_WINDOW_SAMPLES: u64 = 320
+const SOUND_FFT_SIZE: u64 = 512
+const SOUND_BAND_COUNT: u64 = 128
 const SOUND_START: u32 = 256_000
 const SOUND_TOKEN: u32 = 258_881
 const SOUND_END: u32 = 258_883
 
 fn sound_frames(samples: u64) -> u64 {
-    if samples <= SOUND_HOP { 0 } else { (samples - 1) / SOUND_HOP }
+    if samples <= SOUND_HOP_SAMPLES { 0 } else { (samples - 1) / SOUND_HOP_SAMPLES }
 }
 
 fn sound_rows(frames: u64) -> u64 {
@@ -23,21 +23,21 @@ struct SoundBand {
 }
 
 fn sound_bands() -> Vec<SoundBand> {
-    let edges: Vec<f64> = Vec.with_capacity(SOUND_BANDS + 2)
+    let edges_hz: Vec<f64> = Vec.with_capacity(SOUND_BAND_COUNT + 2)
     // Equal HTK mel steps from 0 to 8,000 Hz, converted back to Hz.
-    for i in 0..SOUND_BANDS + 2 {
-        edges.push(700.0 * (std.f64.pow(1.0 + 8000.0 / 700.0, i.to_f64() / (SOUND_BANDS + 1).to_f64()) - 1.0))
+    for i in 0..SOUND_BAND_COUNT + 2 {
+        edges_hz.push(700.0 * (std.f64.pow(1.0 + 8000.0 / 700.0, i.to_f64() / (SOUND_BAND_COUNT + 1).to_f64()) - 1.0))
     }
-    let bands: Vec<SoundBand> = Vec.with_capacity(SOUND_BANDS)
-    let bin_hz = hagel.SOUND_RATE.to_f64() / SOUND_FFT.to_f64()
-    for band in 0..SOUND_BANDS {
-        let (left, middle, right) = (edges[band], edges[band + 1], edges[band + 2])
-        let first = (left / bin_hz).to_u64() + 1
-        let last = (right / bin_hz).to_u64()
+    let bands: Vec<SoundBand> = Vec.with_capacity(SOUND_BAND_COUNT)
+    let bin_hz = hagel.SOUND_RATE.to_f64() / SOUND_FFT_SIZE.to_f64()
+    for band in 0..SOUND_BAND_COUNT {
+        let (left_hz, middle_hz, right_hz) = (edges_hz[band], edges_hz[band + 1], edges_hz[band + 2])
+        let first = (left_hz / bin_hz).to_u64() + 1
+        let last_bin = (right_hz / bin_hz).to_u64()
         let weights: Vec<f64> = Vec.new()
-        for bin in first..last + 1 {
+        for bin in first..last_bin + 1 {
             let hz = bin.to_f64() * bin_hz
-            weights.push(std.num.max(0.0, std.num.min((hz - left) / (middle - left), (right - hz) / (right - middle))))
+            weights.push(std.num.max(0.0, std.num.min((hz - left_hz) / (middle_hz - left_hz), (right_hz - hz) / (right_hz - middle_hz))))
         }
         bands.push(SoundBand { first, weights })
     }
@@ -45,22 +45,22 @@ fn sound_bands() -> Vec<SoundBand> {
 }
 
 // Keep FFT rounding small near the mel floor. Input is already in bit-reversed order.
-fn sound_fft(mut re: [f64], mut im: [f64], cosines: [f64], sines: [f64]) {
+fn sound_fft(mut real: [f64], mut imaginary: [f64], cosines: [f64], sines: [f64]) {
     let half = 1u64
-    while half < SOUND_FFT {
+    while half < SOUND_FFT_SIZE {
         let width = 2 * half
-        let step = SOUND_FFT / width
+        let step = SOUND_FFT_SIZE / width
         let start = 0u64
-        while start < SOUND_FFT {
+        while start < SOUND_FFT_SIZE {
             for j in 0..half {
-                let (a, b) = (start + j, start + j + half)
-                let (wr, wi) = (cosines[j * step], sines[j * step])
-                let r = wr * re[b] - wi * im[b]
-                let m = wr * im[b] + wi * re[b]
-                re[b] = re[a] - r
-                im[b] = im[a] - m
-                re[a] += r
-                im[a] += m
+                let (upper, lower) = (start + j, start + j + half)
+                let (cosine, sine) = (cosines[j * step], sines[j * step])
+                let turned_real = cosine * real[lower] - sine * imaginary[lower]
+                let turned_imaginary = cosine * imaginary[lower] + sine * real[lower]
+                real[lower] = real[upper] - turned_real
+                imaginary[lower] = imaginary[upper] - turned_imaginary
+                real[upper] += turned_real
+                imaginary[upper] += turned_imaginary
             }
             start += width
         }
@@ -74,37 +74,37 @@ fn spectrum(samples: [f32]) -> Vec<f32> {
     if frames == 0 { return [] }
     // Prepend 160 zeros. Each window needs 321 positions, even though the last
     // sample only decides whether the frame is real. Batch right padding is masked out.
-    let window = audio.hann_window(SOUND_WINDOW)
+    let window = audio.hann_window(SOUND_WINDOW_SAMPLES)
     let bands = sound_bands()
-    let reverse: Vec<u64> = Vec.filled(SOUND_FFT, 0u64)
-    for i in 1..SOUND_FFT { reverse[i] = reverse[i / 2] / 2 + i % 2 * (SOUND_FFT / 2) }
-    let cosines: Vec<f64> = Vec.with_capacity(SOUND_FFT / 2)
-    let sines: Vec<f64> = Vec.with_capacity(SOUND_FFT / 2)
-    for i in 0..SOUND_FFT / 2 {
-        let angle = -2.0 * std.f64.PI * i.to_f64() / SOUND_FFT.to_f64()
+    let bit_reversed: Vec<u64> = Vec.filled(SOUND_FFT_SIZE, 0u64)
+    for i in 1..SOUND_FFT_SIZE { bit_reversed[i] = bit_reversed[i / 2] / 2 + i % 2 * (SOUND_FFT_SIZE / 2) }
+    let cosines: Vec<f64> = Vec.with_capacity(SOUND_FFT_SIZE / 2)
+    let sines: Vec<f64> = Vec.with_capacity(SOUND_FFT_SIZE / 2)
+    for i in 0..SOUND_FFT_SIZE / 2 {
+        let angle = -2.0 * std.f64.PI * i.to_f64() / SOUND_FFT_SIZE.to_f64()
         cosines.push(std.f64.cos(angle))
         sines.push(std.f64.sin(angle))
     }
-    let re: Vec<f64> = Vec.filled(SOUND_FFT, 0.0)
-    let im: Vec<f64> = Vec.filled(SOUND_FFT, 0.0)
-    let magnitude: Vec<f64> = Vec.filled(SOUND_FFT / 2 + 1, 0.0)
-    let out: Vec<f32> = Vec.with_capacity(frames * SOUND_BANDS)
+    let real: Vec<f64> = Vec.filled(SOUND_FFT_SIZE, 0.0)
+    let imaginary: Vec<f64> = Vec.filled(SOUND_FFT_SIZE, 0.0)
+    let magnitude: Vec<f64> = Vec.filled(SOUND_FFT_SIZE / 2 + 1, 0.0)
+    let features: Vec<f32> = Vec.with_capacity(frames * SOUND_BAND_COUNT)
     for frame in 0..frames {
-        let at = frame * SOUND_HOP
-        for i in 0..SOUND_FFT {
-            im[i] = 0.0
-            let j = reverse[i]
-            re[i] = if j < SOUND_WINDOW && at + j >= SOUND_HOP {
-                (samples[at + j - SOUND_HOP] * window[j]).to_f64()
+        let window_start = frame * SOUND_HOP_SAMPLES
+        for i in 0..SOUND_FFT_SIZE {
+            imaginary[i] = 0.0
+            let source = bit_reversed[i]
+            real[i] = if source < SOUND_WINDOW_SAMPLES && window_start + source >= SOUND_HOP_SAMPLES {
+                (samples[window_start + source - SOUND_HOP_SAMPLES] * window[source]).to_f64()
             } else { 0.0 }
         }
-        sound_fft(mut re, mut im, cosines, sines)
-        for i in 0..magnitude.len() { magnitude[i] = (re[i] * re[i] + im[i] * im[i]).sqrt() }
+        sound_fft(mut real, mut imaginary, cosines, sines)
+        for i in 0..magnitude.len() { magnitude[i] = (real[i] * real[i] + imaginary[i] * imaginary[i]).sqrt() }
         for band in bands {
-            let sum = 0.0
-            for i in 0..band.weights.len() { sum += band.weights[i] * magnitude[band.first + i] }
-            out.push(std.f64.ln(sum + 0.001).to_f32())
+            let energy = 0.0
+            for i in 0..band.weights.len() { energy += band.weights[i] * magnitude[band.first + i] }
+            features.push(std.f64.ln(energy + 0.001).to_f32())
         }
     }
-    out
+    features
 }

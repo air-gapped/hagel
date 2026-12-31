@@ -5,7 +5,7 @@ namespace embeddinggemma_2
 @derive(Copy)
 struct Piece { from: u64, len: u64 }
 
-fn pair(b: [u8], t: Tokens, m: hagel.Model, text: [u8], x: Piece, y: Piece) -> u32 { hagel.rank(b, t.pairs, m, text[x.from..x.from + x.len], text[y.from..y.from + y.len]) }
+fn pair(b: [u8], t: Tokens, m: hagel.Model, text: [u8], x: Piece, y: Piece) -> u32 { hagel.rank(b, t.merge_table, m, text[x.from..x.from + x.len], text[y.from..y.from + y.len]) }
 
 fn join_slowly(b: [u8], t: Tokens, m: hagel.Model, text: [u8], mut out: Vec<u32>) {
     let parts: Vec<Piece> = Vec.new()
@@ -30,8 +30,8 @@ fn join_slowly(b: [u8], t: Tokens, m: hagel.Model, text: [u8], mut out: Vec<u32>
         if where_ < ranks.len() { ranks[where_] = pair(b, t, m, text, parts[where_], parts[where_ + 1]) }
     }
     for p in parts {
-        let id = t.words[place(b, t.words, m.pieces, text[p.from..p.from + p.len])]
-        if id != FREE { out.push(id) } else { for j in p.from..p.from + p.len { out.push(t.bytes[text[j].to_u64()]) } }
+        let id = t.word_table[place(b, t.word_table, m.pieces, text[p.from..p.from + p.len])]
+        if id != FREE { out.push(id) } else { for j in p.from..p.from + p.len { out.push(t.byte_ids[text[j].to_u64()]) } }
     }
 }
 

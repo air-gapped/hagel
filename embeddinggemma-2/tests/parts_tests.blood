@@ -319,7 +319,7 @@ test "sound stops before the next hearing layer when the caller hangs up" {
                 asked += 1
                 asked == stop
             })?
-            if stop == 0 { assert result.is_some() && asked == 3 + AUDIO_LAYERS + LAYERS }
+            if stop == 0 { assert result.is_some() && asked == 3 + AUDIO_LAYER_COUNT + LAYER_COUNT }
             else { assert result is .None && asked == stop }
         }
     }

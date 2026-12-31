@@ -301,7 +301,7 @@ fn embed_mixed(b: [u8], m: hagel.Model, ids: [u32], move pictures: Vec<Picture>,
             let Sound { samples, at, tokens, param, .. } = move s
             (spectrum(samples), at, tokens, move param)
         }
-        if sound_rows(bands.len() / SOUND_BANDS) != tokens {
+        if sound_rows(bands.len() / SOUND_BAND_COUNT) != tokens {
             fail hagel.wrong("The sound does not match the length in its header.", param)
         }
         if tokens > 0 {

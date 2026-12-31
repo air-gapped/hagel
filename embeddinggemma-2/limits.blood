@@ -30,7 +30,7 @@ priv fn work_bytes(media: bool, l: hagel.Limits) -> u64 {
     let files = l.body * 3 / 4
     let samples = embeddinggemma_2.parts.MAX_SOUND_SECONDS * hagel.SOUND_RATE.to_u64()
     let mono = samples * 4
-    let bands = sound_frames(samples) * SOUND_BANDS * 4
+    let bands = sound_frames(samples) * SOUND_BAND_COUNT * 4
     let rows = MAX_TOKENS * 512 * 4
     // One picture or frame is decoded and worked on at a time. Frames use the same JPEG caps
     // and a smaller patch grid. The decoded sound can hold its mono samples here.

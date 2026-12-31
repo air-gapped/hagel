@@ -2,168 +2,168 @@ namespace embeddinggemma_2
 
 // Pictures and video frames go through Gemma 4's vision layers.
 
-const PATCH: u64 = 16
-const SIDE: u64 = 768
+const PATCH_PIXELS: u64 = 16
+const VISION_WIDTH: u64 = 768
 const PICTURE_BUDGET: u64 = 280
 const FRAME_BUDGET: u64 = 140
-const PLACES: u64 = 10_240
-const BLOCKS: u64 = 16
+const MAX_PATCHES_PER_AXIS: u64 = 10_240
+const VISION_LAYER_COUNT: u64 = 16
 const PICTURE_START: u32 = 255_999
 const PICTURE_TOKEN: u32 = 258_880
 const VIDEO_TOKEN: u32 = 258_884
 const PICTURE_END: u32 = 258_882
 
 /// Fit a token budget, with sides in units of three patches.
-fn fit(w: u64, h: u64, budget: u64) -> (u64, u64) {
-    let factor = ((budget * 9 * PATCH * PATCH).to_f64() / (w * h).to_f64()).sqrt()
-    let (x, y) = ((factor * w.to_f64() / 48.0).to_u64(), (factor * h.to_f64() / 48.0).to_u64())
-    if y == 0 { (std.num.min(w / h, budget), 1u64) } else if x == 0 { (1u64, std.num.min(h / w, budget)) } else { (x, y) }
+fn fit(width: u64, height: u64, token_budget: u64) -> (u64, u64) {
+    let scale = ((token_budget * 9 * PATCH_PIXELS * PATCH_PIXELS).to_f64() / (width * height).to_f64()).sqrt()
+    let (across, down) = ((scale * width.to_f64() / 48.0).to_u64(), (scale * height.to_f64() / 48.0).to_u64())
+    if down == 0 { (std.num.min(width / height, token_budget), 1u64) } else if across == 0 { (1u64, std.num.min(height / width, token_budget)) } else { (across, down) }
 }
 
-fn upright_size(w: u32, h: u32, way: u64) -> (u32, u32) { if way >= 5 { (h, w) } else { (w, h) } }
+fn upright_size(width: u32, height: u32, orientation: u64) -> (u32, u32) { if orientation >= 5 { (height, width) } else { (width, height) } }
 
-fn cubic(x: f64) -> f64 {
-    let a = if x < 0.0 { -x } else { x }
-    if a < 1.0 { (1.5 * a - 2.5) * a * a + 1.0 } else if a < 2.0 { ((-0.5 * a + 2.5) * a - 4.0) * a + 2.0 } else { 0.0 }
+fn cubic(distance: f64) -> f64 {
+    let magnitude = if distance < 0.0 { -distance } else { distance }
+    if magnitude < 1.0 { (1.5 * magnitude - 2.5) * magnitude * magnitude + 1.0 } else if magnitude < 2.0 { ((-0.5 * magnitude + 2.5) * magnitude - 4.0) * magnitude + 2.0 } else { 0.0 }
 }
 
 /// One direction of a bicubic resize, as Pillow does it: rows lines of size numbers, step apart, become lines of want numbers.
 /// The answer lies turned, so doing it twice gives the picture back the right way.
-fn resize_turned(from: [u8], size: u64, rows: u64, want: u64) -> Vec<u8> {
-    let out: Vec<u8> = Vec.filled(want * rows * 3, 0u8)
-    let scale = size.to_f64() / want.to_f64()
-    let wide = if scale > 1.0 { scale } else { 1.0 }
-    for i in 0..want {
-        let middle = (i.to_f64() + 0.5) * scale
-        let low = middle - 2.0 * wide + 0.5
+fn resize_turned(source: [u8], source_length: u64, line_count: u64, target_length: u64) -> Vec<u8> {
+    let resized: Vec<u8> = Vec.filled(target_length * line_count * 3, 0u8)
+    let scale = source_length.to_f64() / target_length.to_f64()
+    let filter_scale = if scale > 1.0 { scale } else { 1.0 }
+    for target in 0..target_length {
+        let center = (target.to_f64() + 0.5) * scale
+        let low = center - 2.0 * filter_scale + 0.5
         let first = if low > 0.0 { low.to_u64() } else { 0 }
-        let high = (middle + 2.0 * wide + 0.5).to_u64()
-        let last = if high < size { high } else { size }
-        let part: Vec<f32> = Vec.new()
+        let high = (center + 2.0 * filter_scale + 0.5).to_u64()
+        let end = if high < source_length { high } else { source_length }
+        let weights: Vec<f32> = Vec.new()
         let total = 0.0
-        for j in first..last { total = total + cubic((j.to_f64() + 0.5 - middle) / wide) }
-        for j in first..last { part.push((cubic((j.to_f64() + 0.5 - middle) / wide) / total).to_f32()) }
-        for r in 0..rows {
-            for c in 0..3u64 {
+        for j in first..end { total = total + cubic((j.to_f64() + 0.5 - center) / filter_scale) }
+        for j in first..end { weights.push((cubic((j.to_f64() + 0.5 - center) / filter_scale) / total).to_f32()) }
+        for line in 0..line_count {
+            for channel in 0..3u64 {
                 let sum = 0.5f32
-                for j in 0..part.len() { sum = sum + part[j] * from[(r * size + first + j) * 3 + c].to_f32() }
-                out[(i * rows + r) * 3 + c] = if sum <= 0.0f32 { 0u8 } else if sum >= 255.0f32 { 255u8 } else { sum.to_u8() }
+                for j in 0..weights.len() { sum = sum + weights[j] * source[(line * source_length + first + j) * 3 + channel].to_f32() }
+                resized[(target * line_count + line) * 3 + channel] = if sum <= 0.0f32 { 0u8 } else if sum >= 255.0f32 { 255u8 } else { sum.to_u8() }
             }
         }
     }
-    out
+    resized
 }
 
 /// The picture's colours, three bytes a pixel, turned upright by its EXIF mark (1 to 8).
-fn upright(move picture: image.Image, way: u64) -> Vec<u8> {
-    let (w, h) = (picture.w.to_u64(), picture.h.to_u64())
-    let (lines, length) = if way >= 5 { (w, h) } else { (h, w) }
-    let (from_right, from_below) = (way == 2 || way == 3 || way == 7 || way == 8, way == 3 || way == 4 || way == 6 || way == 7)
-    let plain: Vec<u8> = Vec.with_capacity(w * h * 3)
-    for line in 0..lines {
-        for i in 0..length {
-            let (x, y) = if way >= 5 { (line, i) } else { (i, line) }
-            let at = ((if from_below { h - 1 - y } else { y }) * w + if from_right { w - 1 - x } else { x }) * 4
-            for c in 0..3u64 { plain.push(picture.pixels[at + c]) }
+fn upright(move picture: image.Image, orientation: u64) -> Vec<u8> {
+    let (width, height) = (picture.w.to_u64(), picture.h.to_u64())
+    let (line_count, line_length) = if orientation >= 5 { (width, height) } else { (height, width) }
+    let (from_right, from_below) = (orientation == 2 || orientation == 3 || orientation == 7 || orientation == 8, orientation == 3 || orientation == 4 || orientation == 6 || orientation == 7)
+    let rgb: Vec<u8> = Vec.with_capacity(width * height * 3)
+    for line in 0..line_count {
+        for along in 0..line_length {
+            let (column, row) = if orientation >= 5 { (line, along) } else { (along, line) }
+            let source = ((if from_below { height - 1 - row } else { row }) * width + if from_right { width - 1 - column } else { column }) * 4
+            for channel in 0..3u64 { rgb.push(picture.pixels[source + channel]) }
         }
     }
-    plain
+    rgb
 }
 
 /// The tokens of a picture, 512 numbers each. Asks gone before each layer.
-fn look_at(b: [u8], m: hagel.Model, move picture: image.Image, way: u64, gone: || -> bool, budget: u64 = PICTURE_BUDGET) -> Option<Vec<f32>> needs { std.tasks.Tasks } {
-    let (width, height) = upright_size(picture.w, picture.h, way)
-    let (w, h) = (width.to_u64(), height.to_u64())
-    let plain = fit_rgb(upright(move picture, way), w, h, budget)
-    vision(b, m, plain, fit(w, h, budget), gone)
+fn look_at(model_file: [u8], model: hagel.Model, move picture: image.Image, orientation: u64, caller_left: || -> bool, token_budget: u64 = PICTURE_BUDGET) -> Option<Vec<f32>> needs { std.tasks.Tasks } {
+    let (width, height) = upright_size(picture.w, picture.h, orientation)
+    let (upright_width, upright_height) = (width.to_u64(), height.to_u64())
+    let rgb = fit_rgb(upright(move picture, orientation), upright_width, upright_height, token_budget)
+    vision(model_file, model, rgb, fit(upright_width, upright_height, token_budget), caller_left)
 }
 
-fn fit_rgb(move plain: Vec<u8>, w: u64, h: u64, budget: u64) -> Vec<u8> {
-    let (across, down) = fit(w, h, budget)
-    let (x, y) = (across * 3 * PATCH, down * 3 * PATCH)
-    if (w, h) == (x, y) { return move plain }
-    resize_turned(resize_turned(plain, w, h, x), h, x, y)
+fn fit_rgb(move rgb: Vec<u8>, width: u64, height: u64, token_budget: u64) -> Vec<u8> {
+    let (across, down) = fit(width, height, token_budget)
+    let (target_width, target_height) = (across * 3 * PATCH_PIXELS, down * 3 * PATCH_PIXELS)
+    if (width, height) == (target_width, target_height) { return move rgb }
+    resize_turned(resize_turned(rgb, width, height, target_width), height, target_width, target_height)
 }
 
-fn vision(b: [u8], m: hagel.Model, plain: [u8], grid: (u64, u64), gone: || -> bool) -> Option<Vec<f32>> needs { std.tasks.Tasks } {
+fn vision(model_file: [u8], model: hagel.Model, rgb: [u8], grid: (u64, u64), caller_left: || -> bool) -> Option<Vec<f32>> needs { std.tasks.Tasks } {
     let (across, down) = grid
-    let (nx, ny) = (across * 3, down * 3)
-    let n = nx * ny
-    let x: Vec<f32> = Vec.filled(n * SIDE, 0.0f32)
-    let sieve = floats(b, m.tensors[m.find("v.patch_embd.weight")].at, SIDE * SIDE)
-    let places = m.tensors[m.find("v.position_embd.weight")].at
-    std.tasks.par_for_chunks_mut(mut x, nx * SIDE) { row, mut out =>
-        let patch: Vec<f32> = Vec.filled(SIDE, 0.0f32)
-        for col in 0..nx {
-            for c in 0..3u64 { for y in 0..PATCH { for z in 0..PATCH {
-                patch[(c * PATCH + y) * PATCH + z] = plain[((row * PATCH + y) * nx * PATCH + col * PATCH + z) * 3 + c].to_f32() / 127.5f32 - 1.0f32
+    let (patches_across, patches_down) = (across * 3, down * 3)
+    let patch_count = patches_across * patches_down
+    let hidden: Vec<f32> = Vec.filled(patch_count * VISION_WIDTH, 0.0f32)
+    let patch_filters = floats(model_file, model.tensors[model.find("v.patch_embd.weight")].at, VISION_WIDTH * VISION_WIDTH)
+    let position_table = model.tensors[model.find("v.position_embd.weight")].at
+    std.tasks.par_for_chunks_mut(mut hidden, patches_across * VISION_WIDTH) { patch_row, mut row_out =>
+        let patch: Vec<f32> = Vec.filled(VISION_WIDTH, 0.0f32)
+        for patch_column in 0..patches_across {
+            for channel in 0..3u64 { for pixel_row in 0..PATCH_PIXELS { for pixel_column in 0..PATCH_PIXELS {
+                patch[(channel * PATCH_PIXELS + pixel_row) * PATCH_PIXELS + pixel_column] = rgb[((patch_row * PATCH_PIXELS + pixel_row) * patches_across * PATCH_PIXELS + patch_column * PATCH_PIXELS + pixel_column) * 3 + channel].to_f32() / 127.5f32 - 1.0f32
             } } }
-            for i in 0..SIDE {
-                out[col * SIDE + i] = hagel.dot(sieve[i * SIDE..i * SIDE + SIDE], patch) + hagel.real(b, places + (col * SIDE + i) * 4) + hagel.real(b, places + ((PLACES + row) * SIDE + i) * 4)
+            for i in 0..VISION_WIDTH {
+                row_out[patch_column * VISION_WIDTH + i] = hagel.dot(patch_filters[i * VISION_WIDTH..i * VISION_WIDTH + VISION_WIDTH], patch) + hagel.real(model_file, position_table + (patch_column * VISION_WIDTH + i) * 4) + hagel.real(model_file, position_table + ((MAX_PATCHES_PER_AXIS + patch_row) * VISION_WIDTH + i) * 4)
             }
         }
     }
-    let room = hagel.Room.for_matrix(n, block(m, 0, "ffn_up"))
-    let part: Vec<f32> = Vec.filled(n * SIDE, 0.0f32)
-    let q: Vec<f32> = Vec.filled(n * SIDE, 0.0f32)
-    let k: Vec<f32> = Vec.filled(n * SIDE, 0.0f32)
-    let v: Vec<f32> = Vec.filled(n * SIDE, 0.0f32)
-    let wide: Vec<f32> = Vec.filled(n * 3072, 0.0f32)
-    let gate: Vec<f32> = Vec.filled(n * 3072, 0.0f32)
-    let place = hagel.angles(if nx > ny { nx } else { ny }, 32, 100.0)
-    for l in 0..BLOCKS {
-        if gone() { return .None }
-        hagel.copy(mut part, x)
-        hagel.norm(mut part, SIDE, block_numbers(m, b, l, "ln1"))
-        hagel.times(b, block(m, l, "attn_q"), part, n, mut room, mut q)
-        hagel.times(b, block(m, l, "attn_k"), part, n, mut room, mut k)
-        hagel.times(b, block(m, l, "attn_v"), part, n, mut room, mut v)
-        hagel.norm(mut q, 64, block_numbers(m, b, l, "attn_q_norm"))
-        hagel.norm(mut k, 64, block_numbers(m, b, l, "attn_k_norm"))
+    let multiply_scratch = hagel.Room.for_matrix(patch_count, block(model, 0, "ffn_up"))
+    let branch: Vec<f32> = Vec.filled(patch_count * VISION_WIDTH, 0.0f32)
+    let q: Vec<f32> = Vec.filled(patch_count * VISION_WIDTH, 0.0f32)
+    let k: Vec<f32> = Vec.filled(patch_count * VISION_WIDTH, 0.0f32)
+    let v: Vec<f32> = Vec.filled(patch_count * VISION_WIDTH, 0.0f32)
+    let up: Vec<f32> = Vec.filled(patch_count * 3072, 0.0f32)
+    let gate: Vec<f32> = Vec.filled(patch_count * 3072, 0.0f32)
+    let axis_angles = hagel.angles(if patches_across > patches_down { patches_across } else { patches_down }, 32, 100.0)
+    for layer_index in 0..VISION_LAYER_COUNT {
+        if caller_left() { return .None }
+        hagel.copy(mut branch, hidden)
+        hagel.norm(mut branch, VISION_WIDTH, block_numbers(model, model_file, layer_index, "ln1"))
+        hagel.times(model_file, block(model, layer_index, "attn_q"), branch, patch_count, mut multiply_scratch, mut q)
+        hagel.times(model_file, block(model, layer_index, "attn_k"), branch, patch_count, mut multiply_scratch, mut k)
+        hagel.times(model_file, block(model, layer_index, "attn_v"), branch, patch_count, mut multiply_scratch, mut v)
+        hagel.norm(mut q, 64, block_numbers(model, model_file, layer_index, "attn_q_norm"))
+        hagel.norm(mut k, 64, block_numbers(model, model_file, layer_index, "attn_k_norm"))
         hagel.norm(mut v, 64, [])
-        turn_both(mut q, place, nx)
-        turn_both(mut k, place, nx)
-        hagel.attend(q, k, v, n, 12, 12, 64, n, mut part)
-        hagel.times(b, block(m, l, "attn_out"), part, n, mut room, mut q)
-        hagel.norm(mut q, SIDE, block_numbers(m, b, l, "attn_post_norm"))
-        hagel.add(mut x, q)
-        hagel.copy(mut part, x)
-        hagel.norm(mut part, SIDE, block_numbers(m, b, l, "ln2"))
-        hagel.times(b, block(m, l, "ffn_up"), part, n, mut room, mut wide)
-        hagel.times(b, block(m, l, "ffn_gate"), part, n, mut room, mut gate)
-        std.tasks.par_for_chunks_mut(mut gate, hagel.SHARE / 4) { at, mut some => hagel.gelu_times(mut some, wide[at * hagel.SHARE / 4..at * hagel.SHARE / 4 + some.len()]) }
-        hagel.times(b, block(m, l, "ffn_down"), gate, n, mut room, mut part)
-        hagel.norm(mut part, SIDE, block_numbers(m, b, l, "ffn_post_norm"))
-        hagel.add(mut x, part)
+        turn_both(mut q, axis_angles, patches_across)
+        turn_both(mut k, axis_angles, patches_across)
+        hagel.attend(q, k, v, patch_count, 12, 12, 64, patch_count, mut branch)
+        hagel.times(model_file, block(model, layer_index, "attn_out"), branch, patch_count, mut multiply_scratch, mut q)
+        hagel.norm(mut q, VISION_WIDTH, block_numbers(model, model_file, layer_index, "attn_post_norm"))
+        hagel.add(mut hidden, q)
+        hagel.copy(mut branch, hidden)
+        hagel.norm(mut branch, VISION_WIDTH, block_numbers(model, model_file, layer_index, "ln2"))
+        hagel.times(model_file, block(model, layer_index, "ffn_up"), branch, patch_count, mut multiply_scratch, mut up)
+        hagel.times(model_file, block(model, layer_index, "ffn_gate"), branch, patch_count, mut multiply_scratch, mut gate)
+        std.tasks.par_for_chunks_mut(mut gate, hagel.SHARE / 4) { chunk_index, mut chunk => hagel.gelu_times(mut chunk, up[chunk_index * hagel.SHARE / 4..chunk_index * hagel.SHARE / 4 + chunk.len()]) }
+        hagel.times(model_file, block(model, layer_index, "ffn_down"), gate, patch_count, mut multiply_scratch, mut branch)
+        hagel.norm(mut branch, VISION_WIDTH, block_numbers(model, model_file, layer_index, "ffn_post_norm"))
+        hagel.add(mut hidden, branch)
     }
     // Nine patches, three by three, become one token.
-    let count = across * down
-    let few: Vec<f32> = Vec.filled(count * SIDE, 0.0f32)
-    for t in 0..n {
-        let to = (t / nx / 3 * across + t % nx / 3) * SIDE
-        for i in 0..SIDE { few[to + i] = few[to + i] + x[t * SIDE + i] * SIDE.to_f32().sqrt() / 9.0f32 }
+    let token_count = across * down
+    let merged: Vec<f32> = Vec.filled(token_count * VISION_WIDTH, 0.0f32)
+    for patch_index in 0..patch_count {
+        let target = (patch_index / patches_across / 3 * across + patch_index % patches_across / 3) * VISION_WIDTH
+        for i in 0..VISION_WIDTH { merged[target + i] = merged[target + i] + hidden[patch_index * VISION_WIDTH + i] * VISION_WIDTH.to_f32().sqrt() / 9.0f32 }
     }
-    hagel.norm(mut few, SIDE, [])
-    let out: Vec<f32> = Vec.filled(count * 512, 0.0f32)
-    hagel.times(b, m.tensors[m.find("mm.input_projection.weight")], few, count, mut room, mut out)
-    .Some(out)
+    hagel.norm(mut merged, VISION_WIDTH, [])
+    let tokens: Vec<f32> = Vec.filled(token_count * 512, 0.0f32)
+    hagel.times(model_file, model.tensors[model.find("mm.input_projection.weight")], merged, token_count, mut multiply_scratch, mut tokens)
+    .Some(tokens)
 }
 
 /// The first half of each head turns by the place across, the other half by the place down.
-fn turn_both(mut x: [f32], angles: [f32], nx: u64) {
-    for g in 0..x.len() / 32 {
-        let t = g / 24
-        let at = if g % 2 == 0 { t % nx } else { t / nx }
-        hagel.turn_one(mut x[g * 32..g * 32 + 32], angles[at * 32..at * 32 + 32])
+fn turn_both(mut vectors: [f32], angles: [f32], patches_across: u64) {
+    for half_head in 0..vectors.len() / 32 {
+        let patch_index = half_head / 24
+        let position = if half_head % 2 == 0 { patch_index % patches_across } else { patch_index / patches_across }
+        hagel.turn_one(mut vectors[half_head * 32..half_head * 32 + 32], angles[position * 32..position * 32 + 32])
     }
 }
 
-fn floats(b: [u8], at: u64, n: u64) -> Vec<f32> {
-    let v: Vec<f32> = Vec.with_capacity(n)
-    for i in 0..n { v.push(hagel.real(b, at + i * 4)) }
-    v
+fn floats(model_file: [u8], start: u64, count: u64) -> Vec<f32> {
+    let values: Vec<f32> = Vec.with_capacity(count)
+    for i in 0..count { values.push(hagel.real(model_file, start + i * 4)) }
+    values
 }
 
-fn block(m: hagel.Model, l: u64, name: str) -> view hagel.Tensor { m.tensors[m.find("v.blk.$l.$name.weight")] }
+fn block(model: hagel.Model, layer_index: u64, name: str) -> view hagel.Tensor { model.tensors[model.find("v.blk.$layer_index.$name.weight")] }
 
-fn block_numbers(m: hagel.Model, b: [u8], l: u64, name: str) -> Vec<f32> { hagel.numbers(b, block(m, l, name)) }
+fn block_numbers(model: hagel.Model, model_file: [u8], layer_index: u64, name: str) -> Vec<f32> { hagel.numbers(model_file, block(model, layer_index, name)) }

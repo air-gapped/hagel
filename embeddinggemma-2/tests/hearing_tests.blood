@@ -101,11 +101,11 @@ test "first, middle and last sound tokens match Google with the same weights" {
                 assert false
                 return
             }
-            assert want.count >= 3 && want.rows.len() == 3 && tokens.len() == want.count * AUDIO_TOKEN
+            assert want.count >= 3 && want.rows.len() == 3 && tokens.len() == want.count * AUDIO_TOKEN_WIDTH
             let rows = [0u64, want.count / 2, want.count - 1]
             for i in 0..rows.len() {
-                let at = rows[i] * AUDIO_TOKEN
-                let score = sound_cosine("$file token ${rows[i]}", tokens[at..at + AUDIO_TOKEN], want.rows[i])
+                let at = rows[i] * AUDIO_TOKEN_WIDTH
+                let score = sound_cosine("$file token ${rows[i]}", tokens[at..at + AUDIO_TOKEN_WIDTH], want.rows[i])
                 least = std.num.min(least, score)
             }
         }
