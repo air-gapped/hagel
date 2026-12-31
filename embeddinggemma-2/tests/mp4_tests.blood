@@ -50,13 +50,10 @@ fn decode_mp4(path: str, file: [u8], v: Movie, param: str, gone: || -> bool) -> 
     read_frames(path, file, v, param, gone, { move rgb => move rgb })?
 }
 
+@tag("ffmpeg")
 test "MP4 ffmpeg reads a seekable file and returns exactly the selected frames" {
     provide { std.sys.Host, VideoDecoder, std.tasks.PoolTasks } {
-        let path = test_ffmpeg()
-        if path.len() == 0 || !std.sys.Fs.exists(path)? {
-            std.sys.Stdio.eprintln("SKIP MP4 ffmpeg reads a seekable file: no ffmpeg")
-            return
-        }
+        let path = small_ffmpeg()
         assert hagel.check_ffmpeg_and_get_log_fields(path)?.contains("\"ffmpeg_landlock\":")
         assert Result.err(try hagel.check_ffmpeg_and_get_log_fields("/no/such/ffmpeg")) is .Some(err) && err.message.contains("cannot open")
         let b = std.sys.Fs.read("embeddinggemma-2/tests/video/short.mp4")?
@@ -77,36 +74,18 @@ test "MP4 ffmpeg reads a seekable file and returns exactly the selected frames" 
     }
 }
 
+@tag("ffmpeg", "films")
 @timeout(ms: 180000)
-test "MP4 ffmpeg gives the same RGB frames as TorchCodec" {
+test "MP4 ffmpeg gives the same RGB frames as an ordinary decoder" {
     provide { VideoDecoder, std.sys.Host, std.tasks.PoolTasks } {
-        let path = test_ffmpeg()
-        if path.len() == 0 || !std.sys.Fs.exists(path)? || !std.sys.Fs.exists("known/01-h264-24-10s.rgb")? {
-            std.sys.Stdio.eprintln("SKIP MP4 ffmpeg TorchCodec comparison: missing ffmpeg or known/")
-            return
-        }
-        for entry in std.sys.Fs.list("known")? {
-            let name = entry.name
-            if !name.ends_with(".mp4") { continue }
-            let b = std.sys.Fs.read("known/$name")?
-            let v = mp4(b, "url")?
-            let (width, height) = v.size
-            let (w, h) = (width.to_u64(), height.to_u64())
-            let stride = w * h * 3
-            std.sys.Stdio.eprintln("$name $w x $h ${v.turn} ${v.frames} ${v.rate} ${v.seconds} ${v.picks}")
-            let stem = name[0..name.len() - 4]
+        let path = small_ffmpeg()
+        for want in wanted_films("phone")? {
+            std.sys.Stdio.eprintln(want.file)
+            let file = std.sys.Fs.read(hagel.test_file(want.file))?
+            let v = mp4(file, "url")?
             assert v.check_work("url")? <= MAX_DECODE_PIXELS
-            if std.sys.Fs.exists("known/$stem.rgb")? {
-                let got = read_frames(path, b, v, "url", { => false }, { move rgb => move rgb })?
-                let rgb = std.sys.Fs.read("known/$stem.rgb")?
-                assert rgb.len() == got.len() * stride
-                for i in 0..got.len() { assert got[i][..] == rgb[i * stride..(i + 1) * stride] }
-            } else {
-                let want = std.json.decode<FrameHashes>(std.sys.Fs.read_text("known/$stem.json")?)?
-                let got = read_frames(path, b, v, "url", { => false }, { move rgb => std.bytes.of_str(std.enc.hex_32(std.crypto.sha256(rgb))) })?
-                assert got.len() == want.rgb_sha256.len()
-                for i in 0..got.len() { assert got[i] == std.bytes.of_str(want.rgb_sha256[i]) }
-            }
+            let got = read_frames(path, file, v, "url", { => false }, { move rgb => rgb_sum(rgb) })?
+            assert got == [std.bytes.of_str(sum) for sum in want.rgb_sha256]
         }
     }
 }
@@ -134,6 +113,7 @@ test "MP4 refuses dimensions, count, duration and other codecs before decoding" 
     }
 }
 
+@tag("ffmpeg")
 test "MP4 takes video slots between words alongside stills and JPEG frames" {
     provide { VideoDecoder, std.sys.Host, std.tasks.PoolTasks } {
         let (b, m) = both()?
@@ -149,28 +129,17 @@ test "MP4 takes video slots between words alongside stills and JPEG frames" {
         // A refusal at admission must not start a child.
         facts = Facts {}
         assert answer(b, m, t, body, mut facts, { _ => false }, { => false }, "/absent").status == 503
-        let path = test_ffmpeg()
-        if path.len() > 0 {
-            let order = read_order(b, m, t, body, { => false }, path, { _ => true })?
-            assert order.pictures.len() == 3 && order.pictures[0].grids.len() == 2 && order.texts() == 1
-        }
+        let order = read_order(b, m, t, body, { => false }, small_ffmpeg(), { _ => true })?
+        assert order.pictures.len() == 3 && order.pictures[0].grids.len() == 2 && order.texts() == 1
     }
 }
 
-@derive(std.Json)
-struct VideoIndex { file: str, num_frames: u64, average_fps: f64, duration_seconds: f64, width: u32, height: u32, indices: Vec<u64> }
-
+@tag("films")
 test "MP4 frame numbers agree with Google for every known video without ffmpeg" {
     provide { std.sys.Host } {
-        if !std.sys.Fs.exists("known/01-h264-24-10s.json")? {
-            std.sys.Stdio.eprintln("SKIP MP4 frame numbers: no known/ references")
-            return
-        }
-        for entry in std.sys.Fs.list("known")? {
-            if !entry.name.ends_with(".mp4") { continue }
-            let stem = entry.name[0..entry.name.len() - 4]
-            let want = std.json.decode<VideoIndex>(std.sys.Fs.read_text("known/$stem.json")?)?
-            let got = mp4(std.sys.Fs.read("known/${entry.name}")?, "url")?
+        for want in wanted_films("phone")? {
+            std.sys.Stdio.eprintln(want.file)
+            let got = mp4(std.sys.Fs.read(hagel.test_file(want.file))?, "url")?
             assert got.size == (want.width, want.height)
             assert got.frames == want.num_frames
             assert got.rate == want.average_fps && got.seconds == want.duration_seconds
@@ -180,28 +149,19 @@ test "MP4 frame numbers agree with Google for every known video without ffmpeg" 
 }
 
 @derive(std.Json)
-struct FrameHashes { rgb_sha256: Vec<str> }
+struct VideoAnswer { file: str, tokens: u64, embedding: Vec<f32> }
 
-@derive(std.Json)
-struct VideoAnswer { tokens: u64, embedding: Vec<f32> }
-
-@tag("slow")
+@tag("slow", "ffmpeg", "films")
 @timeout(ms: 2400000)
 test "MP4 ffmpeg gives embeddings close to Google's for every known video" {
     provide { VideoDecoder, std.sys.Host, std.tasks.PoolTasks } {
-        let path = test_ffmpeg()
-        if path.len() == 0 || !std.sys.Fs.exists(path)? || !std.sys.Fs.exists("known/01-h264-24-10s.json")? {
-            std.sys.Stdio.eprintln("SKIP MP4 ffmpeg embeddings: missing ffmpeg or known/")
-            return
-        }
+        let path = small_ffmpeg()
         let (b, m) = both()?
         let t = open_tokens(b, m)
-        for entry in std.sys.Fs.list("known")? {
-            if !entry.name.ends_with(".mp4") { continue }
-            let stem = entry.name[0..entry.name.len() - 4]
-            if !std.sys.Fs.exists("known/$stem.rgb")? { continue }
-            let want = std.json.decode<VideoAnswer>(std.sys.Fs.read_text("known/$stem.json")?)?
-            let bytes = std.sys.Fs.read("known/${entry.name}")?
+        let answers = std.json.decode<Vec<VideoAnswer>>(std.sys.Fs.read_text("embeddinggemma-2/tests/films/vectors.json")?)?
+        assert !answers.is_empty()
+        for want in answers {
+            let bytes = std.sys.Fs.read(hagel.test_file(want.file))?
             let video = test_video("data:video/mp4;base64,${std.enc.base64_str(bytes, .Standard)}")
             let facts = Facts {}
             let r = answer(b, m, t, message([video]), mut facts, { _ => true }, { => false }, path)
@@ -211,7 +171,7 @@ test "MP4 ffmpeg gives embeddings close to Google's for every known video" {
             let a = reply.data[0].embedding
             let v = want.embedding
             let cosine = hagel.dot(a, v) / (hagel.dot(a, a) * hagel.dot(v, v)).sqrt()
-            std.sys.Stdio.eprintln("$stem cosine $cosine")
+            std.sys.Stdio.eprintln("${want.file} cosine $cosine")
             assert cosine >= 0.9995f32
         }
     }
@@ -468,22 +428,10 @@ test "MP4 names fragments and several edits, and says what helps" {
     }
 }
 
-@timeout(ms: 180000)
-test "MP4 ffmpeg reads a phone's MOV like the same film in MP4" {
-    provide { VideoDecoder, std.sys.Host, std.tasks.PoolTasks } {
-        let path = test_ffmpeg()
-        if path.len() == 0 || !std.sys.Fs.exists(path)? || !std.sys.Fs.exists("known/mov/plain.mov")? {
-            std.sys.Stdio.eprintln("SKIP MP4 ffmpeg reads a phone's MOV: missing ffmpeg or known/mov/")
-            return
-        }
-        for (film, same) in [("plain", "06-h264-25"), ("timecode", "06-h264-25"), ("turned", "07-turn-90"), ("pcm", "04-h264-60-sound"), ("hevc", "16-hevc-10bit")] {
-            let b = std.sys.Fs.read("known/mov/$film.mov")?
-            let got = decode_mp4(path, b, mp4(b, "url")?, "url", { => false })?
-            let rgb = std.sys.Fs.read("known/$same.rgb")?
-            assert got.len() * got[0].len() == rgb.len()
-            for i in 0..got.len() { assert got[i][..] == rgb[i * got[0].len()..(i + 1) * got[0].len()] }
-        }
-        let r = try mp4(std.sys.Fs.read("known/mov/fragments.mp4")?, "url")
+@tag("films")
+test "MP4 refuses a film in fragments" {
+    provide { std.sys.Host } {
+        let r = try mp4(std.sys.Fs.read(hagel.test_file("dist/films/fragments.mp4"))?, "url")
         assert Result.err(move r) is .Some(err) && err.message.contains("fragments")
     }
 }
@@ -501,18 +449,18 @@ test "camera regression signed offsets in version zero precede the edit" {
 
 // One frame from tiny-frame-0.jpg per film. A clap box requests 703 or
 // 48 columns. Only the codec should crop (the AVC frame is 50 rows high).
+@tag("ffmpeg")
 test "camera regression clean aperture in DV MOV" {
     provide { VideoDecoder, std.sys.Host } {
-        let path = installed("known/kinds/ffmpeg-all")
-        if path.len() == 0 { std.sys.Stdio.eprintln("SKIP DV clean aperture: missing camera ffmpeg"); return }
+        let path = full_ffmpeg()
         full_picture(path, "clap-dv.mov", 720, 576)?
     }
 }
 
+@tag("ffmpeg")
 test "camera regression clean aperture in H264 MP4" {
     provide { VideoDecoder, std.sys.Host } {
-        let path = test_ffmpeg()
-        if path.len() == 0 { std.sys.Stdio.eprintln("SKIP AVC clean aperture: missing ffmpeg"); return }
+        let path = small_ffmpeg()
         full_picture(path, "clap-h264.mp4", 64, 50)?
     }
 }
@@ -531,10 +479,10 @@ fn full_picture(path: str, name: str, w: u32, h: u32) needs { hagel.Decoder, Loc
 
 // three-frame-0..2.jpg at two frames per second, each held for one second.
 // The two edits omit the middle second. Hash the RGB from sequential decoding.
+@tag("ffmpeg")
 test "index fallback keeps the selected colours for two edits and stz2" {
     provide { VideoDecoder, std.sys.Host } {
-        let path = std.sys.Env.var("HAGEL_FFMPEG") ?? installed("known/kinds/ffmpeg-all")
-        if path.len() == 0 { std.sys.Stdio.eprintln("SKIP index fallback: missing ffmpeg"); return }
+        let path = full_ffmpeg()
         let first = "52ef140d5da6fdb5a92fe4e0fb302a16d115e54e7d44a8babf376e03fcae8eca"
         let middle = "0d09e26195abdee711ae633b8fa6dfae736297af22a3475a29f17af2d8afa2b1"
         let last = "1b59c4db9853928a9f719d91fd2dc9be820e46524cda4ee302bea9ae16b8c642"
@@ -581,10 +529,10 @@ fn no_list_on_limit(starts: std.sync.Mutex<u64>, file: [u8]) needs { std.test.As
 
 // 50 fps, signed offsets, a key every ten frames and a 131073-byte gap
 // between chunks. The first visible frame is 88 ticks after the edit start.
+@tag("ffmpeg")
 test "shifted edit seeks the selected key pictures" {
     provide { VideoDecoder, std.sys.Host } {
-        let path = test_ffmpeg()
-        if path.len() == 0 { std.sys.Stdio.eprintln("SKIP shifted edit: missing ffmpeg"); return }
+        let path = small_ffmpeg()
         let c = hagel.FfmpegChild {}
         assert open_when_free(mut c, path) == 0
         defer hagel.Decoder.stop(mut c)

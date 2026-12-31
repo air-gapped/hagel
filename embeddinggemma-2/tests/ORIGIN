@@ -1,0 +1,19 @@
+All pictures, sounds and films here are made for this project. No private film, picture or recording is among them, whole or cut.
+
+pictures/   a drawn house and sun
+sound/      tones, noise and silence; the .f32 files are SoXR's answers for the noise at other rates
+video/      small films and stills of drawn shapes and flat colours, some with the index changed by hand
+films/      FFmpeg's own test pictures (testsrc2, testsrc) and sine tones
+
+FILMS
+scripts/films.sh record holds the command of each, but for these five, made in the same way with FFmpeg 8.1.4:
+h264.mp4, h264-half-second.mp4, h264-one-picture.mp4, h264-odd-444.mp4   the picture's number is drawn on them; their
+                   commands are not kept, and vectors.json holds what Google's model answers for just these pictures
+h264-fields.mts    two fields a picture, each coded on its own. FFmpeg has no encoder for it, so the samples were
+                   written by hand; four packets of it are kept
+
+They stay in git because another encoder or processor gives other pictures. scripts/films.sh make makes the others, which
+come out the same everywhere, in dist/films.
+
+phone.json and camera.json say what the tests expect: count, rate, seconds, size, the pictures Google's reader picks, and
+the SHA-256 of each as packed RGB. The sums come from an ordinary FFmpeg 8.1.4 (scripts/films.sh sums), never from hagel.

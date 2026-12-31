@@ -132,7 +132,7 @@ Every image holds the licence texts of all that is in it under `/licenses`. The 
     blood check && blood lint
     BLOOD_JOBS=3 blood test --release
 
-Run them from the root, with the models of all programs in `models/`. With more than three test jobs, the tests of slow readers can run out of time.
+Run them from the root, with the models of all programs in `models/`. `scripts/ffmpeg.sh` and `scripts/films.sh make dist/films` make the FFmpeg and the films they read, with Podman and with an FFmpeg of your own. A test without its file fails and says which. With more than three test jobs, the tests of slow readers can run out of time.
 Before committing, run `sh scripts/hooks.sh install LIST`. LIST is your own file of names that must not get out. The hooks need gitleaks. They look for those names and for secrets, and run the quick tests.
 
 See [how to add a program](docs/many-models.md).

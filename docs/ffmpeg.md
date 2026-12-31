@@ -23,6 +23,8 @@ FFmpeg takes 400 MB beside the server, which is why the limits are higher than w
 | `sound` | MP3, AAC in M4A, MP4 and MOV, Opus and Vorbis in Ogg and WebM |
 | `mp4+sound`, `all+sound` | both |
 
+The tests decode every kind of film in the table but WMV3 and SVQ3. No free encoder makes those two.
+
 WAV and FLAC never go through FFmpeg.
 
 ## How it runs

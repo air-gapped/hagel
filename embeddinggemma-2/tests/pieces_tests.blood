@@ -48,6 +48,7 @@ fn local_cases(traffic_lock: std.sync.Mutex<hagel.Traffic>) needs { std.sys.Host
     }
 }
 
+@tag("ffmpeg", "films")
 @timeout(ms: 180000)
 test "sparse films give exactly the same frames, also with the index last" {
     provide { std.sys.Host, hagel.DecoderHost, hagel.Decoder.Ffmpeg, LocalHost, LocalIO, hagel.MediaSource.Refuse } {
@@ -58,20 +59,18 @@ test "sparse films give exactly the same frames, also with the index last" {
     }
 }
 
-fn sparse_cases(traffic_lock: std.sync.Mutex<hagel.Traffic>) needs { std.sys.Host, hagel.Decoder, LocalHost, hagel.LocalIO, hagel.MediaSource, std.test.Asserts } fails { hagel.MediaError, std.sys.IoError, hagel.Refusal } {
-    let path = test_ffmpeg()
-    if path.len() == 0 { std.sys.Stdio.eprintln("SKIP sparse films: no static ffmpeg"); return }
+fn sparse_cases(traffic_lock: std.sync.Mutex<hagel.Traffic>) needs { std.sys.Host, hagel.Decoder, LocalHost, hagel.LocalIO, hagel.MediaSource, std.test.Asserts } fails { hagel.MediaError, std.sys.IoError, std.json.Bad, std.Malformed, hagel.Refusal } {
+    let path = small_ffmpeg()
     let root = std.sys.Fs.resolve(".")?
     let folder = LocalHost.open_folder(root)
     assert folder >= 0
     defer LocalHost.close(folder)
     let names: Vec<str> = []
     for name in ["shifted", "short", "signed-v0", "clap-h264"] { names.push("embeddinggemma-2/tests/video/$name.mp4") }
-    if std.sys.Fs.exists("known/01-h264-24-10s.mp4")? {
-        for e in std.sys.Fs.list("known")? { if e.name.ends_with(".mp4") { names.push("known/${e.name}") } }
-    }
+    names.append_move([want.file.clone() for want in wanted_films("phone")?])
     for name in names {
         provide { hagel.MediaSource.Local(root, folder, traffic_lock) } {
+            let _ = hagel.test_file(name)
             let one = hagel.MediaSource.open("file://$root/$name", "url", { => false })?
             defer hagel.MediaSource.close(one)
             let c = hagel.FfmpegChild {}
@@ -84,11 +83,11 @@ fn sparse_cases(traffic_lock: std.sync.Mutex<hagel.Traffic>) needs { std.sys.Hos
             let file = std.sys.Fs.read(name)?
             let whole = mp4(file, "url")?
             assert v.frames == whole.frames && v.picks == whole.picks && v.seek_us == whole.seek_us
-            let (_, got) = collect_frames(mut c, v, "url", { => false }, mut work, { move rgb, _, _ => std.bytes.of_str(std.enc.hex_32(std.crypto.sha256(rgb))) })?
+            let (_, got) = collect_frames(mut c, v, "url", { => false }, mut work, { move rgb, _, _ => rgb_sum(rgb) })?
             // Each extra fetch charges the movie's work again.
             assert work == v.check_work("url")?
             assert hagel.Decoder.set_input(mut c, file) == 0
-            let (_, want) = collect_frames(mut c, whole, "url", { => false }, mut work, { move rgb, _, _ => std.bytes.of_str(std.enc.hex_32(std.crypto.sha256(rgb))) })?
+            let (_, want) = collect_frames(mut c, whole, "url", { => false }, mut work, { move rgb, _, _ => rgb_sum(rgb) })?
             assert got == want
             std.sys.Stdio.eprintln("$name ${v.picks.len()} frames")
         }
@@ -103,6 +102,7 @@ test "media addresses are opt in for each kind" {
     }
 }
 
+@tag("ffmpeg")
 @timeout(ms: 180000)
 test "the same film by address and in the call gives the same embedding" {
     provide { hagel.DecoderHost, hagel.Decoder.Ffmpeg, LocalHost, LocalIO, hagel.MediaSource.Refuse, std.tasks.PoolTasks, std.sys.Host } {
@@ -114,8 +114,7 @@ test "the same film by address and in the call gives the same embedding" {
 }
 
 fn compare_film(traffic_lock: std.sync.Mutex<hagel.Traffic>) needs { hagel.Decoder, LocalHost, hagel.LocalIO, hagel.MediaSource, std.tasks.Tasks, std.sys.Host, std.test.Asserts } fails { std.sys.IoError, hagel.UnsupportedTensor } {
-    let path = test_ffmpeg()
-    if path.len() == 0 { std.sys.Stdio.eprintln("SKIP film by address: no static ffmpeg"); return }
+    let path = small_ffmpeg()
     let root = std.sys.Fs.resolve("embeddinggemma-2/tests/video")?
     let folder = LocalHost.open_folder(root)
     defer LocalHost.close(folder)
@@ -134,6 +133,7 @@ fn compare_film(traffic_lock: std.sync.Mutex<hagel.Traffic>) needs { hagel.Decod
     }
 }
 
+@tag("ffmpeg")
 test "sparse film fetches more once when ffmpeg complains" {
     provide { hagel.DecoderHost, hagel.Decoder.Ffmpeg, LocalHost, LocalIO, hagel.MediaSource.Refuse, std.sys.Host } {
         let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: limits_for(true) })
@@ -144,8 +144,7 @@ test "sparse film fetches more once when ffmpeg complains" {
 }
 
 fn retry_case(traffic_lock: std.sync.Mutex<hagel.Traffic>) needs { hagel.Decoder, LocalHost, hagel.LocalIO, hagel.MediaSource, std.sys.Host, std.test.Asserts } fails { hagel.MediaError, std.sys.IoError, hagel.Refusal } {
-    let path = test_ffmpeg()
-    if path.len() == 0 { std.sys.Stdio.eprintln("SKIP sparse retry: no static ffmpeg"); return }
+    let path = small_ffmpeg()
     let root = std.sys.Fs.resolve("embeddinggemma-2/tests/video")?
     let folder = LocalHost.open_folder(root)
     defer LocalHost.close(folder)
@@ -266,10 +265,10 @@ fn allowance_case(traffic_lock: std.sync.Mutex<hagel.Traffic>) needs { std.sys.H
     }
 }
 
+@tag("ffmpeg")
 test "folder films give the inline frames and refuse changes after listing" {
     provide { VideoDecoder, std.sys.Host } {
-        let path = installed("known/kinds/ffmpeg-all")
-        if path.len() == 0 { std.sys.Stdio.eprintln("SKIP folder films: missing camera ffmpeg"); return }
+        let path = full_ffmpeg()
         let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: limits_for(true) })
         defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
         folder_films(path, traffic_lock)?

@@ -136,8 +136,17 @@ pre-push)
 *) die "run as a git hook, or: sh scripts/hooks.sh install [LIST] | uninstall" ;;
 esac
 judge
-case ${0##*/} in pre-commit) tests="--skip-tag slow" ;; pre-merge-commit) tests= ;; *) exit 0 ;; esac
-[ -z "$merged" ] || tests=
+case ${0##*/} in
+pre-commit)
+    left_out=slow
+    [ -x dist/ffmpeg-small ] && [ -x dist/ffmpeg-all ] || left_out="$left_out ffmpeg"
+    [ -d dist/films ] || left_out="$left_out films" ;;
+pre-merge-commit) left_out= ;;
+*) exit 0 ;;
+esac
+[ -z "$merged" ] || left_out=
+tests=
+for tag in $left_out; do tests="$tests --skip-tag $tag"; done
 # Git starts these hooks in the workspace root, where the model and test paths start.
 # Commit all of a change or stash the rest.
 unset GIT_DIR GIT_INDEX_FILE
@@ -155,5 +164,6 @@ for program in $(program_folders); do
     fi
 done
 # Sound and video tests can starve the slow-reader tests past their 30 seconds.
-# shellcheck disable=SC2086 # two words or none
+# shellcheck disable=SC2086 # two words a tag, or none
 BLOOD_JOBS=${BLOOD_JOBS-3} blood test --release $tests >"$t/out" 2>&1 || { cat "$t/out" >&2; die "not committed: blood test"; }
+[ -z "$left_out" ] || echo "hooks: ran $(sed -n 's/.* picked=\([0-9]*\).*/\1/p' "$t/out") of $(blood test --list 2>/dev/null | sed -n 's/^ok listed=\([0-9]*\).*/\1/p') tests, without those tagged: $left_out" >&2

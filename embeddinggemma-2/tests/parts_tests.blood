@@ -420,11 +420,11 @@ fn while_fetching(port: u16, origin: str, silent: std.os.Fd) -> str needs { std.
     ""
 }
 
+@tag("ffmpeg")
 @timeout(ms: 150000)
 test "waiting films leave workers for pictures and give back both places" {
     provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.PoolTasks } {
-        let path = test_ffmpeg()
-        if path == "" { std.sys.Stdio.eprintln("SKIP waiting films: no static ffmpeg"); return }
+        let path = small_ffmpeg()
         assert hagel.max_films_at_once(1) == 1 && hagel.max_films_at_once(2) == 1 && hagel.max_films_at_once(3) == 2 && hagel.max_films_at_once(64) == 2
         let silent = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
         defer std.sys.Net.close_quiet(move silent)

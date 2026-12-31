@@ -20,8 +20,15 @@ scripts/models.sh "$program"
 step check
 blood check
 blood lint
-step quick tests
-BLOOD_JOBS=${BLOOD_JOBS-3} blood test --release --skip-tag slow shared "$program" # The other programs' models are not here.
+step ffmpeg and films for the tests
+scripts/ffmpeg.sh
+debian=$(sed -n 's/^FROM \(.*\) AS build$/\1/p' Containerfile.ffmpeg)
+podman run --rm --security-opt label=disable -v "$PWD:/hagel" -w /hagel "$debian" sh -c '
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update -qq && apt-get install -y -qq --no-install-recommends ffmpeg >/dev/null
+    scripts/films.sh make dist/films'
+step tests
+BLOOD_JOBS=${BLOOD_JOBS-3} blood test --release shared "$program" # The other programs' models are not here.
 media_binary=
 # shellcheck source=/dev/null
 . "./$program/build.sh"
