@@ -58,8 +58,8 @@ test "parts accept FLAC and the existing case-insensitive picture envelope" {
 }
 
 test "parts reject external addresses and full video files with sending instructions" {
-    assert_refused_part("[{\"type\":\"image_url\",\"image_url\":{\"url\":\"https://caller-secret/x.png\"}}]", "input[0].content[0].image_url.url", "fetches nothing")
-    assert_refused_part("[${test_video("file:///caller-secret/x.mp4")}]", "input[0].content[0].video_url.url", "fetches nothing")
+    assert_refused_part("[{\"type\":\"image_url\",\"image_url\":{\"url\":\"https://caller-secret/x.png\"}}]", "input[0].content[0].image_url.url", "only where HAGEL_MEDIA_HOSTS or HAGEL_MEDIA_PATH allows it")
+    assert_refused_part("[${test_video("file:///caller-secret/x.mp4")}]", "input[0].content[0].video_url.url", "only where HAGEL_MEDIA_HOSTS or HAGEL_MEDIA_PATH allows it")
     for mime in ["video/mp4", "video/webm"] {
         assert_refused_part("[${test_video("data:$mime;base64,caller-secret")}]", "input[0].content[0].video_url.url", "send comma-separated base64 JPEG frames")
     }

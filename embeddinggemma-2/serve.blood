@@ -350,7 +350,7 @@ priv fn refuse_long_text(text: str) fails { hagel.Refusal } { if text.len() > MA
 
 priv fn refuse_media_as_text(model: hagel.Model, text: str) fails { hagel.Refusal } {
     if embeddinggemma_2.parts.starts_with_any_case(text, "data:application/pdf") {
-        fail hagel.Refusal.new(if model.has_media { SEND_PDF_AS_PICTURES } else { "$SEND_PDF_AS_PICTURES Use dist/hagel-media." }, "input")
+        fail hagel.Refusal.new(if model.has_media { SEND_PDF_AS_PICTURES } else { ONLY_TEXT_TAKEN }, "input")
     }
     for prefix in ["data:image/", "data:audio/", "data:video/"] {
         if embeddinggemma_2.parts.starts_with_any_case(text, prefix) { fail hagel.Refusal.new(what_input_takes(model), "input") }

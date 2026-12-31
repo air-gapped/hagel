@@ -9,6 +9,7 @@ pub const MAX_SOUND_SECONDS: u64 = 30
 pub enum Part { Address(str, str), Text(str), Picture(Vec<u8>), Sound(Vec<u8>), JpegFrames(Vec<Vec<u8>>), Film(Vec<u8>) }
 
 priv const CONTENT_PARAM: str = "input[0].content"
+priv const ADDRESSES_ARE_A_SETTING: str = "An address works only where HAGEL_MEDIA_HOSTS or HAGEL_MEDIA_PATH allows it."
 priv const FLAT_LIST_NEEDED: str = "send content as valid JSON with a flat list of parts"
 priv const JPEG_FRAMES_PREFIX: str = "data:video/jpeg;base64,"
 priv const JPEG_FRAMES_NEEDED: str = "send comma-separated base64 JPEG frames as data:video/jpeg;base64,…. Extract them from the video file first."
@@ -94,7 +95,7 @@ priv fn read_image_part(part: std.json.Cursor, param: str) -> Vec<u8> fails { ha
 }
 
 pub fn decode_data_url_picture(bytes: [u8], param: str) -> Vec<u8> fails { hagel.Refusal } {
-    if !starts_with_any_case(bytes, "data:") { fail hagel.Refusal.new("send the picture as data:image/png;base64,…. hagel fetches nothing from the web.", param) }
+    if !starts_with_any_case(bytes, "data:") { fail hagel.Refusal.new("send the picture as data:image/png;base64,…. $ADDRESSES_ARE_A_SETTING", param) }
     let comma = std.bytes.find_byte(bytes, 0, bytes.len(), ',')
     if comma == bytes.len() || comma < 12 || !std.bytes.eq_ignore_ascii_case(bytes, comma - 7, comma, ";base64") {
         fail hagel.Refusal.new("a picture's address must have the form data:image/png;base64,…", param)
@@ -122,7 +123,7 @@ priv fn read_video_part(part: std.json.Cursor, param: str, films_enabled: bool) 
     let url = string_field(link, "url", param)?
     let bytes: [u8] = url
     let url_param = "$param.url"
-    if !starts_with_any_case(bytes, "data:") { fail hagel.Refusal.new("this server does not take audio or video from a URL. Send the video frames in the call itself as $JPEG_FRAMES_PREFIX…. hagel fetches nothing.", url_param) }
+    if !starts_with_any_case(bytes, "data:") { fail hagel.Refusal.new("send the video frames in the call itself as $JPEG_FRAMES_PREFIX…. $ADDRESSES_ARE_A_SETTING", url_param) }
     if !starts_with_any_case(bytes, JPEG_FRAMES_PREFIX) {
         if !films_enabled && (starts_with_any_case(bytes, "data:video/mp4;base64,") || starts_with_any_case(bytes, "data:video/quicktime;base64,")) {
             fail hagel.Refusal.new("MP4 and MOV are switched off here. Set HAGEL_FFMPEG to the full path of ffmpeg at startup, or send comma-separated base64 JPEG frames as $JPEG_FRAMES_PREFIX…", url_param)
