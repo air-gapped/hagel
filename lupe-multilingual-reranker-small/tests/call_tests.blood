@@ -1,18 +1,18 @@
 namespace lupe
 
 fn call(body: [u8]) -> hagel.CallResult needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, hagel.UnsupportedTensor } {
-    let b = std.sys.Fs.read("models/lupe-multilingual-reranker-small-Q8_0.gguf")?
-    let m = hagel.open_model(b)?
-    answer(b, m, open_tokens(b, m), "/v2/rerank", body, 1, { _ => true }, { => false })
+    let model_file = std.sys.Fs.read("models/lupe-multilingual-reranker-small-Q8_0.gguf")?
+    let model = hagel.open_model(model_file)?
+    answer(model_file, model, open_tokenizer(model_file, model), "/v2/rerank", body, 1, { _ => true }, { => false })
 }
 
 test "rerank echoes text, keeps tied documents in order, and reports paired tokens" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let reply = call(b"{\"query\":\"a\",\"documents\":[{\"text\":\"b\",\"title\":\"ignored\"},\"b\"],\"return_documents\":true}")?
-        assert reply.response.status == 200
-        let text = match reply.response.body { .Text(s) => s.clone(), _ => "" }
-        let c = std.json.Cursor.new(std.bytes.of_str(text))
-        let rows = c.field("results")?
+        let result = call(b"{\"query\":\"a\",\"documents\":[{\"text\":\"b\",\"title\":\"ignored\"},\"b\"],\"return_documents\":true}")?
+        assert result.response.status == 200
+        let json = match result.response.body { .Text(text) => text.clone(), _ => "" }
+        let answer_fields = std.json.Cursor.new(std.bytes.of_str(json))
+        let rows = answer_fields.field("results")?
         let first = rows.index(0)?
         let second = rows.index(1)?
         assert first.u64_or("index", 9)? == 0
@@ -22,53 +22,53 @@ test "rerank echoes text, keeps tied documents in order, and reports paired toke
         assert relevance == second.field("relevance_score")?.as_f64()?
         assert first.field("document")?.str_or("text", "")? == "b"
         assert first.field("document")?.opt_field("title")? is .None
-        assert c.field("usage")?.u64_or("total_tokens", 0)? == 10
-        assert c.field("meta")?.field("api_version")?.str_or("version", "")? == "2"
-        assert reply.counter_increments == [2u64, 10u64]
+        assert answer_fields.field("usage")?.u64_or("total_tokens", 0)? == 10
+        assert answer_fields.field("meta")?.field("api_version")?.str_or("version", "")? == "2"
+        assert result.counter_increments == [2u64, 10u64]
     }
 }
 
 test "rerank sorts sigmoid scores stably even at the ends of the range" {
-    let rows = ranked([-1000.0f32, 1.0, 1.0, 1000.0, 0.0])
-    assert [r.0 for r: (u64, f64) in rows] == [3u64, 1, 2, 4, 0]
+    let rows = sort_by_relevance([-1000.0f32, 1.0, 1.0, 1000.0, 0.0])
+    assert [row.0 for row: (u64, f64) in rows] == [3u64, 1, 2, 4, 0]
     assert rows[0].1 == 1.0
     assert rows[3].1 == 0.5
     assert rows[4].1 == 0.0
 }
 
-fn repeated_word(n: u64) -> str {
+fn repeated_word(count: u64) -> str {
     let text = ""
-    for _ in 0..n { text.push(" z") }
+    for _ in 0..count { text.push(" z") }
     text
 }
 
 test "rerank reports passage cuts and returns only the requested results" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let reply = call(std.bytes.of_str("{\"query\":\"a\",\"documents\":[\"${repeated_word(4)}\",\"\"],\"max_tokens_per_doc\":2,\"top_n\":1,\"client_tag\":42}"))?
-        assert reply.response.status == 200
-        let text = match reply.response.body { .Text(s) => s.clone(), _ => "" }
-        let c = std.json.Cursor.new(std.bytes.of_str(text))
-        let rows = c.field("results")?
+        let result = call(std.bytes.of_str("{\"query\":\"a\",\"documents\":[\"${repeated_word(4)}\",\"\"],\"max_tokens_per_doc\":2,\"top_n\":1,\"client_tag\":42}"))?
+        assert result.response.status == 200
+        let json = match result.response.body { .Text(text) => text.clone(), _ => "" }
+        let answer_fields = std.json.Cursor.new(std.bytes.of_str(json))
+        let rows = answer_fields.field("results")?
         let .Some(row) = rows.next_elem()? else { assert false; return }
         assert rows.next_elem()? is .None
         assert row.opt_field("document")? is .None
-        let cut = c.field("truncation")?
+        let cut = answer_fields.field("truncation")?
         assert cut.u64_or("documents", 0)? == 1
         assert cut.u64_or("max_tokens_per_doc", 0)? == 2
         assert cut.u64_or("max_pair_tokens", 0)? == 512
-        assert reply.counter_increments == [2u64, 10u64]
-        assert reply.log_fields.contains("\"truncated_documents\":1")
-        assert reply.log_fields.contains("\"unknown_fields\":[\"client_tag\"]")
+        assert result.counter_increments == [2u64, 10u64]
+        assert result.log_fields.contains("\"truncated_documents\":1")
+        assert result.log_fields.contains("\"unknown_fields\":[\"client_tag\"]")
     }
 }
 
 test "rerank names rejected fields and enforces token and document ceilings before scoring" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let b = std.sys.Fs.read("models/lupe-multilingual-reranker-small-Q8_0.gguf")?
-        let m = hagel.open_model(b)?
-        let t = open_tokens(b, m)
-        let docs = "\"\""
-        for _ in 0..999 { docs.push(",\"\"") }
+        let model_file = std.sys.Fs.read("models/lupe-multilingual-reranker-small-Q8_0.gguf")?
+        let model = hagel.open_model(model_file)?
+        let tokenizer = open_tokenizer(model_file, model)
+        let thousand_empty_documents = "\"\""
+        for _ in 0..999 { thousand_empty_documents.push(",\"\"") }
         let examples: Vec<(str, str, u16)> = [
             (r#"{"model":"other","query":"q","documents":["d"]}"#, "model", 404),
             (r#"{"query":"","documents":["d"]}"#, "query", 400),
@@ -83,15 +83,15 @@ test "rerank names rejected fields and enforces token and document ceilings befo
             (r#"{"query":"q","documents":["d"],"rank_fields":["title"]}"#, "rank_fields", 400),
             (r#"{"query":"q","documents":["d"],"rank_fields":"text"}"#, "rank_fields", 400),
             ("{\"query\":\"${repeated_word(300)}\",\"documents\":[\"d\"]}", "query", 400),
-            ("{\"query\":\"q\",\"documents\":[$docs,\"\"]}", "documents", 400),
-            ("{\"query\":\"${repeated_word(200)}\",\"documents\":[$docs]}", "documents", 400)
+            ("{\"query\":\"q\",\"documents\":[$thousand_empty_documents,\"\"]}", "documents", 400),
+            ("{\"query\":\"${repeated_word(200)}\",\"documents\":[$thousand_empty_documents]}", "documents", 400)
         ]
         for (body, param, status) in examples {
-            let r = answer(b, m, t, "/rerank", std.bytes.of_str(body), 1, { _ => false }, { => false })
-            assert r.response.status == status
-            let text = match r.response.body { .Text(s) => s.clone(), _ => "" }
-            let err = std.json.Cursor.new(std.bytes.of_str(text)).field("error")?
-            assert err.str_or("param", "")? == param
+            let result = answer(model_file, model, tokenizer, "/rerank", std.bytes.of_str(body), 1, { _ => false }, { => false })
+            assert result.response.status == status
+            let json = match result.response.body { .Text(text) => text.clone(), _ => "" }
+            let error = std.json.Cursor.new(std.bytes.of_str(json)).field("error")?
+            assert error.str_or("param", "")? == param
         }
     }
 }
@@ -104,54 +104,54 @@ test "rerank estimates repeated query work and the number of passages in the sho
     assert is_short_call(std.bytes.of_str("{\"query\":\"q\",\"documents\":[\"$text\",\"$text\",\"$text\"],\"max_tokens_per_doc\":2}"))?
 }
 
-fn with_waiting(shorts: u64, longs: u64) -> hagel.Traffic fails { http.Rejected } {
-    let traffic = hagel.Traffic { limits: about().limits, queue_counts_only_waiting: about().queue_counts_only_waiting }
+fn traffic_with_waiting(short_calls: u64, long_calls: u64) -> hagel.Traffic fails { http.Rejected } {
+    let traffic = hagel.Traffic { limits: program_facts().limits, queue_counts_only_waiting: program_facts().queue_counts_only_waiting }
     let head = "POST / HTTP/1.1\r\nHost: x\r\n\r\n"
-    for n in 0..shorts + longs {
-        let rx = std.bytes.Bytes.new()
-        rx.push_str(head)
-        let conn = http.ConnId { slot: n.to_u32(), gen: 1 }
-        let req = http.Request { head: http.parse_head(rx.view_of(), head.len())?, body_span: std.bytes.Span { off: head.len().to_u32(), len: 0 }, rx: move rx }
-        traffic.last_active_fd = n.to_i32()
-        traffic.enqueue(hagel.WaitingCall { conn, meta: http.RequestMeta { conn_id: conn }, request: move req, body: .Buffered, kind: if n < shorts { hagel.CallKind.Short } else { hagel.CallKind.Long } })
+    for i in 0..short_calls + long_calls {
+        let received = std.bytes.Bytes.new()
+        received.push_str(head)
+        let conn_id = http.ConnId { slot: i.to_u32(), gen: 1 }
+        let request = http.Request { head: http.parse_head(received.view_of(), head.len())?, body_span: std.bytes.Span { off: head.len().to_u32(), len: 0 }, rx: move received }
+        traffic.last_active_fd = i.to_i32()
+        traffic.enqueue(hagel.WaitingCall { conn: conn_id, meta: http.RequestMeta { conn_id }, request: move request, body: .Buffered, kind: if i < short_calls { hagel.CallKind.Short } else { hagel.CallKind.Long } })
     }
     traffic
 }
 
 test "with two workers 48 short calls that wait leave the 32 places of long ones alone" {
-    let traffic = with_waiting(48, 31)?
+    let traffic = traffic_with_waiting(48, 31)?
     assert traffic.is_queue_full(0, false, 2) && !traffic.is_queue_full(0, true, 2)
-    let traffic = with_waiting(48, 32)?
+    let traffic = traffic_with_waiting(48, 32)?
     assert traffic.is_queue_full(0, true, 2)
 }
 
 test "with one worker 32 short calls that wait take the places of long ones" {
-    let traffic = with_waiting(31, 0)?
+    let traffic = traffic_with_waiting(31, 0)?
     assert !traffic.is_queue_full(0, true, 1)
-    let traffic = with_waiting(32, 0)?
+    let traffic = traffic_with_waiting(32, 0)?
     assert traffic.is_queue_full(0, true, 1) && !traffic.is_queue_full(0, false, 1)
 }
 
 test "the default passage allowance leaves room for the query and all three marks" {
     provide { std.sys.Host } {
-        let b = std.sys.Fs.read("models/lupe-multilingual-reranker-small-Q8_0.gguf")?
-        let m = hagel.open_model(b)?
-        let t = open_tokens(b, m)
+        let model_file = std.sys.Fs.read("models/lupe-multilingual-reranker-small-Q8_0.gguf")?
+        let model = hagel.open_model(model_file)?
+        let tokenizer = open_tokenizer(model_file, model)
         let text = repeated_word(520)
         for extra in ["", r#","max_tokens_per_doc":1000"#] {
             let body = "{\"query\":\"a\",\"documents\":[\"$text\"]$extra}"
-            let order = read_order(b, m, t, std.bytes.of_str(body), { => false })?
-            assert order.passage_limit == 508
-            assert order.tokens == 512 && order.pairs[0].len() == 512
-            assert order.cut == 1
+            let request = read_request(model_file, model, tokenizer, std.bytes.of_str(body), { => false })?
+            assert request.max_passage_tokens == 508
+            assert request.total_tokens == 512 && request.pairs[0].len() == 512
+            assert request.truncated_documents == 1
         }
     }
 }
 
 test "rerank puts Stockholm first for the capital of Sweden" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let reply = call(std.bytes.of_str(r#"{"query":"What is the capital of Sweden?","documents":["Oslo is the capital of Norway.","Stockholm is the capital of Sweden."]}"#))?
-        let http.Body.Text(text) = reply.response.body else { assert false; return }
+        let result = call(std.bytes.of_str(r#"{"query":"What is the capital of Sweden?","documents":["Oslo is the capital of Norway.","Stockholm is the capital of Sweden."]}"#))?
+        let http.Body.Text(text) = result.response.body else { assert false; return }
         let first = std.json.Cursor.new(std.bytes.of_str(text)).field("results")?.index(0)?
         assert first.u64_or("index", 0)? == 1
         let score = first.field("relevance_score")?.as_f64()?
@@ -161,22 +161,24 @@ test "rerank puts Stockholm first for the capital of Sweden" {
 
 test "rerank reserves the largest top_n quoted texts in any order" {
     provide { std.sys.Host } {
-        let b = std.sys.Fs.read("models/lupe-multilingual-reranker-small-Q8_0.gguf")?
-        let m = hagel.open_model(b)?
-        let t = open_tokens(b, m)
+        let model_file = std.sys.Fs.read("models/lupe-multilingual-reranker-small-Q8_0.gguf")?
+        let model = hagel.open_model(model_file)?
+        let tokenizer = open_tokenizer(model_file, model)
         let body = r#"{"query":"a","documents":["a","abc","\u0062",""],"return_documents":true,"top_n":2}"#
-        let order = read_order(b, m, t, std.bytes.of_str(body), { => false })?
-        assert order.bytes == 5 + 8
+        let request = read_request(model_file, model, tokenizer, std.bytes.of_str(body), { => false })?
+        assert request.max_echoed_bytes == 5 + 8
     }
 }
 
 test "all ceilings and the cached program fit in the container, however many CPUs there are" {
-    let limit = 1024u64 << 20
-    provide { std.sys.Host } { assert std.sys.Fs.read_text("$NAME/deploy.yaml")?.contains("memory: ${limit >> 20}Mi }") }
-    let l = memory_at_all_ceilings()
-    let r = l.work_memory_within(limit, 165_000_000)
-    assert l.fixed_bytes + r.max_booked_bytes + 165_000_000 + 100_000_000 == limit
-    assert r.max_calls_and_long_calls(4) == (4, 3)
-    let (calls, _) = r.max_calls_and_long_calls(64)
-    assert calls > 4 && calls * l.long_call_bytes <= r.max_booked_bytes
+    let container_bytes = 1024u64 << 20
+    let mapped_model_bytes = 165_000_000u64
+    let spare_bytes = 100_000_000u64
+    provide { std.sys.Host } { assert std.sys.Fs.read_text("$NAME/deploy.yaml")?.contains("memory: ${container_bytes >> 20}Mi }") }
+    let needs = memory_at_all_ceilings()
+    let work_memory = needs.work_memory_within(container_bytes, mapped_model_bytes)
+    assert needs.fixed_bytes + work_memory.max_booked_bytes + mapped_model_bytes + spare_bytes == container_bytes
+    assert work_memory.max_calls_and_long_calls(4) == (4, 3)
+    let (calls, _) = work_memory.max_calls_and_long_calls(64)
+    assert calls > 4 && calls * needs.long_call_bytes <= work_memory.max_booked_bytes
 }

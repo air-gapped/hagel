@@ -2,28 +2,28 @@ namespace lupe
 
 pub fn main() fails { std.sys.IoError } {
     provide { std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.PoolTasks, http.SseHub.None, http.PipeLane.None } {
-        let fd = std.sys.Fs.open("/proc/self/exe", std.sys.OpenHow.Read)?
+        let fd = std.sys.Fs.open("/proc/self/exe", .Read)?
         defer std.sys.close_quiet(move fd)
         let maps = hagel.open_map_for_each_worker(fd, std.tasks.Tasks.width())?
-        let whole = maps[0].view_of()
-        let (from, to) = hagel.last_model_range(whole)
-        let b = whole[from..to]
-        if !hagel.starts_as_gguf(b) {
+        let program_file = maps[0].view_of()
+        let (model_start, model_end) = hagel.last_model_range(program_file)
+        let model_file = program_file[model_start..model_end]
+        if !hagel.starts_as_gguf(model_file) {
             hagel.log_error("no model in this file. See $NAME/README.md and build with ./build.sh $NAME")
             hagel.close_maps(move maps)
             return std.sys.Process.exit(2)
         }
-        let model = hagel.open_model(b) catch {
+        let model = hagel.open_model(model_file) catch {
             hagel.UnsupportedTensor { name, type_id } => {
                 hagel.log_error("cannot open the model. Tensor $name uses unsupported GGUF number kind $type_id")
                 hagel.close_maps(move maps)
                 return std.sys.Process.exit(2)
             }
         }
-        let tokens = open_tokens(b, model)
-        let free = std.sync.Mutex.new(move maps)
+        let tokenizer = open_tokenizer(model_file, model)
+        let free_maps = std.sync.Mutex.new(move maps)
         let code = try {
-            provide { Rerank(model, tokens), RerankKinds } { hagel.serve_until_stopped(free, from, to, about())? }
+            provide { Rerank(model, tokenizer), RerankCallClassifier } { hagel.serve_until_stopped(free_maps, model_start, model_end, program_facts())? }
         } catch {
             std.sys.IoError { kind, path } => {
                 hagel.log_error("cannot serve. ${std.sys.IoError { kind, path: path.clone() }}")
@@ -34,7 +34,7 @@ pub fn main() fails { std.sys.IoError } {
                 1u8
             }
         }
-        hagel.close_maps(std.sync.Mutex.into_inner(move free))
+        hagel.close_maps(std.sync.Mutex.into_inner(move free_maps))
         std.sys.Process.exit(code)
     }
 }
