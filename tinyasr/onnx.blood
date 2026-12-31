@@ -7,55 +7,55 @@ namespace tinyasr.onnx
 pub struct Wrong { pub why: str }
 
 /// The float tensors of a file (the only ones read here), by name.
-pub fn weights(b: [u8]) -> Map<str, Vec<f32>> fails { tinyasr.onnx.Wrong } {
-    let out = Map.new<str, Vec<f32>>()
+pub fn weights(model: [u8]) -> Map<str, Vec<f32>> fails { tinyasr.onnx.Wrong } {
+    let tensors = Map.new<str, Vec<f32>>()
     let found = false
-    let r = Reader { at: 0 }
-    while r.at < b.len() {
-        let f = r.field(b)?
-        if f.num == 7 {
-            graph(bytes(b, f)?, 0, mut out)?
+    let reader = Reader { at: 0 }
+    while reader.at < model.len() {
+        let field = reader.field(model)?
+        if field.number == 7 {
+            graph(bytes(model, field)?, 0, mut tensors)?
             found = true
         }
     }
     if !found { fail tinyasr.onnx.Wrong { why: "not an ONNX model" } }
-    out
+    tensors
 }
 
 /// `depth` keeps a crafted file from exhausting the stack.
-fn graph(b: [u8], depth: u64, mut out: Map<str, Vec<f32>>) fails { tinyasr.onnx.Wrong } {
+fn graph(message: [u8], depth: u64, mut tensors: Map<str, Vec<f32>>) fails { tinyasr.onnx.Wrong } {
     if depth > 8 { fail tinyasr.onnx.Wrong { why: "ONNX model: subgraphs nested too deep" } }
-    let r = Reader { at: 0 }
-    while r.at < b.len() {
-        let f = r.field(b)?
-        if f.num == 1 { node(bytes(b, f)?, depth, mut out)? }
-        if f.num == 5 {
-            let t = tensor(bytes(b, f)?)?
-            if t.values is .Some(v) { out.insert(t.name.clone(), v.clone()) }
+    let reader = Reader { at: 0 }
+    while reader.at < message.len() {
+        let field = reader.field(message)?
+        if field.number == 1 { node(bytes(message, field)?, depth, mut tensors)? }
+        if field.number == 5 {
+            let found = tensor(bytes(message, field)?)?
+            if found.values is .Some(values) { tensors.insert(found.name.clone(), values.clone()) }
         }
     }
 }
 
 /// NodeProto: output 2, operator 4, attribute 5 (tensor 5, graph 6).
-fn node(b: [u8], depth: u64, mut out: Map<str, Vec<f32>>) fails { tinyasr.onnx.Wrong } {
+fn node(message: [u8], depth: u64, mut tensors: Map<str, Vec<f32>>) fails { tinyasr.onnx.Wrong } {
     let constant = false
     let output: Option<str> = .None
     let value: Option<Vec<f32>> = .None
-    let r = Reader { at: 0 }
-    while r.at < b.len() {
-        let f = r.field(b)?
-        if f.num == 2 && output is .None { output = .Some(name(bytes(b, f)?)?) }
-        if f.num == 4 { constant = name(bytes(b, f)?)? == "Constant" }
-        if f.num != 5 { continue }
-        let attribute = bytes(b, f)?
-        let q = Reader { at: 0 }
-        while q.at < attribute.len() {
-            let a = q.field(attribute)?
-            if a.num == 5 { value = tensor(bytes(attribute, a)?)?.values }
-            if a.num == 6 { graph(bytes(attribute, a)?, depth + 1, mut out)? }
+    let reader = Reader { at: 0 }
+    while reader.at < message.len() {
+        let field = reader.field(message)?
+        if field.number == 2 && output is .None { output = .Some(name(bytes(message, field)?)?) }
+        if field.number == 4 { constant = name(bytes(message, field)?)? == "Constant" }
+        if field.number != 5 { continue }
+        let attribute = bytes(message, field)?
+        let attribute_reader = Reader { at: 0 }
+        while attribute_reader.at < attribute.len() {
+            let inner = attribute_reader.field(attribute)?
+            if inner.number == 5 { value = tensor(bytes(attribute, inner)?)?.values }
+            if inner.number == 6 { graph(bytes(attribute, inner)?, depth + 1, mut tensors)? }
         }
     }
-    if constant && output is .Some(o) && value is .Some(v) { out.insert(o.clone(), v.clone()) }
+    if constant && output is .Some(output_name) && value is .Some(values) { tensors.insert(output_name.clone(), values.clone()) }
 }
 
 struct Tensor {
@@ -65,44 +65,44 @@ struct Tensor {
 }
 
 /// TensorProto: dims 1, type 2 (1 = float), floats 4, name 8, raw bytes 9.
-fn tensor(b: [u8]) -> Tensor fails { tinyasr.onnx.Wrong } {
-    let n: u64 = 1
-    let ty: u64 = 0
+fn tensor(message: [u8]) -> Tensor fails { tinyasr.onnx.Wrong } {
+    let count: u64 = 1
+    let element_type: u64 = 0
     let called = ""
-    let v = Vec.new<f32>()
-    let r = Reader { at: 0 }
-    while r.at < b.len() {
-        let f = r.field(b)?
-        if f.num == 1 {
-            if f.kind == 0 {
-                n = times(n, f.value)?
+    let values = Vec.new<f32>()
+    let reader = Reader { at: 0 }
+    while reader.at < message.len() {
+        let field = reader.field(message)?
+        if field.number == 1 {
+            if field.kind == 0 {
+                count = times(count, field.value)?
             } else {
-                let d = bytes(b, f)?
-                let q = Reader { at: 0 }
-                while q.at < d.len() { n = times(n, q.varint(d)?)? }
+                let packed = bytes(message, field)?
+                let dims = Reader { at: 0 }
+                while dims.at < packed.len() { count = times(count, dims.varint(packed)?)? }
             }
         }
-        if f.num == 2 { ty = f.value }
-        if f.num == 4 && f.kind == 5 { v.push(hagel.real(b, f.at)) }
-        if (f.num == 4 && f.kind == 2) || f.num == 9 {
-            let d = bytes(b, f)?
-            for i in 0..d.len() / 4 { v.push(hagel.real(d, i * 4)) }
+        if field.number == 2 { element_type = field.value }
+        if field.number == 4 && field.kind == 5 { values.push(hagel.real(message, field.at)) }
+        if (field.number == 4 && field.kind == 2) || field.number == 9 {
+            let packed = bytes(message, field)?
+            for at in 0..packed.len() / 4 { values.push(hagel.real(packed, at * 4)) }
         }
-        if f.num == 8 { called = name(bytes(b, f)?)? }
+        if field.number == 8 { called = name(bytes(message, field)?)? }
     }
-    if ty != 1 { return Tensor { name: called, values: .None } }
-    if v.len() != n { fail tinyasr.onnx.Wrong { why: "ONNX model: tensor size does not match its shape" } }
-    Tensor { name: called, values: .Some(v) }
+    if element_type != 1 { return Tensor { name: called, values: .None } }
+    if values.len() != count { fail tinyasr.onnx.Wrong { why: "ONNX model: tensor size does not match its shape" } }
+    Tensor { name: called, values: .Some(values) }
 }
 
-fn times(n: u64, d: u64) -> u64 fails { tinyasr.onnx.Wrong } {
-    if d > (1u64 << 31) || n * d > (1u64 << 31) { fail tinyasr.onnx.Wrong { why: "ONNX model: tensor too large" } }
-    n * d
+fn times(count: u64, dimension: u64) -> u64 fails { tinyasr.onnx.Wrong } {
+    if dimension > (1u64 << 31) || count * dimension > (1u64 << 31) { fail tinyasr.onnx.Wrong { why: "ONNX model: tensor too large" } }
+    count * dimension
 }
 
 @derive(Copy)
 struct Field {
-    num: u64,
+    number: u64,
     /// 0: a number; 1: 8 bytes; 2: `len` bytes at `at`; 5: 4 bytes at `at`.
     kind: u64,
     value: u64,
@@ -110,43 +110,43 @@ struct Field {
     len: u64,
 }
 
-fn bytes(b: [u8], f: Field) -> [u8] fails { tinyasr.onnx.Wrong } {
-    if f.kind != 2 { fail tinyasr.onnx.Wrong { why: "ONNX model: unexpected field type" } }
-    b[f.at..f.at + f.len]
+fn bytes(message: [u8], field: Field) -> [u8] fails { tinyasr.onnx.Wrong } {
+    if field.kind != 2 { fail tinyasr.onnx.Wrong { why: "ONNX model: unexpected field type" } }
+    message[field.at..field.at + field.len]
 }
 
-fn name(b: [u8]) -> str fails { tinyasr.onnx.Wrong } {
-    std.text.from_utf8_slice(b) catch { _ => fail tinyasr.onnx.Wrong { why: "ONNX model: bad name" } }
+fn name(bytes: [u8]) -> str fails { tinyasr.onnx.Wrong } {
+    std.text.from_utf8_slice(bytes) catch { _ => fail tinyasr.onnx.Wrong { why: "ONNX model: bad name" } }
 }
 
 @derive(Copy)
 struct Reader { at: u64 }
 
-fn Reader.varint(mut r: Reader, b: [u8]) -> u64 fails { tinyasr.onnx.Wrong } {
-    let v: u64 = 0
+fn Reader.varint(mut reader: Reader, message: [u8]) -> u64 fails { tinyasr.onnx.Wrong } {
+    let value: u64 = 0
     for i in 0..10 {
-        if r.at >= b.len() { fail tinyasr.onnx.Wrong { why: "ONNX model: truncated" } }
-        let c = b[r.at].to_u64()
-        r.at += 1
-        if i < 9 { v = v | ((c & 0x7f) << (7 * i)) }
-        if c & 0x80 == 0 { return v }
+        if reader.at >= message.len() { fail tinyasr.onnx.Wrong { why: "ONNX model: truncated" } }
+        let byte = message[reader.at].to_u64()
+        reader.at += 1
+        if i < 9 { value = value | ((byte & 0x7f) << (7 * i)) }
+        if byte & 0x80 == 0 { return value }
     }
     fail tinyasr.onnx.Wrong { why: "ONNX model: bad varint" }
 }
 
-fn Reader.field(mut r: Reader, b: [u8]) -> Field fails { tinyasr.onnx.Wrong } {
-    let key = r.varint(b)?
+fn Reader.field(mut reader: Reader, message: [u8]) -> Field fails { tinyasr.onnx.Wrong } {
+    let key = reader.varint(message)?
     let kind = key & 7
-    let f = Field { num: key >> 3, kind, value: 0, at: r.at, len: 0 }
+    let field = Field { number: key >> 3, kind, value: 0, at: reader.at, len: 0 }
     if kind == 0 {
-        f.value = r.varint(b)?
-        return f
+        field.value = reader.varint(message)?
+        return field
     }
-    f.len = if kind == 1 { 8 } else if kind == 5 { 4 } else if kind == 2 { r.varint(b)? } else {
+    field.len = if kind == 1 { 8 } else if kind == 5 { 4 } else if kind == 2 { reader.varint(message)? } else {
         fail tinyasr.onnx.Wrong { why: "ONNX model: unsupported field type" }
     }
-    f.at = r.at
-    if f.len > b.len() - r.at { fail tinyasr.onnx.Wrong { why: "ONNX model: truncated" } }
-    r.at += f.len
-    f
+    field.at = reader.at
+    if field.len > message.len() - reader.at { fail tinyasr.onnx.Wrong { why: "ONNX model: truncated" } }
+    reader.at += field.len
+    field
 }

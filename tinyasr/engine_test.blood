@@ -1,10 +1,10 @@
 namespace tinyasr
 
-fn word(s: str) -> Word { Word { text: s.clone(), start: 0.0, end: 0.4, join: false } }
+fn word(text: str) -> Word { Word { text: text.clone(), start: 0.0, end: 0.4, joins_previous: false } }
 
 test "capitals, joins and the last comma" {
-    let b = Word { text: "san,", start: 0.4, end: 0.8, join: true }
-    assert write_out([word("hej"), b], tinyasr.langs.Lang.new("sv")).0 == "Hejsan."
+    let joined = Word { text: "san,", start: 0.4, end: 0.8, joins_previous: true }
+    assert write_out([word("hej"), joined], tinyasr.langs.Lang.new("sv")).0 == "Hejsan."
 }
 
 test "the archive checks a short header" {
@@ -14,45 +14,45 @@ test "the archive checks a short header" {
 
 test "the model lists each language once and stops between layers" {
     provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
-        let fd = std.sys.Fs.open("models/tinyasr.gguf", std.sys.OpenHow.Read)?
-        defer std.sys.close_quiet(move fd)
-        let maps = hagel.open_maps(fd, 1)?
+        let file = std.sys.Fs.open("models/tinyasr.gguf", std.sys.OpenHow.Read)?
+        defer std.sys.close_quiet(move file)
+        let maps = hagel.open_maps(file, 1)?
         defer hagel.close_maps(move maps)
-        let b = maps[0].view_of()
-        let e = open_engine(b)?
-        assert write_out([word("»ahoj"), word("světe«")], rules(e, "cs")).0 == "„Ahoj světe“."
-        assert write_out([word("你好，")], rules(e, "zh")).0 == "你好。"
-        assert write_out([word("終わり。")], rules(e, "ja")).0 == "終わり。"
-        let codes = languages(e)
+        let model = maps[0].view_of()
+        let engine = open_engine(model)?
+        assert write_out([word("»ahoj"), word("světe«")], rules(engine, "cs")).0 == "„Ahoj světe“."
+        assert write_out([word("你好，")], rules(engine, "zh")).0 == "你好。"
+        assert write_out([word("終わり。")], rules(engine, "ja")).0 == "終わり。"
+        let codes = languages(engine)
         assert codes.len() == 75
-        for r in e.routes {
-            if r.code == "en" { assert e.models[r.model].langs[1].code == "ru" }
-            if r.code == "en" || r.code == "es" { assert e.models[r.model].has_head() }
-            if r.code == "sv" { assert !e.models[r.model].has_head() }
-            if r.code == "bn" { assert e.models[r.model].langs[0].code == "gu" }
+        for route in engine.routes {
+            if route.code == "en" { assert engine.models[route.model].langs[1].code == "ru" }
+            if route.code == "en" || route.code == "es" { assert engine.models[route.model].has_head() }
+            if route.code == "sv" { assert !engine.models[route.model].has_head() }
+            if route.code == "bn" { assert engine.models[route.model].langs[0].code == "gu" }
         }
         for i in 0..codes.len() {
             for j in 0..i { assert codes[i] != codes[j] }
         }
         for code in ["en", "sv", "zh", "pt", "ckb"] { assert codes.any({ c => c == code }) }
-        assert voice_limits(e, "ar") == (0.10f32, 0.06f32)
-        assert voice_limits(e, "sv") == (0.5f32, 0.35f32)
+        assert voice_limits(engine, "ar") == (0.10f32, 0.06f32)
+        assert voice_limits(engine, "sv") == (0.5f32, 0.35f32)
         let sound = Vec.filled<f32>(8000, 0.0)
         for code in ["en", "sv"] {
             let calls = 0u64
-            assert hear(e, b, sound, [], code, { => { calls += 1; calls >= 8 } }).len() == 0
+            assert hear(engine, model, sound, [], code, { => { calls += 1; calls >= 8 } }).len() == 0
             assert calls == 8
         }
     }
 }
 
 test "the final speech frame is complete and followed by 800 ms of silence" {
-    let a = Vec.filled<f32>(641, 1.0)
-    let input = padded(a, [0u64, 1u64])
+    let sound = Vec.filled<f32>(641, 1.0)
+    let input = padded(sound, [0u64, 1u64])
     assert input.len() == 1280 + 12800
     assert input[640] == 1.0
     assert input[641] == 0.0
-    assert padded(a[..640], [0u64]).len() == 640 + 12800
+    assert padded(sound[..640], [0u64]).len() == 640 + 12800
 }
 
 test "long quiet stretches keep their edges and the original frame numbers" {
@@ -69,35 +69,35 @@ test "long quiet stretches keep their edges and the original frame numbers" {
 }
 
 test "the end head needs 240 ms quiet with another 240 ms of lookahead" {
-    let v = Vec.filled<bool>(25, false)
-    v[0] = true
-    v[12] = true
-    assert pause(v, 0) == 19
-    assert pause(v[..7], 0) == 7
-    assert pause(v[..6], 0) == 0
+    let speech = Vec.filled<bool>(25, false)
+    speech[0] = true
+    speech[12] = true
+    assert pause(speech, 0) == 19
+    assert pause(speech[..7], 0) == 7
+    assert pause(speech[..6], 0) == 0
 }
 
 test "the limit starts at the first voice and three seconds of quiet ends a sentence" {
-    let v = Vec.filled<bool>(580, true)
-    for i in 0..50 { v[i] = false }
-    assert boundary(v, v.len()) == (550u64, false)
-    for i in 90..164 { v[i] = false }
-    assert boundary(v, v.len()) == (550u64, false)
-    v[164] = false
-    assert boundary(v, v.len()) == (165u64, true)
+    let speech = Vec.filled<bool>(580, true)
+    for i in 0..50 { speech[i] = false }
+    assert boundary(speech, speech.len()) == (550u64, false)
+    for i in 90..164 { speech[i] = false }
+    assert boundary(speech, speech.len()) == (550u64, false)
+    speech[164] = false
+    assert boundary(speech, speech.len()) == (165u64, true)
     assert boundary([], 600) == (600u64, false)
 }
 
 test "the last sentence takes priority over a longer gap at the time limit" {
-    let l = tinyasr.langs.Lang.new("en")
-    let t = [
+    let lang = tinyasr.langs.Lang.new("en")
+    let tokens = [
         tinyasr.model.Token { id: 0, frame: 5 },
         tinyasr.model.Token { id: 1, frame: 10 },
         tinyasr.model.Token { id: 2, frame: 20 },
         tinyasr.model.Token { id: 3, frame: 60 },
     ]
-    let ws = tinyasr.text.words(["▁One", ".", "▁Two", "▁three"], t, 0.0)
-    assert split(ws, l) == (1u64, 15u64, 25u64)
-    ws[0].w = "One"
-    assert split(ws, l) == (2u64, 40u64, 100u64)
+    let words = tinyasr.text.words(["▁One", ".", "▁Two", "▁three"], tokens, 0.0)
+    assert split(words, lang) == (1u64, 15u64, 25u64)
+    words[0].text = "One"
+    assert split(words, lang) == (2u64, 40u64, 100u64)
 }

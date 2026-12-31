@@ -2,108 +2,108 @@
 // The order of the 16 x 5 x 5 FFT matters before integer quantisation.
 namespace tinyasr
 
-fn fft5(mut r: [f32], mut i: [f32]) {
-    let (a, b) = (0.309017f32, -0.809017f32)
-    let (u, v) = (0.9510565f32, 0.58778524f32)
-    let (ar, ai) = (r[1] + r[4], i[1] + i[4])
-    let (br, bi) = (r[2] + r[3], i[2] + i[3])
-    let (cr, ci) = (r[1] - r[4], i[1] - i[4])
-    let (dr, di) = (r[2] - r[3], i[2] - i[3])
-    let (mr, mi) = (r[0] + a * ar + b * br, i[0] + a * ai + b * bi)
-    let (nr, ni) = (r[0] + b * ar + a * br, i[0] + b * ai + a * bi)
-    let (sr, si) = (u * ci + v * di, -(u * cr + v * dr))
-    let (tr, ti) = (v * ci - u * di, -(v * cr - u * dr))
-    r[0] += ar
-    r[0] += br
-    i[0] += ai
-    i[0] += bi
-    r[1] = mr + sr; i[1] = mi + si
-    r[4] = mr - sr; i[4] = mi - si
-    r[2] = nr + tr; i[2] = ni + ti
-    r[3] = nr - tr; i[3] = ni - ti
+fn fft5(mut re: [f32], mut im: [f32]) {
+    let (cos1, cos2) = (0.309017f32, -0.809017f32)
+    let (sin1, sin2) = (0.9510565f32, 0.58778524f32)
+    let (sum14_re, sum14_im) = (re[1] + re[4], im[1] + im[4])
+    let (sum23_re, sum23_im) = (re[2] + re[3], im[2] + im[3])
+    let (diff14_re, diff14_im) = (re[1] - re[4], im[1] - im[4])
+    let (diff23_re, diff23_im) = (re[2] - re[3], im[2] - im[3])
+    let (mean1_re, mean1_im) = (re[0] + cos1 * sum14_re + cos2 * sum23_re, im[0] + cos1 * sum14_im + cos2 * sum23_im)
+    let (mean2_re, mean2_im) = (re[0] + cos2 * sum14_re + cos1 * sum23_re, im[0] + cos2 * sum14_im + cos1 * sum23_im)
+    let (turned1_re, turned1_im) = (sin1 * diff14_im + sin2 * diff23_im, -(sin1 * diff14_re + sin2 * diff23_re))
+    let (turned2_re, turned2_im) = (sin2 * diff14_im - sin1 * diff23_im, -(sin2 * diff14_re - sin1 * diff23_re))
+    re[0] += sum14_re
+    re[0] += sum23_re
+    im[0] += sum14_im
+    im[0] += sum23_im
+    re[1] = mean1_re + turned1_re; im[1] = mean1_im + turned1_im
+    re[4] = mean1_re - turned1_re; im[4] = mean1_im - turned1_im
+    re[2] = mean2_re + turned2_re; im[2] = mean2_im + turned2_im
+    re[3] = mean2_re - turned2_re; im[3] = mean2_im - turned2_im
 }
 
-fn power400(x: [f32], center: u64, turns: [(f32, f32)], hann: [f32], mut out: [f32]) {
-    let rev = [0u64, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15]
-    let (gr, gi) = ([0.0f32;400], [0.0f32;400])
-    for n in 0..25u64 {
-        let (r, i) = ([0.0f32;16], [0.0f32;16])
-        for j in 0..16u64 {
-            let at = j * 25 + n
-            let k = (center + at).to_i64() - 200
-            if k < 0 { k = -k }
-            if k >= x.len().to_i64() { k = 2 * (x.len() - 1).to_i64() - k }
-            r[rev[j]] = x[k.to_u64()] * hann[at]
+fn power400(samples: [f32], center: u64, twiddles: [(f32, f32)], hann: [f32], mut out: [f32]) {
+    let bit_reversed = [0u64, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15]
+    let (columns_re, columns_im) = ([0.0f32;400], [0.0f32;400])
+    for column in 0..25u64 {
+        let (re, im) = ([0.0f32;16], [0.0f32;16])
+        for row in 0..16u64 {
+            let sample = row * 25 + column
+            let source = (center + sample).to_i64() - 200
+            if source < 0 { source = -source }
+            if source >= samples.len().to_i64() { source = 2 * (samples.len() - 1).to_i64() - source }
+            re[bit_reversed[row]] = samples[source.to_u64()] * hann[sample]
         }
-        let h = 1u64
-        while h < 16 {
-            for s in 0..8 / h {
-                for j in 0..h {
-                    let (c, d) = turns[j * 200 / h]
-                    let a = 2 * s * h + j
-                    let b = a + h
-                    let (xr, xi) = (r[b] * c - i[b] * d, r[b] * d + i[b] * c)
-                    r[b] = r[a] - xr; i[b] = i[a] - xi
-                    r[a] += xr; i[a] += xi
+        let half = 1u64
+        while half < 16 {
+            for group in 0..8 / half {
+                for row in 0..half {
+                    let (cos, sin) = twiddles[row * 200 / half]
+                    let upper = 2 * group * half + row
+                    let lower = upper + half
+                    let (turned_re, turned_im) = (re[lower] * cos - im[lower] * sin, re[lower] * sin + im[lower] * cos)
+                    re[lower] = re[upper] - turned_re; im[lower] = im[upper] - turned_im
+                    re[upper] += turned_re; im[upper] += turned_im
                 }
             }
-            h *= 2
+            half *= 2
         }
-        for k in 0..16u64 {
-            let (c, d) = turns[k * n]
-            gr[k * 25 + n] = r[k] * c - i[k] * d
-            gi[k * 25 + n] = r[k] * d + i[k] * c
+        for source in 0..16u64 {
+            let (cos, sin) = twiddles[source * column]
+            columns_re[source * 25 + column] = re[source] * cos - im[source] * sin
+            columns_im[source * 25 + column] = re[source] * sin + im[source] * cos
         }
     }
-    for k in 0..16u64 {
-        let (tr, ti) = ([0.0f32;25], [0.0f32;25])
-        for m in 0..5u64 {
-            let (r, i) = ([0.0f32;5], [0.0f32;5])
-            for j in 0..5u64 {
-                r[j] = gr[k * 25 + j * 5 + m]
-                i[j] = gi[k * 25 + j * 5 + m]
+    for source in 0..16u64 {
+        let (grid_re, grid_im) = ([0.0f32;25], [0.0f32;25])
+        for inner in 0..5u64 {
+            let (re, im) = ([0.0f32;5], [0.0f32;5])
+            for row in 0..5u64 {
+                re[row] = columns_re[source * 25 + row * 5 + inner]
+                im[row] = columns_im[source * 25 + row * 5 + inner]
             }
-            fft5(mut r, mut i)
-            for q in 0..5u64 {
-                let (c, d) = turns[q * m * 16]
-                tr[q * 5 + m] = r[q] * c - i[q] * d
-                ti[q * 5 + m] = r[q] * d + i[q] * c
+            fft5(mut re, mut im)
+            for outer in 0..5u64 {
+                let (cos, sin) = twiddles[outer * inner * 16]
+                grid_re[outer * 5 + inner] = re[outer] * cos - im[outer] * sin
+                grid_im[outer * 5 + inner] = re[outer] * sin + im[outer] * cos
             }
         }
-        for q in 0..5u64 {
-            fft5(mut tr[q * 5..q * 5 + 5], mut ti[q * 5..q * 5 + 5])
-            for j in 0..5u64 {
-                let bin = 16 * (5 * j + q) + k
-                let t = q * 5 + j
-                if bin < 201 { out[bin] = tr[t] * tr[t] + ti[t] * ti[t] }
+        for outer in 0..5u64 {
+            fft5(mut grid_re[outer * 5..outer * 5 + 5], mut grid_im[outer * 5..outer * 5 + 5])
+            for row in 0..5u64 {
+                let bin = 16 * (5 * row + outer) + source
+                let cell = outer * 5 + row
+                if bin < 201 { out[bin] = grid_re[cell] * grid_re[cell] + grid_im[cell] * grid_im[cell] }
             }
         }
     }
 }
 
-fn lid_log(x: f32) -> f32 {
-    let bits = x.to_bits().to_i64()
-    let e = (bits - 0x3f3504f3) >> 23
-    let m = std.f32.from_bits((bits - e * 0x800000).to_u32())
-    let s = (m - 1.0) / (m + 1.0)
-    let z = s * s
-    let p = 2.0 + z * (0.6666667 + z * (0.4 + z * (0.2857143 + z * (0.2222222 + z * 0.1818182))))
-    e.to_f32() * 0.69314718 + s * p
+fn lid_log(value: f32) -> f32 {
+    let bits = value.to_bits().to_i64()
+    let exponent = (bits - 0x3f3504f3) >> 23
+    let mantissa = std.f32.from_bits((bits - exponent * 0x800000).to_u32())
+    let ratio = (mantissa - 1.0) / (mantissa + 1.0)
+    let square = ratio * ratio
+    let series = 2.0 + square * (0.6666667 + square * (0.4 + square * (0.2857143 + square * (0.2222222 + square * 0.1818182))))
+    exponent.to_f32() * 0.69314718 + ratio * series
 }
 
-fn Finder.features(lid: Finder, x: [f32], frames: u64) -> Vec<f32> {
+fn Finder.features(finder: Finder, samples: [f32], frames: u64) -> Vec<f32> {
     let hann: Vec<f32> = []
-    let turns: Vec<(f32, f32)> = []
-    for k in 0..400u64 {
-        let a = -6.283185307179586f64 * k.to_f64() / 400.0
-        hann.push((0.5 - 0.5 * a.cos()).to_f32())
-        turns.push((a.cos().to_f32(), a.sin().to_f32()))
+    let twiddles: Vec<(f32, f32)> = []
+    for sample in 0..400u64 {
+        let angle = -6.283185307179586f64 * sample.to_f64() / 400.0
+        hann.push((0.5 - 0.5 * angle.cos()).to_f32())
+        twiddles.push((angle.cos().to_f32(), angle.sin().to_f32()))
     }
     let audio = Vec.filled<f32>(frames * 160, 0.0)
-    hagel.copy(mut audio[..x.len()], x)
+    hagel.copy(mut audio[..samples.len()], samples)
     let power = Vec.filled<f32>(frames * 201, 0.0)
-    for t in 0..frames { power400(audio, t * 160, turns, hann, mut power[t * 201..(t + 1) * 201]) }
-    let mel = lid.mel.times([], power, frames, [])
+    for frame in 0..frames { power400(audio, frame * 160, twiddles, hann, mut power[frame * 201..(frame + 1) * 201]) }
+    let mel = finder.mel.times([], power, frames, [])
     for i in 0..mel.len() { mel[i] = lid_log(mel[i].max(1e-10)) * 0.43429448 }
     let floor = tinyasr.num.largest(mel) - 8.0
     for i in 0..mel.len() { mel[i] = (mel[i].max(floor) + 4.0) * 0.25 }

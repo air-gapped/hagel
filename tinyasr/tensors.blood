@@ -7,12 +7,12 @@ pub struct Wrong { pub why: str }
 
 pub struct Tensors {
     values: [u8],
-    cfg: Map<str, i32>,
+    integers: Map<str, i32>,
     /// Language codes and writing rules (TZF3 on).
-    pub text: Map<str, str>,
-    t: Map<str, Tensor>,
+    pub texts: Map<str, str>,
+    records: Map<str, Tensor>,
     pub pieces: Vec<str>,
-    pub ids: Vec<Vec<u32>>,
+    pub output_ids: Vec<Vec<u32>>,
 }
 
 /// Where a weight's numbers are in the file.
@@ -22,19 +22,19 @@ struct Tensor {
     cols: u64,
     /// See bank_record for the on-disk tags.
     bits: u64,
-    at: u64,
-    offset: u64 = 0,
+    panels_at: u64,
+    values_at: u64 = 0,
     group: u64,
-    scale: Vec<f32>,
+    inline_values: Vec<f32>,
 }
 
 const TRUNCATED: str = "model file: truncated"
-const BAD: str = "model file: corrupted tensor header"
-const MISSING: str = "model file: a tensor is missing (corrupted or wrong version?)"
-const SHAPE: str = "model file: a tensor has an unexpected shape (corrupted or wrong version?)"
-const SETTING: str = "model file: a setting is missing or out of range (corrupted or wrong version?)"
+const BAD_HEADER: str = "model file: corrupted tensor header"
+const MISSING_TENSOR: str = "model file: a tensor is missing (corrupted or wrong version?)"
+const WRONG_SHAPE: str = "model file: a tensor has an unexpected shape (corrupted or wrong version?)"
+const BAD_SETTING: str = "model file: a setting is missing or out of range (corrupted or wrong version?)"
 
-pub fn shape() -> Wrong { Wrong { why: SHAPE } }
+pub fn shape() -> Wrong { Wrong { why: WRONG_SHAPE } }
 
 @derive(Copy)
 pub struct Reader {
@@ -42,195 +42,195 @@ pub struct Reader {
 }
 
 /// Where the next `n` bytes start, once checked.
-pub fn Reader.take(mut r: Reader, b: [u8], n: u64) -> u64 fails { Wrong } {
-    if n > b.len() - r.at { fail Wrong { why: TRUNCATED } }
-    let at = r.at
-    r.at += n
-    at
+pub fn Reader.take(mut reader: Reader, bytes: [u8], count: u64) -> u64 fails { Wrong } {
+    if count > bytes.len() - reader.at { fail Wrong { why: TRUNCATED } }
+    let start = reader.at
+    reader.at += count
+    start
 }
 
-pub fn Reader.align(mut r: Reader, b: [u8]) {
-    let up = (r.at + 3) / 4 * 4
-    r.at = if up < b.len() { up } else { b.len() }
+pub fn Reader.align(mut reader: Reader, bytes: [u8]) {
+    let aligned = (reader.at + 3) / 4 * 4
+    reader.at = if aligned < bytes.len() { aligned } else { bytes.len() }
 }
 
-pub fn Reader.byte(mut r: Reader, b: [u8]) -> u64 fails { Wrong } { b[r.take(b, 1)?].to_u64() }
+pub fn Reader.byte(mut reader: Reader, bytes: [u8]) -> u64 fails { Wrong } { bytes[reader.take(bytes, 1)?].to_u64() }
 
-pub fn Reader.word(mut r: Reader, b: [u8]) -> u64 fails { Wrong } { std.bytes.load_u32_le(b, r.take(b, 4)?).to_u64() }
+pub fn Reader.word(mut reader: Reader, bytes: [u8]) -> u64 fails { Wrong } { std.bytes.load_u32_le(bytes, reader.take(bytes, 4)?).to_u64() }
 
-pub fn Reader.text(mut r: Reader, b: [u8]) -> str fails { Wrong } {
-    let at = r.take(b, 2)?
-    let n = b[at].to_u64() | (b[at + 1].to_u64() << 8)
-    let from = r.take(b, n)?
-    std.text.from_utf8_slice(b[from..from + n]) catch { _ => fail Wrong { why: "model file: bad utf-8" } }
+pub fn Reader.text(mut reader: Reader, bytes: [u8]) -> str fails { Wrong } {
+    let length_at = reader.take(bytes, 2)?
+    let length = bytes[length_at].to_u64() | (bytes[length_at + 1].to_u64() << 8)
+    let start = reader.take(bytes, length)?
+    std.text.from_utf8_slice(bytes[start..start + length]) catch { _ => fail Wrong { why: "model file: bad utf-8" } }
 }
 
 /// The converter also needs the language rules before packing the weights.
-pub fn Tensors.settings(move cfg: Map<str, i32>, move text: Map<str, str>) -> Tensors {
-    Tensors { cfg, text, t: Map.new(), pieces: [], ids: [], values: b"" }
+pub fn Tensors.settings(move integers: Map<str, i32>, move texts: Map<str, str>) -> Tensors {
+    Tensors { integers, texts, records: Map.new(), pieces: [], output_ids: [], values: b"" }
 }
 
-pub fn Tensors.parse(file: [u8], panels: [u8], values: [u8]) -> Tensors fails { Wrong } {
-    let r = Reader { at: 0 }
-    let at = r.take(file, 4)?
-    let version = file[at + 3]
-    if !(file[at] == 'T' && file[at + 1] == 'Z' && file[at + 2] == 'F' && version >= '1' && version <= '7') {
+pub fn Tensors.parse(index: [u8], panels: [u8], values: [u8]) -> Tensors fails { Wrong } {
+    let reader = Reader { at: 0 }
+    let magic_at = reader.take(index, 4)?
+    let version = index[magic_at + 3]
+    if !(index[magic_at] == 'T' && index[magic_at + 1] == 'Z' && index[magic_at + 2] == 'F' && version >= '1' && version <= '7') {
         fail Wrong { why: "not a tinyasr model file (TZF1/TZF2/TZF3/TZF4/TZF5/TZF6/TZF7)" }
     }
-    let cfg = Map.new<str, i32>()
-    for _ in 0..r.word(file)? {
-        let k = r.text(file)?
-        let value = r.word(file)?
-        cfg.insert(k, signed(value))
+    let integers = Map.new<str, i32>()
+    for _ in 0..reader.word(index)? {
+        let name = reader.text(index)?
+        let value = reader.word(index)?
+        integers.insert(name, signed(value))
     }
-    let text = Map.new<str, str>()
+    let texts = Map.new<str, str>()
     if version >= '3' {
-        for _ in 0..r.word(file)? {
-            let k = r.text(file)?
-            let value = r.text(file)?
-            text.insert(k, value)
+        for _ in 0..reader.word(index)? {
+            let name = reader.text(index)?
+            let value = reader.text(index)?
+            texts.insert(name, value)
         }
     }
-    let t = Map.new<str, Tensor>()
+    let records = Map.new<str, Tensor>()
     let pieces = Vec.new<str>()
-    let ids = Vec.new<Vec<u32>>()
-    for _ in 0..r.word(file)? { pieces.push(r.text(file)?) }
-    let n = cfg.lookup_str("n_langs") ?? 0
-    if n < 1 || n > 256 { fail shape() }
-    for _ in 0..n.to_u64() {
-        let row: Vec<u32> = []
-        for _ in 0..r.word(file)? { row.push(r.word(file)?.to_u32()) }
-        ids.push(row)
+    let output_ids = Vec.new<Vec<u32>>()
+    for _ in 0..reader.word(index)? { pieces.push(reader.text(index)?) }
+    let languages = integers.lookup_str("n_langs") ?? 0
+    if languages < 1 || languages > 256 { fail shape() }
+    for _ in 0..languages.to_u64() {
+        let ids: Vec<u32> = []
+        for _ in 0..reader.word(index)? { ids.push(reader.word(index)?.to_u32()) }
+        output_ids.push(ids)
         for _ in 0..2u64 {
-            let k = r.text(file)?
-            t.insert(k, bank_record(file, mut r, panels.len(), values.len())?)
+            let name = reader.text(index)?
+            records.insert(name, bank_record(index, mut reader, panels.len(), values.len())?)
         }
     }
-    while r.at < file.len() {
-        let k = r.text(file)?
-        t.insert(k, bank_record(file, mut r, panels.len(), values.len())?)
+    while reader.at < index.len() {
+        let name = reader.text(index)?
+        records.insert(name, bank_record(index, mut reader, panels.len(), values.len())?)
     }
-    Tensors { cfg, text, t, pieces, ids, values }
+    Tensors { integers, texts, records, pieces, output_ids, values }
 }
 
 /// A setting, which must be in lo..=hi.
-pub fn Tensors.setting(w: Tensors, k: str, lo: u64, hi: u64) -> u64 fails { Wrong } {
-    let v = w.cfg.lookup_str(k) ?? -1
-    if v < 0 || v.to_u64() < lo || v.to_u64() > hi { fail Wrong { why: SETTING } }
-    v.to_u64()
+pub fn Tensors.setting(tensors: Tensors, name: str, lowest: u64, highest: u64) -> u64 fails { Wrong } {
+    let value = tensors.integers.lookup_str(name) ?? -1
+    if value < 0 || value.to_u64() < lowest || value.to_u64() > highest { fail Wrong { why: BAD_SETTING } }
+    value.to_u64()
 }
 
 /// A setting that may be left out.
-pub fn Tensors.maybe(w: Tensors, k: str) -> Option<i32> { w.cfg.lookup_str(k) }
+pub fn Tensors.maybe(tensors: Tensors, name: str) -> Option<i32> { tensors.integers.lookup_str(name) }
 
-pub fn Tensors.has(w: Tensors, k: str) -> bool { w.t.contains_str(k) }
+pub fn Tensors.has(tensors: Tensors, name: str) -> bool { tensors.records.contains_str(name) }
 
 /// A weight's rows and values in a row.
-pub fn Tensors.size(w: Tensors, k: str) -> (u64, u64) fails { Wrong } {
-    let .Some(t) = w.t.get_view_str(k) else { fail Wrong { why: MISSING } }
-    (t.rows, t.cols)
+pub fn Tensors.size(tensors: Tensors, name: str) -> (u64, u64) fails { Wrong } {
+    let .Some(record) = tensors.records.get_view_str(name) else { fail Wrong { why: MISSING_TENSOR } }
+    (record.rows, record.cols)
 }
 
 /// Only small inline weights are copied from the index.
-fn Tensors.all(w: Tensors, k: str) -> Vec<f32> fails { Wrong } {
-    let .Some(t) = w.t.get_view_str(k) else { fail Wrong { why: MISSING } }
-    if t.bits != 1 { fail shape() }
-    t.scale.clone()
+fn Tensors.all(tensors: Tensors, name: str) -> Vec<f32> fails { Wrong } {
+    let .Some(record) = tensors.records.get_view_str(name) else { fail Wrong { why: MISSING_TENSOR } }
+    if record.bits != 1 { fail shape() }
+    record.inline_values.clone()
 }
 
 /// A weight of exactly n values.
-pub fn Tensors.vec(w: Tensors, k: str, n: u64) -> Vec<f32> fails { Wrong } {
-    let v = w.all(k)?
-    if v.len() != n { fail Wrong { why: SHAPE } }
-    v
+pub fn Tensors.vec(tensors: Tensors, name: str, length: u64) -> Vec<f32> fails { Wrong } {
+    let values = tensors.all(name)?
+    if values.len() != length { fail Wrong { why: WRONG_SHAPE } }
+    values
 }
 
 /// A weight of lo..=hi values.
-pub fn Tensors.vec_in(w: Tensors, k: str, lo: u64, hi: u64) -> Vec<f32> fails { Wrong } {
-    let v = w.all(k)?
-    if v.len() < lo || v.len() > hi { fail Wrong { why: SHAPE } }
-    v
+pub fn Tensors.vec_in(tensors: Tensors, name: str, shortest: u64, longest: u64) -> Vec<f32> fails { Wrong } {
+    let values = tensors.all(name)?
+    if values.len() < shortest || values.len() > longest { fail Wrong { why: WRONG_SHAPE } }
+    values
 }
 
-pub fn Tensors.scalar(w: Tensors, k: str) -> f32 fails { Wrong } { w.vec(k, 1)?[0] }
+pub fn Tensors.scalar(tensors: Tensors, name: str) -> f32 fails { Wrong } { tensors.vec(name, 1)?[0] }
 
 /// 32 bits read as a signed number.
-fn signed(v: u64) -> i32 { (if v >= 0x8000_0000 { v.to_i64() - 0x1_0000_0000 } else { v.to_i64() }).to_i32() }
+fn signed(word: u64) -> i32 { (if word >= 0x8000_0000 { word.to_i64() - 0x1_0000_0000 } else { word.to_i64() }).to_i32() }
 
 /// 0 = vector, 1 = inline scalar or short list, 32 = float panel, 4/8 = integer panel. Group 0 means
 /// one scale per output with float activations, 1 means token rows.
-fn bank_record(b: [u8], mut r: Reader, bytes: u64, floats: u64) -> Tensor fails { Wrong } {
-    let rows = r.word(b)?
-    let cols = r.word(b)?
-    let bits = r.word(b)?
-    let group = r.word(b)?
-    let at = r.word(b)?
-    let offset = r.word(b)?
+fn bank_record(index: [u8], mut reader: Reader, panel_bytes: u64, value_bytes: u64) -> Tensor fails { Wrong } {
+    let rows = reader.word(index)?
+    let cols = reader.word(index)?
+    let bits = reader.word(index)?
+    let group = reader.word(index)?
+    let panels_at = reader.word(index)?
+    let values_at = reader.word(index)?
     if rows == 0 || cols == 0 || rows > 1 << 24 || cols > 1 << 20 { fail shape() }
     if bits == 1 {
         if cols != 1 || rows > 128 { fail shape() }
-        let scale: Vec<f32> = []
-        for _ in 0..rows { scale.push(std.f32.from_bits(r.word(b)?.to_u32())) }
-        return Tensor { rows, cols, bits, group, at, offset, scale }
+        let inline_values: Vec<f32> = []
+        for _ in 0..rows { inline_values.push(std.f32.from_bits(reader.word(index)?.to_u32())) }
+        return Tensor { rows, cols, bits, group, panels_at, values_at, inline_values }
     }
-    let padded = (rows + 15) / 16 * 16
-    let size = 0u64
-    let count = rows * cols
+    let padded_rows = (rows + 15) / 16 * 16
+    let panel_size = 0u64
+    let value_count = rows * cols
     if bits == 32 {
-        count = padded * cols
+        value_count = padded_rows * cols
     } else if bits == 8 && group <= 1 {
-        count = if group == 1 { rows } else { padded }
-        size = count * cols
+        value_count = if group == 1 { rows } else { padded_rows }
+        panel_size = value_count * cols
     } else if (bits == 4 || bits == 8) && group > 0 && group % 16 == 0 && cols % group == 0 {
-        count = padded * (cols / group)
-        size = padded * cols * bits / 8
+        value_count = padded_rows * (cols / group)
+        panel_size = padded_rows * cols * bits / 8
     } else if bits != 0 { fail shape() }
-    if at + size > bytes || offset + count * 4 > floats { fail Wrong { why: BAD } }
-    Tensor { rows, cols, bits, group, at, offset, scale: Vec.new() }
+    if panels_at + panel_size > panel_bytes || values_at + value_count * 4 > value_bytes { fail Wrong { why: BAD_HEADER } }
+    Tensor { rows, cols, bits, group, panels_at, values_at, inline_values: Vec.new() }
 }
 
-pub fn Tensors.embedding(w: Tensors) -> (u64, u64) fails { Wrong } {
-    let .Some(t) = w.t.get_view_str("decoder.embedding.weight") else { fail shape() }
-    if t.bits != 8 || t.group != 1 { fail shape() }
-    (w.panel_at() + t.at, t.offset)
+pub fn Tensors.embedding(tensors: Tensors) -> (u64, u64) fails { Wrong } {
+    let .Some(record) = tensors.records.get_view_str("decoder.embedding.weight") else { fail shape() }
+    if record.bits != 8 || record.group != 1 { fail shape() }
+    (tensors.panel_at() + record.panels_at, record.values_at)
 }
 
-pub fn Tensors.linear(w: Tensors, k: str, bias: bool, n: u64, kk: u64) -> tinyasr.linear.Linear fails { Wrong } {
-    w.linear_named("$k.weight", if bias { "$k.bias" } else { "" }, n, kk)?
+pub fn Tensors.linear(tensors: Tensors, name: str, bias: bool, outputs: u64, inputs: u64) -> tinyasr.linear.Linear fails { Wrong } {
+    tensors.linear_named("$name.weight", if bias { "$name.bias" } else { "" }, outputs, inputs)?
 }
 
-pub fn Tensors.linear_named(w: Tensors, name: str, bias: str, rows: u64, k: u64) -> tinyasr.linear.Linear fails { Wrong } {
-    let .Some(t) = w.t.get_view_str(name) else { fail Wrong { why: "model file: missing $name" } }
-    let n = t.rows
-    if (rows != 0 && n != rows) || k != t.cols || t.bits <= 1 || t.group == 1 { fail shape() }
-    let b = if bias.len() > 0 { w.vector(bias, n)? } else { Vector {} }
-    let s = t.offset
-    if t.bits == 32 {
-        return tinyasr.linear.Linear { w: .F32(tinyasr.linear.Packed { n, k, mapped: s }), b }
+pub fn Tensors.linear_named(tensors: Tensors, name: str, bias_name: str, expected_outputs: u64, inputs: u64) -> tinyasr.linear.Linear fails { Wrong } {
+    let .Some(record) = tensors.records.get_view_str(name) else { fail Wrong { why: "model file: missing $name" } }
+    let outputs = record.rows
+    if (expected_outputs != 0 && outputs != expected_outputs) || inputs != record.cols || record.bits <= 1 || record.group == 1 { fail shape() }
+    let bias = if bias_name.len() > 0 { tensors.vector(bias_name, outputs)? } else { Vector {} }
+    let values_at = record.values_at
+    if record.bits == 32 {
+        return tinyasr.linear.Linear { weight: .F32(tinyasr.linear.Packed { outputs, inputs, mapped_at: values_at }), bias }
     }
-    let data = w.panel_at() + t.at
-    if t.group == 0 {
-        return tinyasr.linear.Linear { w: .Byte(tinyasr.linear.QuantF { n, k, w: data, s }), b }
+    let weights_at = tensors.panel_at() + record.panels_at
+    if record.group == 0 {
+        return tinyasr.linear.Linear { weight: .Byte(tinyasr.linear.QuantF { outputs, inputs, weights_at, scales_at: values_at }), bias }
     }
-    tinyasr.linear.Linear { w: .Int(tinyasr.linear.Quant { n, k, group: t.group, small: t.bits == 4, w: data, s }), b }
+    tinyasr.linear.Linear { weight: .Int(tinyasr.linear.Quant { outputs, inputs, group: record.group, four_bit: record.bits == 4, weights_at, scales_at: values_at }), bias }
 }
 
-fn Tensors.panel_at(w: Tensors) -> u64 { (w.values.len() + 31) / 32 * 32 }
+fn Tensors.panel_at(tensors: Tensors) -> u64 { (tensors.values.len() + 31) / 32 * 32 }
 
 /// A float vector in the values bank. Only offsets survive opening the file.
 @derive(Copy)
-pub struct Vector { pub at: u64 = 0, pub n: u64 = 0 }
+pub struct Vector { pub at: u64 = 0, pub length: u64 = 0 }
 
-pub fn Tensors.vector(w: Tensors, name: str, n: u64) -> Vector fails { Wrong } {
-    let .Some(t) = w.t.get_view_str(name) else { fail Wrong { why: "model file: missing $name" } }
-    if t.bits != 0 || t.rows != n { fail Wrong { why: "model file: wrong size for $name" } }
-    Vector { at: t.offset, n }
+pub fn Tensors.vector(tensors: Tensors, name: str, length: u64) -> Vector fails { Wrong } {
+    let .Some(record) = tensors.records.get_view_str(name) else { fail Wrong { why: "model file: missing $name" } }
+    if record.bits != 0 || record.rows != length { fail Wrong { why: "model file: wrong size for $name" } }
+    Vector { at: record.values_at, length }
 }
 
-pub fn Vector.bytes(v: Vector, file: [u8]) -> [u8] from { file } { file[v.at..v.at + v.n * 4] }
+pub fn Vector.bytes(vector: Vector, weights: [u8]) -> [u8] from { weights } { weights[vector.at..vector.at + vector.length * 4] }
 
-pub fn Vector.row(v: Vector, file: [u8]) -> Vec<f32> {
-    let x = Vec.with_capacity<f32>(v.n)
-    for i in 0..v.n { x.push(hagel.real(file, v.at + i * 4)) }
-    x
+pub fn Vector.row(vector: Vector, weights: [u8]) -> Vec<f32> {
+    let values = Vec.with_capacity<f32>(vector.length)
+    for i in 0..vector.length { values.push(hagel.real(weights, vector.at + i * 4)) }
+    values
 }

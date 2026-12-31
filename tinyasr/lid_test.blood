@@ -4,21 +4,21 @@ const SWEDISH: str = "known/recordings/sv/10038003841559301831.wav"
 const ENGLISH: str = "known/recordings/en/10052240106321793346.wav"
 
 test "voice joins nearby edges, skips long silence and keeps short speech" {
-    let x = Vec.filled<f32>(512 * 100, 1.0)
-    let p = Vec.filled<f32>(100, 0.0)
-    for i in 10..20u64 { p[i] = 0.6 }
-    for i in 80..90u64 { p[i] = 0.6 }
-    let y = voice_clip(x, p, 480000)
-    assert y.len() == 2 * (512 * 10 + 6400)
-    assert voice_clip(x, p, 16000).len() == 16000
-    assert voice_clip(x, p[..12], 480000).len() > 0
-    for i in 25..35u64 { p[i] = 0.6 }
-    assert voice_clip(x, p[..40], 480000).len() == 25 * 512 + 6400
+    let samples = Vec.filled<f32>(512 * 100, 1.0)
+    let chances = Vec.filled<f32>(100, 0.0)
+    for i in 10..20u64 { chances[i] = 0.6 }
+    for i in 80..90u64 { chances[i] = 0.6 }
+    let clip = voice_clip(samples, chances, 480000)
+    assert clip.len() == 2 * (512 * 10 + 6400)
+    assert voice_clip(samples, chances, 16000).len() == 16000
+    assert voice_clip(samples, chances[..12], 480000).len() > 0
+    for i in 25..35u64 { chances[i] = 0.6 }
+    assert voice_clip(samples, chances[..40], 480000).len() == 25 * 512 + 6400
 }
 
 test "all five formats return the language" {
-    for f in ["text", "json", "verbose_json", "srt", "vtt"] {
-        let reply = render([], Options { lang: "sv", format: f.clone() }, 1.0, tinyasr.langs.Lang.new("sv"))
+    for format in ["text", "json", "verbose_json", "srt", "vtt"] {
+        let reply = render([], Options { lang: "sv", format: format.clone() }, 1.0, tinyasr.langs.Lang.new("sv"))
         assert reply.header("Content-Language") == .Some("sv")
     }
 }
@@ -27,37 +27,37 @@ test "the owner narrows guesses only and an invalid code lists the choices" {
     let codes: Vec<str> = ["sv", "en", "no"]
     assert candidates(" sv, en ", codes)? == ["sv", "en"]
     assert candidates("no", codes)? == ["no"]
-    let .Err(w) = try candidates("sv,xx", codes) else { assert false; return }
-    assert w.param == "HAGEL_LANGUAGES" && w.say.contains("sv, en, no")
+    let .Err(wrong) = try candidates("sv,xx", codes) else { assert false; return }
+    assert wrong.param == "HAGEL_LANGUAGES" && wrong.say.contains("sv, en, no")
     assert options([("language", "no")], codes)?.lang == "no"
 }
 
 test "two simultaneous guesses agree with TinyLID on one second and whole speech" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let lid = Finder.load(std.sys.Fs.read("models/tinylid.bin")?)?
+        let finder = Finder.load(std.sys.Fs.read("models/tinylid.bin")?)?
         let vad = tinyasr.vad.Vad.from_onnx(std.sys.Fs.read("models/silero_vad.onnx")?)?
         let sounds: Vec<Vec<f32>> = []
         for path in [SWEDISH, ENGLISH] {
             if missing_recording(path)? { return }
-            let x = hagel.read_sound(std.sys.Fs.read(path)?, 60, 60)?
+            let samples = hagel.read_sound(std.sys.Fs.read(path)?, 60, 60)?
             let state = tinyasr.vad.State.new()
-            let ps = vad.chunks(mut state, x[..x.len() / 512 * 512])
-            sounds.push(voice_clip(x, ps, 480000))
+            let chances = vad.chunks(mut state, samples[..samples.len() / 512 * 512])
+            sounds.push(voice_clip(samples, chances, 480000))
         }
         assert sounds[0].len() == 183552 && sounds[1].len() == 126208
-        for n in [16000u64, 480000u64] {
-            let both = std.tasks.par_map_dynamic(sounds, 1) { x => lid.predict(x[..std.num.min(n, x.len())]) }
+        for samples_used in [16000u64, 480000u64] {
+            let both = std.tasks.par_map_dynamic(sounds, 1) { samples => finder.predict(samples[..std.num.min(samples_used, samples.len())]) }
             for i in 0..2u64 {
                 let code = ["sv", "en"][i]
-                let want = if n == 16000 { [0.374908537f32, 0.354983538f32][i] } else { [0.863020897f32, 0.953903794f32][i] }
-                let (picked, p) = lid.best(both[i], ["sv", "en"])
+                let expected = if samples_used == 16000 { [0.374908537f32, 0.354983538f32][i] } else { [0.863020897f32, 0.953903794f32][i] }
+                let (picked, chance) = finder.best(both[i], ["sv", "en"])
                 assert picked == code
-                assert (p - want).abs() < 0.0000005
+                assert (chance - expected).abs() < 0.0000005
             }
         }
-        let p = lid.predict(sounds[0][..8000])
-        assert ["en", "no"].any({ c => lid.best(p, ["en", "no"]).0 == c })
-        assert lid.best(lid.predict(sounds[0]), ["en", "no"]).0 == "no"
+        let chance = finder.predict(sounds[0][..8000])
+        assert ["en", "no"].any({ code => finder.best(chance, ["en", "no"]).0 == code })
+        assert finder.best(finder.predict(sounds[0]), ["en", "no"]).0 == "no"
     }
 }
 
@@ -72,40 +72,40 @@ fn upload(path: str, language: str = "") -> Vec<u8> needs { std.sys.Fs } fails {
 
 test "two callers get their own language and silence has a default" {
     provide { hagel.DecoderHost, hagel.Ffmpeg, std.sys.Host, std.tasks.PoolTasks } {
-        let fd = std.sys.Fs.open("models/$MODEL_FILE", std.sys.OpenHow.Read)?
-        defer std.sys.close_quiet(move fd)
-        let map = std.sys.Fs.mmap_ro_fd(fd)?
+        let file = std.sys.Fs.open("models/$MODEL_FILE", std.sys.OpenHow.Read)?
+        defer std.sys.close_quiet(move file)
+        let map = std.sys.Fs.mmap_ro_fd(file)?
         defer std.ReadMap.close(move map) ?? ()
-        let b = map.view_of()
-        let engine = open_engine(b)?
+        let model = map.view_of()
+        let engine = open_engine(model)?
         let codes = languages(engine, true)
         let vad = tinyasr.vad.Vad.from_onnx(std.sys.Fs.read("models/silero_vad.onnx")?)?
         let held = std.sync.Mutex.new(hagel.Held { limits: about("", 1, codes).limits })
         defer { let _ = std.sync.Mutex.into_inner(move held) }
         let kind = "multipart/form-data; boundary=a"
-        let data = std.sys.Fs.read("models/tinylid.bin")?
-        let guess = Guess.new(engine, "sv,en", data)?
+        let finder_file = std.sys.Fs.read("models/tinylid.bin")?
+        let guess = Guess.new(engine, "sv,en", finder_file)?
         if missing_recording(SWEDISH)? || missing_recording(ENGLISH)? { return }
-        let sv = upload(SWEDISH)?
-        let en = upload(ENGLISH)?
-        let results = std.tasks.par_map_dynamic([1u64, 2], 1) { i =>
-            let call = hagel.Call.new(held, http.ConnId { slot: i.to_u32(), gen: 1 }, i)
-            let done = answer(engine, b, vad, codes, 1, call, kind, if i == 1 { sv } else { en }, guess)
+        let swedish = upload(SWEDISH)?
+        let english = upload(ENGLISH)?
+        let results = std.tasks.par_map_dynamic([1u64, 2], 1) { number =>
+            let call = hagel.Call.new(held, http.ConnId { slot: number.to_u32(), gen: 1 }, number)
+            let done = answer(engine, model, vad, codes, 1, call, kind, if number == 1 { swedish } else { english }, guess)
             (done.reply.header("Content-Language") ?? "", done.fields)
         }
         assert results[0].0 == "sv" && results[1].0 == "en"
-        for r in results { assert r.1.contains("guessed") }
+        for result in results { assert result.1.contains("guessed") }
         let call = hagel.Call.new(held, http.ConnId { slot: 1, gen: 1 }, 1)
         let path = "embeddinggemma-2/tests/sound/silence.flac"
-        for (setting, lang, want) in [("", "", "en"), ("sv,en", "", "sv"), ("no", "", "no"), ("sv", "en", "en")] {
-            held.with({ mut h => h.answers.clear() })
-            let choice = Guess.new(engine, setting, if setting.len() == 2 { data[..0] } else { data[..] })?
-            let done = answer(engine, b, vad, codes, 1, call, kind, upload(path, lang)?, choice)
-            assert done.reply.header("Content-Language") == .Some(want.clone())
+        for (setting, lang, expected) in [("", "", "en"), ("sv,en", "", "sv"), ("no", "", "no"), ("sv", "en", "en")] {
+            held.with({ mut held_now => held_now.answers.clear() })
+            let choice = Guess.new(engine, setting, if setting.len() == 2 { finder_file[..0] } else { finder_file[..] })?
+            let done = answer(engine, model, vad, codes, 1, call, kind, upload(path, lang)?, choice)
+            assert done.reply.header("Content-Language") == .Some(expected.clone())
             if lang != "" { assert done.fields.contains("named") }
-            let .Text(s) = done.reply.body else { assert false; return }
-            assert std.json.Cursor.new(s).field("language")?.as_str()? == want
-            assert std.json.Cursor.new(s).field("text")?.as_str()? == ""
+            let .Text(text) = done.reply.body else { assert false; return }
+            assert std.json.Cursor.new(text).field("language")?.as_str()? == expected
+            assert std.json.Cursor.new(text).field("text")?.as_str()? == ""
         }
     }
 }

@@ -5,34 +5,34 @@ namespace tinyasr.num
 
 const LOG2_E: f32 = 1.4426950408889634
 /// 1.5 * 2^23: adding it leaves a small number's nearest integer in the low bits.
-pub const MAGIC: f32 = 12582912.0
+pub const ROUNDING_OFFSET: f32 = 12582912.0
 
 /// The bits of eight floats.
 @inline(always)
-pub fn bits8(v: simd<f32, 8>) -> simd<i32, 8> {
-    let tmp: [u8; 32] = [0u8; 32]
-    v.store(mut tmp, 0)
-    std.simd.i32x8.load(tmp, 0)
+pub fn bits8(values: simd<f32, 8>) -> simd<i32, 8> {
+    let bytes: [u8; 32] = [0u8; 32]
+    values.store(mut bytes, 0)
+    std.simd.i32x8.load(bytes, 0)
 }
 
 /// Eight floats from their bits.
 @inline(always)
-pub fn floats8(v: simd<i32, 8>) -> simd<f32, 8> {
-    let tmp: [u8; 32] = [0u8; 32]
-    v.store(mut tmp, 0)
-    std.simd.f32x8.load(tmp, 0)
+pub fn floats8(bits: simd<i32, 8>) -> simd<f32, 8> {
+    let bytes: [u8; 32] = [0u8; 32]
+    bits.store(mut bytes, 0)
+    std.simd.f32x8.load(bytes, 0)
 }
 
 @inline(always)
-pub fn all8(x: f32) -> simd<f32, 8> { std.simd.f32x8.splat(x) }
+pub fn all8(value: f32) -> simd<f32, 8> { std.simd.f32x8.splat(value) }
 
 /// Round the product before the sum as in the x86 recognizer. These values feed integer quantization.
 @inline(always)
-pub fn mad8(a: simd<f32, 8>, x: simd<f32, 8>, y: simd<f32, 8>) -> simd<f32, 8> { a + x * y }
+pub fn mad8(sum: simd<f32, 8>, x: simd<f32, 8>, y: simd<f32, 8>) -> simd<f32, 8> { sum + x * y }
 
 @inline(always)
-pub fn abs8(v: simd<f32, 8>) -> simd<f32, 8> {
-    floats8(bits8(v) & std.simd.i32x8.splat(0x7fff_ffff))
+pub fn abs8(values: simd<f32, 8>) -> simd<f32, 8> {
+    floats8(bits8(values) & std.simd.i32x8.splat(0x7fff_ffff))
 }
 
 @inline(always)
@@ -45,13 +45,13 @@ pub fn min8(a: simd<f32, 8>, b: simd<f32, 8>) -> simd<f32, 8> { std.simd.f32x8.s
 @inline(always)
 @overflow(wrap)
 pub fn exp8(x: simd<f32, 8>) -> simd<f32, 8> {
-    let t = min8(max8(x * all8(LOG2_E), all8(-126.0)), all8(126.0))
-    let r = (t + all8(MAGIC)) - all8(MAGIC)
-    let i = std.simd.f32x8.select(r > t, r - all8(1.0), r)
-    let f = t - i
-    let p = mad8(all8(1.0), f, mad8(all8(0.6931472), f, mad8(all8(0.2402265), f, mad8(all8(0.05550411), f, mad8(all8(0.009618129), f, all8(0.001333355))))))
-    let e = bits8(i + all8(127.0) + all8(8388608.0)) - std.simd.i32x8.splat(0x4b00_0000)
-    floats8(e << std.simd.i32x8.splat(23)) * p
+    let power = min8(max8(x * all8(LOG2_E), all8(-126.0)), all8(126.0))
+    let rounded = (power + all8(ROUNDING_OFFSET)) - all8(ROUNDING_OFFSET)
+    let whole = std.simd.f32x8.select(rounded > power, rounded - all8(1.0), rounded)
+    let fraction = power - whole
+    let mantissa = mad8(all8(1.0), fraction, mad8(all8(0.6931472), fraction, mad8(all8(0.2402265), fraction, mad8(all8(0.05550411), fraction, mad8(all8(0.009618129), fraction, all8(0.001333355))))))
+    let exponent = bits8(whole + all8(127.0) + all8(8388608.0)) - std.simd.i32x8.splat(0x4b00_0000)
+    floats8(exponent << std.simd.i32x8.splat(23)) * mantissa
 }
 
 @inline(always)
@@ -66,13 +66,13 @@ pub fn tanh8(x: simd<f32, 8>) -> simd<f32, 8> {
 /// With 1 <= v <= 2 the exponent is either 0 or 1.
 @inline(always)
 pub fn softplus8(x: simd<f32, 8>) -> simd<f32, 8> {
-    let v = all8(1.0) + exp8(-abs8(x))
-    let hi = v >= all8(1.41421356)
-    let m = std.simd.f32x8.select(hi, v * all8(0.5), v)
-    let s = (m - all8(1.0)) / (m + all8(1.0))
-    let z = s * s
-    let p = all8(2.0) + z * (all8(0.6666667) + z * (all8(0.4) + z * (all8(0.2857143) + z * (all8(0.2222222) + z * all8(0.1818182)))))
-    let log = std.simd.f32x8.select(hi, all8(0.69314718), all8(0.0)) + s * p
+    let one_plus_exp = all8(1.0) + exp8(-abs8(x))
+    let above_root2 = one_plus_exp >= all8(1.41421356)
+    let mantissa = std.simd.f32x8.select(above_root2, one_plus_exp * all8(0.5), one_plus_exp)
+    let ratio = (mantissa - all8(1.0)) / (mantissa + all8(1.0))
+    let square = ratio * ratio
+    let series = all8(2.0) + square * (all8(0.6666667) + square * (all8(0.4) + square * (all8(0.2857143) + square * (all8(0.2222222) + square * all8(0.1818182)))))
+    let log = std.simd.f32x8.select(above_root2, all8(0.69314718), all8(0.0)) + ratio * series
     max8(x, all8(0.0)) + log
 }
 
@@ -81,135 +81,135 @@ pub fn sigmoid(x: f32) -> f32 { sigmoid8(all8(x)).lane(0) }
 
 /// Every value of `x` through `f`, eight at a time (the last ones padded with zeros).
 @inline(always)
-pub fn map8(mut x: [f32], f: simd<f32, 8> -> simd<f32, 8>) {
-    let n = x.len()
-    let last: [f32; 8] = [0.0f32; 8]
-    let i: u64 = 0
-    while i < n {
-        let whole = i + 8 <= n
-        if !whole { for j in i..n { last[j - i] = x[j] } }
-        let y = f(if whole { std.simd.f32x8.load_slice(x, i) } else { std.simd.f32x8.load_slice(last, 0) })
-        if whole {
-            y.store_slice(mut x, i)
+pub fn map8(mut values: [f32], curve: simd<f32, 8> -> simd<f32, 8>) {
+    let count = values.len()
+    let padded: [f32; 8] = [0.0f32; 8]
+    let at: u64 = 0
+    while at < count {
+        let full = at + 8 <= count
+        if !full { for j in at..count { padded[j - at] = values[j] } }
+        let mapped = curve(if full { std.simd.f32x8.load_slice(values, at) } else { std.simd.f32x8.load_slice(padded, 0) })
+        if full {
+            mapped.store_slice(mut values, at)
         } else {
-            y.store_slice(mut last, 0)
-            for j in i..n { x[j] = last[j - i] }
+            mapped.store_slice(mut padded, 0)
+            for j in at..count { values[j] = padded[j - at] }
         }
-        i += 8
+        at += 8
     }
 }
 
 /// softplus(v - shift) - 0.08 v - c, in place.
 @inline(never)
-pub fn swoosh(mut x: [f32], shift: f32, c: f32) {
-    let s = all8(shift)
-    let k = all8(c)
-    map8(mut x, { v => softplus8(v - s) - all8(0.08) * v - k })
+pub fn swoosh(mut values: [f32], shift: f32, offset: f32) {
+    let shift8 = all8(shift)
+    let offset8 = all8(offset)
+    map8(mut values, { v => softplus8(v - shift8) - all8(0.08) * v - offset8 })
 }
 
-pub fn swoosh_l(mut x: [f32]) { swoosh(mut x, 4.0, 0.035) }
-pub fn swoosh_r(mut x: [f32]) { swoosh(mut x, 1.0, 0.3132617) }
+pub fn swoosh_l(mut values: [f32]) { swoosh(mut values, 4.0, 0.035) }
+pub fn swoosh_r(mut values: [f32]) { swoosh(mut values, 1.0, 0.3132617) }
 
 /// 0.25 softplus(4 v - 1) - 0.08 v - 0.07831542, in place.
 @inline(never)
-pub fn swash(mut x: [f32]) {
-    map8(mut x, { v => all8(0.25) * softplus8(all8(4.0) * v - all8(1.0)) - all8(0.08) * v - all8(0.07831542) })
+pub fn swash(mut values: [f32]) {
+    map8(mut values, { v => all8(0.25) * softplus8(all8(4.0) * v - all8(1.0)) - all8(0.08) * v - all8(0.07831542) })
 }
 
 /// v sigmoid(v), in place.
 @inline(never)
-pub fn silu(mut x: [f32]) { map8(mut x, { v => v * sigmoid8(v) }) }
+pub fn silu(mut values: [f32]) { map8(mut values, { v => v * sigmoid8(v) }) }
 
 @inline(never)
-pub fn sigmoids(mut x: [f32]) { map8(mut x, { v => sigmoid8(v) }) }
+pub fn sigmoids(mut values: [f32]) { map8(mut values, { v => sigmoid8(v) }) }
 
 @inline(never)
-pub fn tanhs(mut x: [f32]) { map8(mut x, { v => tanh8(v) }) }
+pub fn tanhs(mut values: [f32]) { map8(mut values, { v => tanh8(v) }) }
 
 /// e^(v - m), in place.
 @inline(never)
-pub fn exps(mut x: [f32], m: f32) {
-    let mm = all8(m)
-    map8(mut x, { v => exp8(v - mm) })
+pub fn exps(mut values: [f32], shift: f32) {
+    let shift8 = all8(shift)
+    map8(mut values, { v => exp8(v - shift8) })
 }
 
 /// x *= s.
 @inline(never)
-pub fn scale(mut x: [f32], s: f32) {
-    let v = all8(s)
-    map8(mut x, { a => a * v })
+pub fn scale(mut values: [f32], factor: f32) {
+    let factor8 = all8(factor)
+    map8(mut values, { value => value * factor8 })
 }
 
 /// y += a * x.
 @inline(always)
-pub fn axpy1(mut y: [f32], a: f32, x: [f32]) {
-    let n = if x.len() < y.len() { x.len() } else { y.len() }
-    let v = all8(a)
-    let i: u64 = 0
-    while i + 8 <= n {
-        mad8(std.simd.f32x8.load_slice(y, i), v, std.simd.f32x8.load_slice(x, i)).store_slice(mut y, i)
-        i += 8
+pub fn axpy1(mut sums: [f32], factor: f32, values: [f32]) {
+    let count = if values.len() < sums.len() { values.len() } else { sums.len() }
+    let factor8 = all8(factor)
+    let at: u64 = 0
+    while at + 8 <= count {
+        mad8(std.simd.f32x8.load_slice(sums, at), factor8, std.simd.f32x8.load_slice(values, at)).store_slice(mut sums, at)
+        at += 8
     }
-    while i < n {
-        y[i] += a * x[i]
-        i += 1
+    while at < count {
+        sums[at] += factor * values[at]
+        at += 1
     }
 }
 
 /// The largest value (the lowest float for nothing).
 @inline(never)
-pub fn largest(x: [f32]) -> f32 {
-    let n = x.len()
-    let m = all8(-std.f32.MAX)
-    let i: u64 = 0
-    while i + 8 <= n {
-        m = max8(std.simd.f32x8.load_slice(x, i), m)
-        i += 8
+pub fn largest(values: [f32]) -> f32 {
+    let count = values.len()
+    let best8 = all8(-std.f32.MAX)
+    let at: u64 = 0
+    while at + 8 <= count {
+        best8 = max8(std.simd.f32x8.load_slice(values, at), best8)
+        at += 8
     }
     let best: f32 = -std.f32.MAX
-    let parts = m.to_array()
-    for j in 0..8 { if parts[j] > best { best = parts[j] } }
-    while i < n {
-        if x[i] > best { best = x[i] }
-        i += 1
+    let lanes = best8.to_array()
+    for lane in 0..8 { if lanes[lane] > best { best = lanes[lane] } }
+    while at < count {
+        if values[at] > best { best = values[at] }
+        at += 1
     }
     best
 }
 
 /// The sum of the values, eight sums side by side (the order decides the last bits).
 @inline(never)
-pub fn total(x: [f32]) -> f32 {
-    let n = x.len() / 8 * 8
-    let a = all8(0.0)
-    let i: u64 = 0
-    while i < n {
-        a = a + std.simd.f32x8.load_slice(x, i)
-        i += 8
+pub fn total(values: [f32]) -> f32 {
+    let whole = values.len() / 8 * 8
+    let sums = all8(0.0)
+    let at: u64 = 0
+    while at < whole {
+        sums = sums + std.simd.f32x8.load_slice(values, at)
+        at += 8
     }
-    let lanes = a.to_array()
-    for i in n..x.len() { lanes[i - n] += x[i] }
+    let lanes = sums.to_array()
+    for at in whole..values.len() { lanes[at - whole] += values[at] }
     ordered(lanes)
 }
 
-pub fn ordered(x: [f32]) -> f32 {
-    let s: f32 = 0.0
-    for v in x { s += v }
-    s
+pub fn ordered(values: [f32]) -> f32 {
+    let sum: f32 = 0.0
+    for value in values { sum += value }
+    sum
 }
 
 /// Eight independent accumulators as in the two x86 encoder norms.
-pub fn squares(x: [f32], bias: [f32]) -> f32 {
+pub fn squares(values: [f32], bias: [f32]) -> f32 {
     let sums = all8(0.0)
-    let n = x.len() / 8 * 8
-    for i in 0..n / 8 {
-        let v = std.simd.f32x8.load_slice(x, i * 8)
-        if bias.len() > 0 { v = v - std.simd.f32x8.load_slice(bias, i * 8) }
-        sums = sums + v * v
+    let whole = values.len() / 8 * 8
+    for i in 0..whole / 8 {
+        let centered = std.simd.f32x8.load_slice(values, i * 8)
+        if bias.len() > 0 { centered = centered - std.simd.f32x8.load_slice(bias, i * 8) }
+        sums = sums + centered * centered
     }
     let lanes = sums.to_array()
-    for i in n..x.len() {
-        let v = if bias.len() > 0 { x[i] - bias[i] } else { x[i] }
-        lanes[i - n] += v * v
+    for i in whole..values.len() {
+        let centered = if bias.len() > 0 { values[i] - bias[i] } else { values[i] }
+        lanes[i - whole] += centered * centered
     }
     ordered(lanes)
 }
@@ -219,80 +219,80 @@ pub fn squares(x: [f32], bias: [f32]) -> f32 {
 /// Reduce to 16 intervals around 1, then approximate ln(1 + r) to degree 4.
 pub fn log(x: f32) -> f32 {
     let bits = x.to_bits().to_i64()
-    let k = (bits - 0x3f330000) >> 23
-    let m = (bits - k * 0x800000).to_u32()
-    let bin = (m - 0x3f330000) >> 19
-    let c = if bin == 9 { 1.0f64 } else if bin == 10 { 1.0534233323964795f64 } else {
-        std.f32.from_bits(0x3f370000 + (bin << 19)).to_f64()
+    let exponent = (bits - 0x3f330000) >> 23
+    let mantissa_bits = (bits - exponent * 0x800000).to_u32()
+    let interval = (mantissa_bits - 0x3f330000) >> 19
+    let center = if interval == 9 { 1.0f64 } else if interval == 10 { 1.0534233323964795f64 } else {
+        std.f32.from_bits(0x3f370000 + (interval << 19)).to_f64()
     }
-    let r = std.f32.from_bits(m).to_f64() / c - 1.0
-    let p = -0.25089342214237154 * r * r + 0.33345676574406602 * r - 0.49999974858021029
-    (p * r * r + (c.ln() + k.to_f64() * 0.6931471805599453 + r)).to_f32()
+    let offset = std.f32.from_bits(mantissa_bits).to_f64() / center - 1.0
+    let polynomial = -0.25089342214237154 * offset * offset + 0.33345676574406602 * offset - 0.49999974858021029
+    (polynomial * offset * offset + (center.ln() + exponent.to_f64() * 0.6931471805599453 + offset)).to_f32()
 }
 
 /// ln(sum of e^v), with the largest v.
-pub fn log_sum_exp(v: [f32], m: f32) -> f32 {
-    let e: Vec<f32> = v.to_vec()
-    exps(mut e, m)
-    m + log(ordered(e))
+pub fn log_sum_exp(values: [f32], peak: f32) -> f32 {
+    let powers: Vec<f32> = values.to_vec()
+    exps(mut powers, peak)
+    peak + log(ordered(powers))
 }
 
 /// Turns the values into e^v / sum of e^v.
 @inline(never)
-pub fn softmax(mut x: [f32]) {
-    exps(mut x, largest(x))
-    scale(mut x, 1.0 / total(x))
+pub fn softmax(mut values: [f32]) {
+    exps(mut values, largest(values))
+    scale(mut values, 1.0 / total(values))
 }
 
 /// x (rows x cols) turned over: cols x rows.
-pub fn transpose(x: [f32], rows: u64, cols: u64) -> Vec<f32> {
-    let t = Vec.filled<f32>(rows * cols, 0.0)
-    for r in 0..rows {
-        let row = x[r * cols..(r + 1) * cols]
-        for c in 0..cols { t[c * rows + r] = row[c] }
+pub fn transpose(values: [f32], rows: u64, cols: u64) -> Vec<f32> {
+    let turned = Vec.filled<f32>(rows * cols, 0.0)
+    for row_index in 0..rows {
+        let row = values[row_index * cols..(row_index + 1) * cols]
+        for column in 0..cols { turned[column * rows + row_index] = row[column] }
     }
-    t
+    turned
 }
 
 test "exp stays close to the exact value" {
     let worst: f32 = 0.0
     for i in 0..2000 {
         let x = i.to_f32() * 0.02 - 20.0
-        let e = (exp(x) / x.exp() - 1.0).abs()
-        if e > worst { worst = e }
+        let error = (exp(x) / x.exp() - 1.0).abs()
+        if error > worst { worst = error }
     }
     assert worst < 0.0001
 }
 
 /// `x` at the end of `v`.
-pub fn append(mut v: Vec<f32>, x: [f32]) { v.append_copy(x.to_vec()) }
+pub fn append(mut target: Vec<f32>, values: [f32]) { target.append_copy(values.to_vec()) }
 
 /// x *= y, value by value.
-pub fn times(mut x: [f32], y: [f32]) {
-    let n = if y.len() < x.len() { y.len() } else { x.len() }
-    let i: u64 = 0
-    while i + 8 <= n {
-        (std.simd.f32x8.load_slice(x, i) * std.simd.f32x8.load_slice(y, i)).store_slice(mut x, i)
-        i += 8
+pub fn times(mut values: [f32], factors: [f32]) {
+    let count = if factors.len() < values.len() { factors.len() } else { values.len() }
+    let at: u64 = 0
+    while at + 8 <= count {
+        (std.simd.f32x8.load_slice(values, at) * std.simd.f32x8.load_slice(factors, at)).store_slice(mut values, at)
+        at += 8
     }
-    while i < n {
-        x[i] = x[i] * y[i]
-        i += 1
+    while at < count {
+        values[at] = values[at] * factors[at]
+        at += 1
     }
 }
 
 test "the product rounds before adding the bias" {
-    let a = all8(1.00000011920928955078125)
-    assert mad8(all8(-1.0000002384185791015625), a, a).lane(0) == 0.0
+    let just_above_one = all8(1.00000011920928955078125)
+    assert mad8(all8(-1.0000002384185791015625), just_above_one, just_above_one).lane(0) == 0.0
 }
 
 test "swash at the origin follows the x86 softplus polynomial" {
-    let v = [0.0f32; 8]
-    swash(mut v)
-    assert v[0].to_bits() == 0xb4700000u32
+    let zeros = [0.0f32; 8]
+    swash(mut zeros)
+    assert zeros[0].to_bits() == 0xb4700000u32
 }
 
 test "attention adds the short last row to the same eight lanes" {
-    let v = [100000000.0f32, -100000000.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32]
-    assert total(v) == 0.0
+    let values = [100000000.0f32, -100000000.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32]
+    assert total(values) == 0.0
 }

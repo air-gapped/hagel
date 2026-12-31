@@ -2,22 +2,22 @@ namespace tinyasr
 
 test "a named language must be in the model" {
     assert options([], ["sv","en"])?.lang == ""
-    for s in ["SV", "sv-SE", "sv"] { assert requested_language(s, ["sv", "en"])? == "sv" }
-    for s in ["", "xx"] {
-        let .Err(w) = try requested_language(s, ["sv", "en"]) else { assert false; return }
-        assert w.param == "language" && w.say.contains("sv") && w.say.contains("en")
-        assert rejected(w).reply.status == 400
+    for asked in ["SV", "sv-SE", "sv"] { assert requested_language(asked, ["sv", "en"])? == "sv" }
+    for asked in ["", "xx"] {
+        let .Err(wrong) = try requested_language(asked, ["sv", "en"]) else { assert false; return }
+        assert wrong.param == "language" && wrong.say.contains("sv") && wrong.say.contains("en")
+        assert rejected(wrong).reply.status == 400
     }
 }
 
 test "transcription options name the field that would change the answer" {
     for (key, value) in [("prompt","hint"), ("temperature","0.1"), ("stream","true"), ("response_format","xml")] {
-        let .Err(w) = try options([("model","tinyasr"),("language","en"),(key.clone(),value.clone())], ["en"]) else { assert false; return }
-        assert w.param == key
+        let .Err(wrong) = try options([("model","tinyasr"),("language","en"),(key.clone(),value.clone())], ["en"]) else { assert false; return }
+        assert wrong.param == key
     }
-    let o = options([("language","en"),("model","tinyasr"),("temperature","0.0"),("stream","false"),("prompt",""),
+    let chosen = options([("language","en"),("model","tinyasr"),("temperature","0.0"),("stream","false"),("prompt",""),
         ("response_format","verbose_json"),("timestamp_granularities[]","word"),("timestamp_granularities[]","segment")], ["en"])?
-    assert o.words
+    assert chosen.words
 }
 
 test "cue times carry to the next minute" {
@@ -29,7 +29,7 @@ test "long gaps are split on the second pass as well" {
     let speech = Vec.filled<bool>(1600, true)
     let gaps = skipped([], speech, 0, speech.len())
     assert gaps.len() == 3
-    for (_, a, b) in gaps { assert b - a <= 625 }
+    for (_, start, end) in gaps { assert end - start <= 625 }
 }
 
 test "unheard speech in the last part of a recording" {
@@ -50,24 +50,24 @@ test "FLEURS first words, times and subtitles across languages" {
 @tag("slow")
 test "a quiet gap after a change of speaker still gets its words" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let fd = std.sys.Fs.open("models/$MODEL_FILE", std.sys.OpenHow.Read)?
-        defer std.sys.close_quiet(move fd)
-        let map = std.sys.Fs.mmap_ro_fd(fd)?
+        let file = std.sys.Fs.open("models/$MODEL_FILE", std.sys.OpenHow.Read)?
+        defer std.sys.close_quiet(move file)
+        let map = std.sys.Fs.mmap_ro_fd(file)?
         defer std.ReadMap.close(move map) ?? ()
-        let b = map.view_of()
-        let e = open_engine(b)?
+        let model = map.view_of()
+        let engine = open_engine(model)?
         let vad = tinyasr.vad.Vad.from_onnx(std.sys.Fs.read("models/silero_vad.onnx")?)?
-        let held = std.sync.Mutex.new(hagel.Held { limits: about("", 1, languages(e)).limits })
+        let held = std.sync.Mutex.new(hagel.Held { limits: about("", 1, languages(engine)).limits })
         defer { let _ = std.sync.Mutex.into_inner(move held) }
         let call = hagel.Call.new(held, http.ConnId { slot: 1, gen: 1 }, 1)
         for (lang, start, end, phrase) in [("da", 4100u64, 4578u64, "yderliggende øer"), ("ru", 8200u64, 8300u64, "главное направление"), ("ru", 8164u64, 8480u64, "Она")] {
             let path = "known/gone/$lang-1.wav"
             if missing_recording(path)? { return }
-            let x = hagel.read_sound(std.sys.Fs.read(path)?, 400, 400)?
+            let samples = hagel.read_sound(std.sys.Fs.read(path)?, 400, 400)?
             let words: Vec<Word> = []
-            let part = x[start * FRAME..end * FRAME]
-            transcribe(e, b, vad, part, probabilities(vad, part, call), lang, 1, call) { _a, _b, ws => for w in ws { words.push(w.clone()) } }
-            let text = write_out(words, rules(e, lang)).0
+            let part = samples[start * FRAME_SAMPLES..end * FRAME_SAMPLES]
+            transcribe(engine, model, vad, part, probabilities(vad, part, call), lang, 1, call) { _start, _end, heard => for word in heard { words.push(word.clone()) } }
+            let text = write_out(words, rules(engine, lang)).0
             assert std.text.split(text, phrase).len() == 2
         }
     }
@@ -80,12 +80,12 @@ fn missing_recording(path: str) -> bool needs { std.sys.Fs, std.sys.Stdio } fail
 }
 
 fn recordings(files: [(str,str,str)], missed: str = "") needs { hagel.Decoder, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, std.test.Asserts } fails { std.sys.IoError, tinyasr.onnx.Wrong, tinyasr.tensors.Wrong, hagel.Wrong, std.json.Bad } {
-    let fd = std.sys.Fs.open("models/$MODEL_FILE", std.sys.OpenHow.Read)?
-    defer std.sys.close_quiet(move fd)
-    let map = std.sys.Fs.mmap_ro_fd(fd)?
+    let file = std.sys.Fs.open("models/$MODEL_FILE", std.sys.OpenHow.Read)?
+    defer std.sys.close_quiet(move file)
+    let map = std.sys.Fs.mmap_ro_fd(file)?
     defer std.ReadMap.close(move map) ?? ()
-    let b = map.view_of()
-    let engine = open_engine(b)?
+    let model = map.view_of()
+    let engine = open_engine(model)?
     let codes = languages(engine, true)
     let guess = Guess.new(engine, "sv", [])?
     for (name, code) in [("ZH-hAnT","zh-Hant"), ("NO-nynorsk","nn"), ("ku-SORANI","ckb"), ("ar-eg","ar-EG"), ("zh-TW","zh")] {
@@ -99,13 +99,13 @@ fn recordings(files: [(str,str,str)], missed: str = "") needs { hagel.Decoder, s
     let conn = http.ConnId { slot: 1, gen: 1 }
     let call = hagel.Call.new(held, conn, 1)
     if missed != "" && !missing_recording(missed)? {
-        let done = answer(engine, b, vad, codes, width, call, "multipart/form-data; boundary=a", upload(missed, "pt")?, guess)
-        held.with({ mut h => h.answers.clear() })
-        let .Text(s) = done.reply.body else { assert false; return }
-        let c = std.json.Cursor.new(s)
-        let gap = c.field("unheard")?.index(0)?
+        let done = answer(engine, model, vad, codes, width, call, "multipart/form-data; boundary=a", upload(missed, "pt")?, guess)
+        held.with({ mut held_now => held_now.answers.clear() })
+        let .Text(text) = done.reply.body else { assert false; return }
+        let answer_json = std.json.Cursor.new(text)
+        let gap = answer_json.field("unheard")?.index(0)?
         assert gap.field("start")?.as_f64()? == 5.92
-        assert gap.field("end")?.as_f64()? == c.field("duration")?.as_f64()?
+        assert gap.field("end")?.as_f64()? == answer_json.field("duration")?.as_f64()?
         let logged = "{\"request\":1${done.fields}}"
         assert (std.json.Cursor.new(logged).field("unheard_seconds")?.as_f64()? - 5.9).abs() < 0.000001
     }
@@ -124,51 +124,51 @@ fn recordings(files: [(str,str,str)], missed: str = "") needs { hagel.Decoder, s
             }
             form.push_bytes(b"\r\n--a--")
             if lang == "sv" && format == "json" {
-                held.with({ mut h => h.callers.push(hagel.Caller { fd: 1, conn }); h.hang_up(1) })
-                assert answer(engine, b, vad, codes, width, call, "multipart/form-data; boundary=a", form, guess).reply.status == 499
-                held.with({ mut h => h.callers.clear() })
+                held.with({ mut held_now => held_now.callers.push(hagel.Caller { fd: 1, conn }); held_now.hang_up(1) })
+                assert answer(engine, model, vad, codes, width, call, "multipart/form-data; boundary=a", form, guess).reply.status == 499
+                held.with({ mut held_now => held_now.callers.clear() })
             }
             if id == "" {
-                held.with({ mut h => h.callers.push(hagel.Caller { fd: 1, conn, late: true }) })
-                let late = answer(engine, b, vad, codes, width, call, "multipart/form-data; boundary=a", form, guess)
+                held.with({ mut held_now => held_now.callers.push(hagel.Caller { fd: 1, conn, late: true }) })
+                let late = answer(engine, model, vad, codes, width, call, "multipart/form-data; boundary=a", form, guess)
                 let .Text(why) = late.reply.body else { assert false; return }
                 assert late.reply.status == 400 && late.error != hagel.HUNG_UP
                 for part in ["more than 300 seconds", "Split it", "language"] { assert why.contains(part) && late.error.contains(part) }
-                held.with({ mut h => { h.callers.clear(); h.answers.clear() } })
+                held.with({ mut held_now => { held_now.callers.clear(); held_now.answers.clear() } })
             }
-            let done = answer(engine, b, vad, codes, width, call, "multipart/form-data; boundary=a", form, guess)
-            held.with({ mut h => h.answers.clear() })
+            let done = answer(engine, model, vad, codes, width, call, "multipart/form-data; boundary=a", form, guess)
+            held.with({ mut held_now => held_now.answers.clear() })
             assert done.reply.status == 200 && done.counts[0] == 1
-            let .Text(s) = done.reply.body else { assert false; return }
+            let .Text(text) = done.reply.body else { assert false; return }
             if id == "" {
                 assert !done.fields.contains("unheard_seconds")
-                if format == "json" { assert s == "{\"text\":\"\"}"; continue }
-                assert s.contains("\"unheard\":[]")
+                if format == "json" { assert text == "{\"text\":\"\"}"; continue }
+                assert text.contains("\"unheard\":[]")
                 return
             }
-            answers.push(s)
+            answers.push(text)
         }
         let text = std.json.Cursor.new(answers[0]).field("text")?.as_str()?
-        let c = std.json.Cursor.new(answers[1])
-        assert text.starts_with(first) && c.field("text")?.as_str()? == text && c.field("language")?.as_str()? == lang
+        let answer_json = std.json.Cursor.new(answers[1])
+        assert text.starts_with(first) && answer_json.field("text")?.as_str()? == text && answer_json.field("language")?.as_str()? == lang
         if lang == "zh" { assert !text.contains(" ") && text.contains("告别") }
-        let words = c.field("words")?
+        let words = answer_json.field("words")?
         let end = 0.0f64
-        while words.next_elem()? is .Some(w) {
-            let start = w.field("start")?.as_f64()?
-            assert start >= end && start > 0.0 && w.field("word")?.as_str()? != ""
-            end = w.field("end")?.as_f64()?
-            assert start < end && end <= c.field("duration")?.as_f64()?
+        while words.next_elem()? is .Some(word) {
+            let start = word.field("start")?.as_f64()?
+            assert start >= end && start > 0.0 && word.field("word")?.as_str()? != ""
+            end = word.field("end")?.as_f64()?
+            assert start < end && end <= answer_json.field("duration")?.as_f64()?
         }
-        assert c.field("words")?.index(0)?.field("word")?.as_str()? == std.text.split(first, " ")[0]
-        assert c.field("words")?.index(1)?.field("word")?.as_str()? != ""
+        assert answer_json.field("words")?.index(0)?.field("word")?.as_str()? == std.text.split(first, " ")[0]
+        assert answer_json.field("words")?.index(1)?.field("word")?.as_str()? != ""
         let cues = std.text.split(answers[2].trim(), "\n\n")
         if lang == "en" { assert cues.len() > 1 }
         let lines: Vec<str> = []
         for i in 0..cues.len() {
             assert cues[i].starts_with("${i + 1}\n")
             let line = std.text.split(cues[i], "\n")[2]
-            assert c.field("segments")?.index(i)?.field("text")?.as_str()? == line
+            assert answer_json.field("segments")?.index(i)?.field("text")?.as_str()? == line
             lines.push(line.clone())
         }
         assert std.text.join(lines, if lang == "zh" { "" } else { " " }) == text
@@ -193,54 +193,54 @@ test "the queue, two decoders and the engine fit in one GB" {
 
 const SECOND: u64 = 1_000_000_000
 
-fn waits(mut h: hagel.Held, n: u64, kind: hagel.QueueKind, since: u64) fails { http.Rejected } {
+fn waits(mut held: hagel.Held, number: u64, kind: hagel.QueueKind, since: u64) fails { http.Rejected } {
     let head = "POST / HTTP/1.1\r\nHost: x\r\n\r\n"
-    let rx = std.bytes.Bytes.new()
-    rx.push_str(head)
-    let conn = http.ConnId { slot: n.to_u32(), gen: 1 }
-    let req = http.Request { head: http.parse_head(rx.view_of(), head.len())?, body_span: std.bytes.Span { off: head.len().to_u32(), len: 0 }, rx: move rx }
-    h.last = n.to_i32()
-    h.queue(hagel.Waiting { conn, meta: http.RequestMeta { conn_id: conn, start_ns: since }, req: move req, body: .Buffered, kind })
+    let received = std.bytes.Bytes.new()
+    received.push_str(head)
+    let conn = http.ConnId { slot: number.to_u32(), gen: 1 }
+    let request = http.Request { head: http.parse_head(received.view_of(), head.len())?, body_span: std.bytes.Span { off: head.len().to_u32(), len: 0 }, rx: move received }
+    held.last = number.to_i32()
+    held.queue(hagel.Waiting { conn, meta: http.RequestMeta { conn_id: conn, start_ns: since }, req: move request, body: .Buffered, kind })
 }
 
 fn queued() -> hagel.Held {
-    let a = about("", 1, ["en"])
-    hagel.Held { limits: a.limits.clone(), queue_waiting_only: a.queue_waiting_only, short_first: a.short_first }
+    let info = about("", 1, ["en"])
+    hagel.Held { limits: info.limits.clone(), queue_waiting_only: info.queue_waiting_only, short_first: info.short_first }
 }
 
-fn turn(mut h: hagel.Held, now: u64) -> u32 { if h.next(2, now) is .Some(one) { one.conn.slot } else { 0 } }
+fn turn(mut held: hagel.Held, now: u64) -> u32 { if held.next(2, now) is .Some(one) { one.conn.slot } else { 0 } }
 
 test "waiting short calls leave the long queue available" {
-    let h = queued()
-    for n in 1..39u64 { waits(mut h, n, .Short, 0)? }
-    assert h.is_full(2, false)
-    for n in 39..58u64 {
-        assert !h.is_full(2, true)
-        waits(mut h, n, .Long, 0)?
+    let held = queued()
+    for number in 1..39u64 { waits(mut held, number, .Short, 0)? }
+    assert held.is_full(2, false)
+    for number in 39..58u64 {
+        assert !held.is_full(2, true)
+        waits(mut held, number, .Long, 0)?
     }
-    assert h.is_full(2, true)
+    assert held.is_full(2, true)
 }
 
 test "a long call goes next after five seconds, but never takes the worker of short ones" {
-    let h = queued()
-    waits(mut h, 1, .Long, SECOND)?
-    waits(mut h, 2, .Long, SECOND)?
-    for n in 3..6u64 { waits(mut h, n, .Short, SECOND)? }
-    assert turn(mut h, 6 * SECOND - 1) == 3
-    assert turn(mut h, 6 * SECOND) == 1
-    assert turn(mut h, 6 * SECOND) == 4
-    h.short_first = false
-    h.long = 0
-    waits(mut h, 6, .Long, SECOND)?
-    assert turn(mut h, 7 * SECOND) == 5
+    let held = queued()
+    waits(mut held, 1, .Long, SECOND)?
+    waits(mut held, 2, .Long, SECOND)?
+    for number in 3..6u64 { waits(mut held, number, .Short, SECOND)? }
+    assert turn(mut held, 6 * SECOND - 1) == 3
+    assert turn(mut held, 6 * SECOND) == 1
+    assert turn(mut held, 6 * SECOND) == 4
+    held.short_first = false
+    held.long = 0
+    waits(mut held, 6, .Long, SECOND)?
+    assert turn(mut held, 7 * SECOND) == 5
 }
 
 test "a call of 1 MB can use the extra room, and one byte more cannot" {
-    let h = queued()
-    for (fd, bytes) in [(1i32, 25_000_000u64), (2i32, 25_000_000u64), (3i32, 2_000_000u64)] { assert h.take(fd, bytes) }
-    assert !h.take(4, 1_000_001)
-    for fd in 5..9i32 { assert h.take(fd, 1_000_000) }
-    assert !h.take(9, 1_000_000)
+    let held = queued()
+    for (fd, bytes) in [(1i32, 25_000_000u64), (2i32, 25_000_000u64), (3i32, 2_000_000u64)] { assert held.take(fd, bytes) }
+    assert !held.take(4, 1_000_001)
+    for fd in 5..9i32 { assert held.take(fd, 1_000_000) }
+    assert !held.take(9, 1_000_000)
 }
 
 test "work on a call stops 300 seconds after it began, however long it waited" {
@@ -249,49 +249,49 @@ test "work on a call stops 300 seconds after it began, however long it waited" {
     let held = std.sync.Mutex.new(move one)
     defer { let _ = std.sync.Mutex.into_inner(move held) }
     let call = hagel.Call.new(held, http.ConnId { slot: 1, gen: 1 }, 1)
-    assert held.with({ mut h => { h.overdue(100 * SECOND); turn(mut h, 100 * SECOND) } }) == 1
-    held.with({ mut h => h.overdue(400 * SECOND) })
+    assert held.with({ mut held_now => { held_now.overdue(100 * SECOND); turn(mut held_now, 100 * SECOND) } }) == 1
+    held.with({ mut held_now => held_now.overdue(400 * SECOND) })
     assert !call.gone() && !call.late()
-    held.with({ mut h => h.overdue(400 * SECOND + 1) })
+    held.with({ mut held_now => held_now.overdue(400 * SECOND + 1) })
     assert call.gone() && call.late() && stopped(call).reply.status == 400
 }
 
 test "a sentence continues in the next cue and a late full stop makes a cut" {
-    let ws: Vec<Word> = []
+    let words: Vec<Word> = []
     for i in 0..14u64 {
-        ws.push(Word { text: if i == 10 { "end." } else { "word" }, start: i.to_f64(), end: i.to_f64() + 1.0, join: false })
+        words.push(Word { text: if i == 10 { "end." } else { "word" }, start: i.to_f64(), end: i.to_f64() + 1.0, joins_previous: false })
     }
-    let .Text(s) = render(ws, Options { format: "srt", lang: "en" }, 14.0, tinyasr.langs.Lang.new("en")).body else { assert false; return }
-    let .Text(v) = render(ws, Options { format: "vtt", lang: "en" }, 14.0, tinyasr.langs.Lang.new("en")).body else { assert false; return }
-    assert v.starts_with("WEBVTT\n\n00:00:00.000 --> 00:00:06.000\n")
-    assert s == "1\n00:00:00,000 --> 00:00:06,000\nWord word word word word word\n\n2\n00:00:06,000 --> 00:00:11,000\nword word word word end.\n\n3\n00:00:11,000 --> 00:00:14,000\nword word word.\n\n"
+    let .Text(srt) = render(words, Options { format: "srt", lang: "en" }, 14.0, tinyasr.langs.Lang.new("en")).body else { assert false; return }
+    let .Text(vtt) = render(words, Options { format: "vtt", lang: "en" }, 14.0, tinyasr.langs.Lang.new("en")).body else { assert false; return }
+    assert vtt.starts_with("WEBVTT\n\n00:00:00.000 --> 00:00:06.000\n")
+    assert srt == "1\n00:00:00,000 --> 00:00:06,000\nWord word word word word word\n\n2\n00:00:06,000 --> 00:00:11,000\nword word word word end.\n\n3\n00:00:11,000 --> 00:00:14,000\nword word word.\n\n"
 }
 
 test "unheard joins a gap crossing a piece boundary" {
-    let speech = Vec.filled<bool>(PIECE * 2, true)
+    let speech = Vec.filled<bool>(PIECE_FRAMES * 2, true)
     assert unheard([], speech, 50.0) == [(0.0, 50.0)]
 }
 
 test "unheard ends at the recording even with a partial frame" {
     let speech = Vec.filled<bool>(50, true)
-    let w = Word { text: "once", start: 0.0, end: 0.36, join: false }
-    assert unheard([w], speech, 1.99) == [(0.4, 1.99)]
+    let heard = Word { text: "once", start: 0.0, end: 0.36, joins_previous: false }
+    assert unheard([heard], speech, 1.99) == [(0.4, 1.99)]
 }
 
 test "unheard drops a gap filled by a retry" {
-    let speech = Vec.filled<bool>(SKIPPED, true)
-    assert unheard([], speech[..SKIPPED - 1], 1.36) == []
+    let speech = Vec.filled<bool>(SKIPPED_FRAMES, true)
+    assert unheard([], speech[..SKIPPED_FRAMES - 1], 1.36) == []
     assert unheard([], speech, 1.4) == [(0.0, 1.4)]
     assert unheard([word("recovered")], speech, 1.4) == []
 }
 
 test "times are printed with three decimals at most and stay in order" {
-    let ws = [Word { text: "one", start: 0.1 + 0.2, end: 2.4 + 0.36, join: false }, Word { text: "two", start: 2.4 + 0.36, end: 3.0004375, join: false }]
-    let o = Options { format: "verbose_json", lang: "en", words: true }
-    let .Text(s) = render(ws, o, 3.0004375, tinyasr.langs.Lang.new("en"), [(2.4 + 0.36, 3.0004375)]).body else { assert false; return }
-    assert s.contains("\"duration\":3,") || s.contains("\"duration\":3.0,")
-    assert std.text.split(s, "\"start\":0.3,").len() == 3
-    assert std.text.split(s, "\"start\":2.76,").len() == 3
-    assert s.contains("\"end\":2.76}")
-    assert !s.contains("0000") && !s.contains("4375")
+    let words = [Word { text: "one", start: 0.1 + 0.2, end: 2.4 + 0.36, joins_previous: false }, Word { text: "two", start: 2.4 + 0.36, end: 3.0004375, joins_previous: false }]
+    let options = Options { format: "verbose_json", lang: "en", words: true }
+    let .Text(printed) = render(words, options, 3.0004375, tinyasr.langs.Lang.new("en"), [(2.4 + 0.36, 3.0004375)]).body else { assert false; return }
+    assert printed.contains("\"duration\":3,") || printed.contains("\"duration\":3.0,")
+    assert std.text.split(printed, "\"start\":0.3,").len() == 3
+    assert std.text.split(printed, "\"start\":2.76,").len() == 3
+    assert printed.contains("\"end\":2.76}")
+    assert !printed.contains("0000") && !printed.contains("4375")
 }

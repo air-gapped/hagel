@@ -5,142 +5,142 @@ namespace tinyasr_converter
 /// into the other two. Integers and their scales have the same panel order.
 struct Banks { index: Vec<u8>, values: Vec<u8>, panels: Vec<u8> }
 
-fn string(mut b: Vec<u8>, s: str) {
-    b.push_u16_le(s.len().to_u16())
-    b.push_bytes(s)
+fn string(mut out: Vec<u8>, text: str) {
+    out.push_u16_le(text.len().to_u16())
+    out.push_bytes(text)
 }
 
-fn Banks.record(mut a: Banks, name: str, rows: u64, cols: u64, bits: u64, group: u64) {
-    string(mut a.index, name)
-    for n in [rows, cols, bits, group, a.panels.len(), a.values.len()] { a.index.push_u32_le(n.to_u32()) }
+fn Banks.record(mut banks: Banks, name: str, rows: u64, cols: u64, bits: u64, group: u64) {
+    string(mut banks.index, name)
+    for number in [rows, cols, bits, group, banks.panels.len(), banks.values.len()] { banks.index.push_u32_le(number.to_u32()) }
 }
 
-fn floats(mut b: Vec<u8>, x: [f32]) {
-    for v in x { b.push_u32_le(v.to_bits()) }
+fn floats(mut out: Vec<u8>, values: [f32]) {
+    for value in values { out.push_u32_le(value.to_bits()) }
 }
 
-fn Banks.vector(mut a: Banks, name: str, x: [f32]) {
-    if x.len() == 1 || name.ends_with("downsample.bias") || name.ends_with("downsample_output.bias") || name.ends_with("residual_scales") {
-        a.record(name, x.len(), 1, 1, 0)
-        floats(mut a.index, x)
+fn Banks.vector(mut banks: Banks, name: str, values: [f32]) {
+    if values.len() == 1 || name.ends_with("downsample.bias") || name.ends_with("downsample_output.bias") || name.ends_with("residual_scales") {
+        banks.record(name, values.len(), 1, 1, 0)
+        floats(mut banks.index, values)
         return
     }
-    a.record(name, x.len(), 1, 0, 0)
-    floats(mut a.values, x)
+    banks.record(name, values.len(), 1, 0, 0)
+    floats(mut banks.values, values)
 }
 
-fn Banks.matrix(mut a: Banks, name: str, weight: Weight) {
+fn Banks.matrix(mut banks: Banks, name: str, weight: Weight) {
     match weight {
-        .F32(p) => {
-            a.record(name, p.n, p.k, 32, 0)
-            a.values.push_bytes(p.data)
+        .F32(matrix) => {
+            banks.record(name, matrix.outputs, matrix.inputs, 32, 0)
+            banks.values.push_bytes(matrix.panels)
         }
-        .Int(q) => {
-            a.record(name, q.n, q.k, if q.small { 4 } else { 8 }, q.group)
-            a.panels.push_bytes(q.w)
-            floats(mut a.values, q.s)
+        .Int(matrix) => {
+            banks.record(name, matrix.outputs, matrix.inputs, if matrix.four_bit { 4 } else { 8 }, matrix.group)
+            banks.panels.push_bytes(matrix.weights)
+            floats(mut banks.values, matrix.scales)
         }
-        .Byte(q) => {
-            a.record(name, q.n, q.k, 8, 0)
-            a.panels.push_bytes(q.w)
-            floats(mut a.values, q.s)
+        .Byte(matrix) => {
+            banks.record(name, matrix.outputs, matrix.inputs, 8, 0)
+            banks.panels.push_bytes(matrix.weights)
+            floats(mut banks.values, matrix.scales)
         }
     }
 }
 
-fn arrange(w: Tensors, mut a: Banks, name: str) fails { tinyasr.tensors.Wrong } {
-    let .Some(t) = w.t.get_view_str(name) else { fail tinyasr.tensors.shape() }
-    let (n, k) = (t.rows, t.cols)
+fn arrange(model: Tensors, mut banks: Banks, name: str) fails { tinyasr.tensors.Wrong } {
+    let .Some(tensor) = model.tensors.get_view_str(name) else { fail tinyasr.tensors.shape() }
+    let (outputs, inputs) = (tensor.rows, tensor.cols)
     if name.starts_with("joiner.output_linear.") { return }
     if name.ends_with(".bypass_scale") && !name.ends_with(".bypass.bypass_scale") && !name.ends_with(".bypass_mid.bypass_scale") && !name.ends_with(".out_combiner.bypass_scale") { return }
     if name == "decoder.lstm.bias_ih_l0" { return }
     if name == "decoder.lstm.bias_hh_l0" {
-        let v = w.all(name)?
-        hagel.add(mut v, w.vec("decoder.lstm.bias_ih_l0", n * k)?)
-        a.vector(name, v)
+        let values = model.all(name)?
+        hagel.add(mut values, model.vec("decoder.lstm.bias_ih_l0", outputs * inputs)?)
+        banks.vector(name, values)
         return
     }
     if name == "decoder.embedding.weight" {
-        if t.bits != 8 || t.group != k { fail tinyasr.tensors.shape() }
-        a.record(name, n, k, 8, 1)
-        a.panels.push_bytes(w.file[t.at..t.at + n * k])
-        floats(mut a.values, t.scale)
+        if tensor.bits != 8 || tensor.group != inputs { fail tinyasr.tensors.shape() }
+        banks.record(name, outputs, inputs, 8, 1)
+        banks.panels.push_bytes(model.file[tensor.at..tensor.at + outputs * inputs])
+        floats(mut banks.values, tensor.scales)
     } else if name == "decoder.conv.weight" {
-        if n % 4 != 0 || k % 4 != 0 { fail tinyasr.tensors.shape() }
-        a.vector(name, tinyasr.model.by_four(w.all(name)?, n, k / 4))
+        if outputs % 4 != 0 || inputs % 4 != 0 { fail tinyasr.tensors.shape() }
+        banks.vector(name, tinyasr.model.by_four(model.all(name)?, outputs, inputs / 4))
     } else if name.ends_with(".proj.weight") {
-        let v = w.all(name)?
-        a.matrix(name, .F32(tinyasr.linear.Packed.from_rows(v, n, k)))
-        a.matrix(name.replace(".proj.", ".back."), .F32(tinyasr.linear.Packed.from_cols_at(v, k, 0, n, k)))
+        let values = model.all(name)?
+        banks.matrix(name, .F32(tinyasr.linear.Packed.from_rows(values, outputs, inputs)))
+        banks.matrix(name.replace(".proj.", ".back."), .F32(tinyasr.linear.Packed.from_cols_at(values, inputs, 0, outputs, inputs)))
     } else if name == "encoder_embed.out.weight" {
-        if k != 128 * 19 { fail tinyasr.tensors.shape() }
-        let rows: Vec<u32> = []
-        for j in 0..n { rows.push(j.to_u32()) }
-        a.matrix(name, w.pack_picked("encoder_embed.out", rows, k, { p => (p % 128) * 19 + p / 128 })?.w)
+        if inputs != 128 * 19 { fail tinyasr.tensors.shape() }
+        let order: Vec<u32> = []
+        for row in 0..outputs { order.push(row.to_u32()) }
+        banks.matrix(name, model.pack_picked("encoder_embed.out", order, inputs, { input => (input % 128) * 19 + input / 128 })?.weights)
     } else if name.starts_with("encoder_embed.conv.") && name.ends_with(".weight") {
-        a.matrix(name, w.pack_conv(name[..name.len() - 7], n, k / 9)?.w)
+        banks.matrix(name, model.pack_conv(name[..name.len() - 7], outputs, inputs / 9)?.weights)
     } else if name.ends_with("depthwise_conv.weight") || name.ends_with(".causal_conv.weight") || name.ends_with(".chunkwise_conv.weight") {
-        a.vector(name, tinyasr.num.transpose(w.all(name)?, n, k))
+        banks.vector(name, tinyasr.num.transpose(model.all(name)?, outputs, inputs))
     } else if name.ends_with(".chunkwise_conv_scale") {
         let key = "${name[..name.len() - 20]}chunkwise_conv.weight"
-        let (d, taps) = w.size(key)?
-        let sides = w.vec(name, 2 * d * taps)?
-        let both = tinyasr.num.transpose(sides[..d * taps], d, taps)
-        both.append_copy(tinyasr.num.transpose(sides[d * taps..], d, taps))
-        a.vector(name, both)
-    } else if (name.ends_with(".weight") && !name.starts_with("lang_") && !name.ends_with(".rel_pos.weight") && name != "decoder.conv2_dw.weight") || name.ends_with("_l0") && k > 1 {
-        a.matrix(name, w.pack_rows(name, n, k)?.w)
+        let (channels, taps) = model.size(key)?
+        let sides = model.vec(name, 2 * channels * taps)?
+        let edges = tinyasr.num.transpose(sides[..channels * taps], channels, taps)
+        edges.append_copy(tinyasr.num.transpose(sides[channels * taps..], channels, taps))
+        banks.vector(name, edges)
+    } else if (name.ends_with(".weight") && !name.starts_with("lang_") && !name.ends_with(".rel_pos.weight") && name != "decoder.conv2_dw.weight") || name.ends_with("_l0") && inputs > 1 {
+        banks.matrix(name, model.pack_rows(name, outputs, inputs)?.weights)
     } else {
-        a.vector(name, w.all(name)?)
+        banks.vector(name, model.all(name)?)
     }
 }
 
-fn compile(w: Tensors) -> Banks fails { tinyasr.tensors.Wrong } {
-    let a = Banks { index: w.header.clone(), panels: Vec.new(), values: Vec.new() }
-    a.index.push_u32_le(w.pieces.len().to_u32())
-    for s in w.pieces { string(mut a.index, s) }
-    let n = w.settings.setting("n_langs", 1, 256)?
-    let langs = tinyasr.langs.load(w.settings, n)?
-    let shared = w.settings.setting("shared", 0, 1 << 16)?
-    let size = w.settings.setting("lang_size", 0, 1 << 16)?
-    let (_, d) = w.size("joiner.output_linear.weight")?
-    for k in 0..n {
-        let ids = tinyasr.model.allowed(langs, w.pieces, k, shared, size, (w.settings.maybe("first_block_all") ?? 1) != 0)
-        a.index.push_u32_le(ids.len().to_u32())
-        for id in ids { a.index.push_u32_le(id) }
-        let l = w.pack_picked("joiner.output_linear", ids, d, { p => p })?
-        a.matrix("output.$k.weight", l.w)
-        a.vector("output.$k.bias", l.b)
+fn compile(model: Tensors) -> Banks fails { tinyasr.tensors.Wrong } {
+    let banks = Banks { index: model.header.clone(), panels: Vec.new(), values: Vec.new() }
+    banks.index.push_u32_le(model.pieces.len().to_u32())
+    for piece in model.pieces { string(mut banks.index, piece) }
+    let languages = model.settings.setting("n_langs", 1, 256)?
+    let langs = tinyasr.langs.load(model.settings, languages)?
+    let shared = model.settings.setting("shared", 0, 1 << 16)?
+    let block_size = model.settings.setting("lang_size", 0, 1 << 16)?
+    let (_, width) = model.size("joiner.output_linear.weight")?
+    for language in 0..languages {
+        let ids = tinyasr.model.allowed(langs, model.pieces, language, shared, block_size, (model.settings.maybe("first_block_all") ?? 1) != 0)
+        banks.index.push_u32_le(ids.len().to_u32())
+        for id in ids { banks.index.push_u32_le(id) }
+        let layer = model.pack_picked("joiner.output_linear", ids, width, { input => input })?
+        banks.matrix("output.$language.weight", layer.weights)
+        banks.vector("output.$language.bias", layer.bias)
     }
-    for name in w.names { arrange(w, mut a, name)? }
-    a.index.push_u32_le(std.hash.crc32(a.index))
-    a
+    for name in model.names { arrange(model, mut banks, name)? }
+    banks.index.push_u32_le(std.hash.crc32(banks.index))
+    banks
 }
 
-fn write_name(mut b: Vec<u8>, name: str) {
-    b.push_u64_le(name.len())
-    b.push_bytes(name)
+fn write_name(mut out: Vec<u8>, name: str) {
+    out.push_u64_le(name.len())
+    out.push_bytes(name)
 }
 
-fn tensor(mut h: Vec<u8>, name: str, bytes: u64, kind: u32, mut at: u64) {
-    write_name(mut h, name)
-    h.push_u32_le(1)
-    h.push_u64_le(if kind == 0 { bytes / 4 } else { bytes })
-    h.push_u32_le(kind)
-    h.push_u64_le(at)
-    at += (bytes + 31) / 32 * 32
+fn tensor(mut header: Vec<u8>, name: str, bytes: u64, kind: u32, mut offset: u64) {
+    write_name(mut header, name)
+    header.push_u32_le(1)
+    header.push_u64_le(if kind == 0 { bytes / 4 } else { bytes })
+    header.push_u32_le(kind)
+    header.push_u64_le(offset)
+    offset += (bytes + 31) / 32 * 32
 }
 
-fn emit(b: [u8]) needs { std.sys.Stdio } fails { std.sys.IoError } {
-    std.sys.Stdio.write_out(b)?
+fn emit(bytes: [u8]) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(bytes)?
     let zeros = [0u8; 32]
-    std.sys.Stdio.write_out(zeros[..(32 - b.len() % 32) % 32])?
+    std.sys.Stdio.write_out(zeros[..(32 - bytes.len() % 32) % 32])?
 }
 
 /// Fixed order, including the preferred recognizer for duplicate codes.
 pub fn main() fails { std.sys.IoError, tinyasr.tensors.Wrong } {
     provide { std.sys.Host } {
-        let dir = std.os.args()[0].clone()
+        let folder = std.os.args()[0].clone()
         let files = [
             "en-es-it-pt",
             "fa",
@@ -181,34 +181,34 @@ pub fn main() fails { std.sys.IoError, tinyasr.tensors.Wrong } {
             "yue",
             "zh",
         ]
-        let h: Vec<u8> = b"GGUF"
-        h.push_u32_le(3)
-        h.push_u64_le(3 * files.len())
-        h.push_u64_le(1)
-        write_name(mut h, "general.architecture")
-        h.push_u32_le(8)
-        write_name(mut h, "tinyasr")
-        let at = 0u64
-        let all: Vec<Banks> = []
+        let header: Vec<u8> = b"GGUF"
+        header.push_u32_le(3)
+        header.push_u64_le(3 * files.len())
+        header.push_u64_le(1)
+        write_name(mut header, "general.architecture")
+        header.push_u32_le(8)
+        write_name(mut header, "tinyasr")
+        let offset = 0u64
+        let recognizers: Vec<Banks> = []
         for name in files {
-            let b = std.sys.Fs.read("$dir/$name.tzf")?
-            let a = compile(Tensors.parse(b)?) catch { tinyasr.tensors.Wrong { why } => fail tinyasr.tensors.Wrong { why: "$name: $why" } }
-            tensor(mut h, "$name.index", a.index.len(), 24, mut at)
-            tensor(mut h, "$name.values", a.values.len(), 0, mut at)
-            tensor(mut h, "$name.panels", a.panels.len(), 24, mut at)
-            all.push(a)
+            let file = std.sys.Fs.read("$folder/$name.tzf")?
+            let banks = compile(Tensors.parse(file)?) catch { tinyasr.tensors.Wrong { why } => fail tinyasr.tensors.Wrong { why: "$name: $why" } }
+            tensor(mut header, "$name.index", banks.index.len(), 24, mut offset)
+            tensor(mut header, "$name.values", banks.values.len(), 0, mut offset)
+            tensor(mut header, "$name.panels", banks.panels.len(), 24, mut offset)
+            recognizers.push(banks)
         }
-        emit(h)?
-        for a in all { emit(a.index)?; emit(a.values)?; emit(a.panels)? }
+        emit(header)?
+        for banks in recognizers { emit(banks.index)?; emit(banks.values)?; emit(banks.panels)? }
     }
 }
 
 /// Chunk length and left context are retained for incremental decoding.
 /// Vocabulary partitioning and letter restrictions have already selected the output rows.
-fn needed(k: str) -> bool {
-    if k == "n_langs" || k == "context" || k == "dec_conv2_k" || k == "arch" || k == "n_stacks" || k == "pos_dim" || k == "output_downsampling_factor" || k == "chunk" || k == "left_context" { return true }
+fn needed(name: str) -> bool {
+    if name == "n_langs" || name == "context" || name == "dec_conv2_k" || name == "arch" || name == "n_stacks" || name == "pos_dim" || name == "output_downsampling_factor" || name == "chunk" || name == "left_context" { return true }
     for prefix in ["lang.", "encoder_dim.", "num_encoder_layers.", "downsampling_factor.", "num_heads.", "query_head_dim.", "value_head_dim.", "pos_head_dim.", "cnn_module_kernel."] {
-        if k.starts_with(prefix) { return true }
+        if name.starts_with(prefix) { return true }
     }
     false
 }

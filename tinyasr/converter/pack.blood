@@ -2,125 +2,125 @@
 //! The converter packs one panel of sixteen outputs at a time.
 namespace tinyasr_converter
 
-const NR: u64 = 16
+const PANEL_WIDTH: u64 = 16
 /// Integer weights with one scale per `group` weights of a row, in panels of 16 outputs. A 64 byte
 /// step holds 16 outputs x 4 weights (bytes, plus 128), or 16 outputs x 8 weights (4 bits each,
 /// plus 8: the first four in the low halves, the others in the high ones).
 struct Quant {
-    n: u64
-    k: u64
+    outputs: u64
+    inputs: u64
     group: u64
-    small: bool
-    w: Vec<u8>
-    s: Vec<f32>
+    four_bit: bool
+    weights: Vec<u8>
+    scales: Vec<f32>
 }
 
 /// Which weight of a group is byte `c` of its word `w`. Activations are packed eight floats at a
 /// time, so inside each whole run of 32 the bytes of a word are 8 apart.
 @inline(always)
-fn place_of(w: u64, c: u64, group: u64) -> u64 {
-    let b = w / 8 * 32
-    if b + 32 <= group { b + c * 8 + w % 8 } else { w * 4 + c }
+fn place_of(word: u64, byte: u64, group: u64) -> u64 {
+    let run = word / 8 * 32
+    if run + 32 <= group { run + byte * 8 + word % 8 } else { word * 4 + byte }
 }
 
 /// `code(j, p)`: the weight of input p for output j, in -8..8 or -128..128; `scale(j, g)`: of its
 /// group g.
-fn Quant.new(n: u64, k: u64, group: u64, small: bool, code: (u64, u64) -> i32, scale: (u64, u64) -> f32) -> Quant {
-    let np = (n + NR - 1) / NR
-    let ng = k / group
-    let step: u64 = if small { 8 } else { 4 }
-    let w = Vec.filled<u8>(np * (k / step) * 64, if small { 0x88 } else { 0x80 })
-    let s = Vec.filled<f32>(np * ng * NR, 0.0)
-    for j in 0..n {
-        let jp = j / NR
-        let l = j % NR
-        for g in 0..ng {
-            s[(jp * ng + g) * NR + l] = scale(j, g)
+fn Quant.new(outputs: u64, inputs: u64, group: u64, four_bit: bool, code: (u64, u64) -> i32, scale: (u64, u64) -> f32) -> Quant {
+    let panels = (outputs + PANEL_WIDTH - 1) / PANEL_WIDTH
+    let groups = inputs / group
+    let weights_per_step: u64 = if four_bit { 8 } else { 4 }
+    let weights = Vec.filled<u8>(panels * (inputs / weights_per_step) * 64, if four_bit { 0x88 } else { 0x80 })
+    let scales = Vec.filled<f32>(panels * groups * PANEL_WIDTH, 0.0)
+    for output in 0..outputs {
+        let panel = output / PANEL_WIDTH
+        let lane = output % PANEL_WIDTH
+        for group_index in 0..groups {
+            scales[(panel * groups + group_index) * PANEL_WIDTH + lane] = scale(output, group_index)
             for word in 0..group / 4 {
-                for c in 0..4 {
-                    let v = code(j, g * group + place_of(word, c, group))
-                    let ww = g * group / 4 + word
-                    if small {
-                        let at = (jp * (k / 8) + ww / 2) * 64 + l * 4 + c
-                        let old = w[at]
-                        let u = (v + 8).to_u8()
-                        w[at] = if ww % 2 == 0 { (old & 0xf0) | u } else { (old & 0x0f) | (u << 4) }
+                for byte in 0..4 {
+                    let weight = code(output, group_index * group + place_of(word, byte, group))
+                    let row_word = group_index * group / 4 + word
+                    if four_bit {
+                        let byte_at = (panel * (inputs / 8) + row_word / 2) * 64 + lane * 4 + byte
+                        let before = weights[byte_at]
+                        let shifted = (weight + 8).to_u8()
+                        weights[byte_at] = if row_word % 2 == 0 { (before & 0xf0) | shifted } else { (before & 0x0f) | (shifted << 4) }
                     } else {
-                        w[(jp * (k / 4) + ww) * 64 + l * 4 + c] = (v + 128).to_u8()
+                        weights[(panel * (inputs / 4) + row_word) * 64 + lane * 4 + byte] = (weight + 128).to_u8()
                     }
                 }
             }
         }
     }
-    Quant { n, k, group, small, w, s }
+    Quant { outputs, inputs, group, four_bit, weights, scales }
 }
 
 /// The same from the bytes of a file, row after row, when every group is whole runs of 32: there the
 /// four weights of a word are 4 bytes apart (4 bits) or 8 (bytes), and only change places.
-fn Quant.from_rows(n: u64, k: u64, group: u64, small: bool, rows: [u8], scale: [f32]) -> Quant {
-    let np = (n + NR - 1) / NR
-    let ng = k / group
+fn Quant.from_rows(outputs: u64, inputs: u64, group: u64, four_bit: bool, rows: [u8], row_scales: [f32]) -> Quant {
+    let panels = (outputs + PANEL_WIDTH - 1) / PANEL_WIDTH
+    let groups = inputs / group
     // bytes of a row, and of a run
-    let long = if small { k / 2 } else { k }
-    let run = if small { 16u64 } else { 32 }
-    let w = Vec.filled<u8>(np * long * NR, if small { 0x88 } else { 0x80 })
-    let s = Vec.filled<f32>(np * ng * NR, 0.0)
-    for j in 0..n { for g in 0..ng { s[(j / NR * ng + g) * NR + j % NR] = scale[j * ng + g] } }
-    for j in 0..n {
-        let row = rows[j * long..(j + 1) * long]
-        let first = j / NR * long * NR + j % NR * 4
-        for at in 0..k / 32 {
-            let to = first + at * run * NR
-            if small { turn16(row, at * 16, mut w, to) } else { turn32(row, at * 32, mut w, to) }
+    let row_bytes = if four_bit { inputs / 2 } else { inputs }
+    let run_bytes = if four_bit { 16u64 } else { 32 }
+    let weights = Vec.filled<u8>(panels * row_bytes * PANEL_WIDTH, if four_bit { 0x88 } else { 0x80 })
+    let scales = Vec.filled<f32>(panels * groups * PANEL_WIDTH, 0.0)
+    for output in 0..outputs { for group_index in 0..groups { scales[(output / PANEL_WIDTH * groups + group_index) * PANEL_WIDTH + output % PANEL_WIDTH] = row_scales[output * groups + group_index] } }
+    for output in 0..outputs {
+        let row = rows[output * row_bytes..(output + 1) * row_bytes]
+        let output_at = output / PANEL_WIDTH * row_bytes * PANEL_WIDTH + output % PANEL_WIDTH * 4
+        for run_index in 0..inputs / 32 {
+            let step_at = output_at + run_index * run_bytes * PANEL_WIDTH
+            if four_bit { turn16(row, run_index * 16, mut weights, step_at) } else { turn32(row, run_index * 32, mut weights, step_at) }
         }
     }
-    Quant { n, k, group, small, w, s }
+    Quant { outputs, inputs, group, four_bit, weights, scales }
 }
 
 /// 16 bytes of `x`, those 4 apart side by side, to four steps of `w`.
 @inline(always)
-fn turn16(x: [u8], at: u64, mut w: [u8], to: u64) {
-    let by4 = std.simd.u8x16.from_array([0u8, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15])
-    let t: [u8; 16] = [0u8; 16]
-    std.simd.u8x16.swizzle(std.simd.u8x16.load(x, at), by4).store(mut t, 0)
-    for i in 0..4 { std.bytes.store_u32_le_slice(mut w, to + i * 64, std.bytes.load_u32_le(t, i * 4)) }
+fn turn16(row: [u8], at: u64, mut weights: [u8], step_at: u64) {
+    let order = std.simd.u8x16.from_array([0u8, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15])
+    let turned: [u8; 16] = [0u8; 16]
+    std.simd.u8x16.swizzle(std.simd.u8x16.load(row, at), order).store(mut turned, 0)
+    for step in 0..4 { std.bytes.store_u32_le_slice(mut weights, step_at + step * 64, std.bytes.load_u32_le(turned, step * 4)) }
 }
 
 /// 32 bytes, those 8 apart side by side, plus 128, to eight steps.
 @inline(always)
-fn turn32(x: [u8], at: u64, mut w: [u8], to: u64) {
-    let by8 = std.simd.u8x16.from_array([0u8, 8, 1, 9, 2, 10, 3, 11, 4, 12, 5, 13, 6, 14, 7, 15])
-    let more = std.simd.u8x16.splat(128)
-    let a: [u8; 16] = [0u8; 16]
-    let b: [u8; 16] = [0u8; 16]
-    (std.simd.u8x16.swizzle(std.simd.u8x16.load(x, at), by8) ^ more).store(mut a, 0)
-    (std.simd.u8x16.swizzle(std.simd.u8x16.load(x, at + 16), by8) ^ more).store(mut b, 0)
-    for i in 0..8 { std.bytes.store_u32_le_slice(mut w, to + i * 64, std.bytes.load_u16_le(a, i * 2).to_u32() | (std.bytes.load_u16_le(b, i * 2).to_u32() << 16)) }
+fn turn32(row: [u8], at: u64, mut weights: [u8], step_at: u64) {
+    let order = std.simd.u8x16.from_array([0u8, 8, 1, 9, 2, 10, 3, 11, 4, 12, 5, 13, 6, 14, 7, 15])
+    let sign_flip = std.simd.u8x16.splat(128)
+    let first: [u8; 16] = [0u8; 16]
+    let second: [u8; 16] = [0u8; 16]
+    (std.simd.u8x16.swizzle(std.simd.u8x16.load(row, at), order) ^ sign_flip).store(mut first, 0)
+    (std.simd.u8x16.swizzle(std.simd.u8x16.load(row, at + 16), order) ^ sign_flip).store(mut second, 0)
+    for step in 0..8 { std.bytes.store_u32_le_slice(mut weights, step_at + step * 64, std.bytes.load_u16_le(first, step * 2).to_u32() | (std.bytes.load_u16_le(second, step * 2).to_u32() << 16)) }
 }
 
 /// Byte weights with one scale per output, in panels of 16 outputs. The scale is applied to the
 /// sum for a few rows (decoding), to the weights for many.
 struct QuantF {
-    n: u64
-    k: u64
-    w: Vec<u8>
-    s: Vec<f32>
+    outputs: u64
+    inputs: u64
+    weights: Vec<u8>
+    scales: Vec<f32>
 }
 
 /// The same from the bytes of a file, row after row: output j is its row `rows[j]`, input p its column
 /// `cols[p]`.
 fn QuantF.from_rows(file: [u8], rows: [u32], cols: [u64], scale: u64 -> f32) -> QuantF {
-    let n = rows.len()
-    let k = cols.len()
-    let w = Vec.filled<u8>((n + NR - 1) / NR * k * NR, 0)
-    let s = Vec.filled<f32>((n + NR - 1) / NR * NR, 0.0)
-    for j in 0..n {
-        let at = j / NR * k * NR + j % NR
-        let row = file[rows[j].to_u64() * k..(rows[j].to_u64() + 1) * k]
-        for p in 0..k { w[at + p * NR] = row[cols[p]] }
-        s[j] = scale(j)
+    let outputs = rows.len()
+    let inputs = cols.len()
+    let weights = Vec.filled<u8>((outputs + PANEL_WIDTH - 1) / PANEL_WIDTH * inputs * PANEL_WIDTH, 0)
+    let scales = Vec.filled<f32>((outputs + PANEL_WIDTH - 1) / PANEL_WIDTH * PANEL_WIDTH, 0.0)
+    for output in 0..outputs {
+        let output_at = output / PANEL_WIDTH * inputs * PANEL_WIDTH + output % PANEL_WIDTH
+        let row = file[rows[output].to_u64() * inputs..(rows[output].to_u64() + 1) * inputs]
+        for input in 0..inputs { weights[output_at + input * PANEL_WIDTH] = row[cols[input]] }
+        scales[output] = scale(output)
     }
-    QuantF { n, k, w, s }
+    QuantF { outputs, inputs, weights, scales }
 }
 
 enum Weight {
@@ -130,7 +130,7 @@ enum Weight {
 }
 
 struct Linear {
-    w: Weight
+    weights: Weight
     /// Empty: no bias.
-    b: Vec<f32>
+    bias: Vec<f32>
 }
