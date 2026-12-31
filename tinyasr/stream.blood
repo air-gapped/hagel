@@ -13,7 +13,7 @@ pub fn SentenceFeed.take_finished_sentences(mut feed: SentenceFeed, words: [Word
         open_quotes = tinyasr.text.open_quotes_after(words[index].text, open_quotes)
         if open_quotes > 0 { continue }
         if index + 1 < words.len() { last_cut_outside_quotes = index + 1 }
-        if tinyasr.text.ends_sentence(words[index].text, lang) { feed.push_text_up_to(words, index + 1, lang, mut sentences) }
+        if words[index].ends_sentence(lang) { feed.push_text_up_to(words, index + 1, lang, mut sentences) }
     }
     if sentences.len() > 0 || feed.words_sent == words.len() { return sentences }
     let quote_stays_open = words[words.len() - 1].end_seconds - words[feed.words_sent].start_seconds > MAX_WAIT_FOR_CLOSING_QUOTE_SECONDS

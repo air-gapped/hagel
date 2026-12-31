@@ -1,0 +1,62 @@
+namespace tinyasr
+
+test "a sentence ends once, with the mark of its own script" {
+    provide { std.sys.Host, std.os.Libc } {
+        let file = std.sys.Fs.open("models/tinyasr.gguf", .Read)?
+        defer std.sys.close_quiet(move file)
+        let maps = hagel.open_map_for_each_worker(file, 1)?
+        defer hagel.close_maps(move maps)
+        let engine = open_engine(maps[0].view_of())?
+        for (code, heard, finished) in [
+            ("hy", "Խմբերով։", "Խմբերով։"), ("hy", "Խմբերով", "Խմբերով։"), ("hy", "Խմբերով:", "Խմբերով։"),
+            ("th", "นี้", "นี้"), ("th", "นี้.", "นี้."), ("th", "นี้,", "นี้,"), ("lo", "ນີ້", "ນີ້"),
+            ("ta", "தொடரும்.", "தொடரும்."), ("te", "ఉంది", "ఉంది."), ("sv", "hus'", "Hus'."), ("ja", "終わり", "終わり。"),
+        ] { assert finished_text([word(heard)], writing_rules(engine, code)).0 == finished }
+        for code in ["ta", "te", "kn", "ml"] {
+            let lang = writing_rules(engine, code)
+            for (heard, kept) in [("വനം.'", "വനം."), ("വനം.'.", "വനം."), ("വനം?'", "വനം?"), ("വനം'", "വനം'"), ("വനം'.", "വനം'."), ("'വനം", "'വനം"), (".'വനം", ".'വനം"), ("", "")] {
+                assert tinyasr.text.without_apostrophe_after_sentence(heard, lang) == kept
+            }
+        }
+        assert tinyasr.text.without_apostrophe_after_sentence("rock.'", writing_rules(engine, "en")) == "rock.'"
+    }
+}
+
+test "a long pause in Thai ends a sentence without a mark, for the stream and the subtitles" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let file = std.sys.Fs.open("models/tinyasr.gguf", .Read)?
+        defer std.sys.close_quiet(move file)
+        let maps = hagel.open_map_for_each_worker(file, 1)?
+        defer hagel.close_maps(move maps)
+        let model = maps[0].view_of()
+        let engine = open_engine(model)?
+        let lang = writing_rules(engine, "th")
+        let (spoken_frames, quiet_frames) = (250u64, 100u64)
+        let voice = hagel.read_sound(clip("tinyasr/speech/zh.flac")?, 60, 60)?[..spoken_frames * FRAME_SAMPLES].to_vec()
+        let sound = voice.clone()
+        for _ in 0..quiet_frames * FRAME_SAMPLES { sound.push(0.0) }
+        for sample in voice { sound.push(sample) }
+        let speech = Vec.filled<bool>(2 * spoken_frames + quiet_frames, true)
+        for frame in spoken_frames..spoken_frames + quiet_frames { speech[frame] = false }
+        let words = hear(engine, model, sound, speech, "th", { => false })
+        let before_pause = words.find_index({ heard => heard.before_long_pause }) ?? { assert false; return }
+        assert before_pause + 1 < words.len()
+        assert !tinyasr.text.ends_sentence(words[before_pause].text, lang)
+        let feed = SentenceFeed {}
+        let first_sentence = finished_text(words[..before_pause + 1], lang).0
+        assert feed.take_finished_sentences(words[..before_pause + 2], lang) == [first_sentence]
+    }
+}
+
+test "a long pause cuts a subtitle where the language writes no full stop" {
+    let lang = tinyasr.langs.Lang { full_stop: "", ..tinyasr.langs.Lang.new("th") }
+    let words: Vec<Word> = []
+    for i in 0..8u64 { words.push(Word { text: "คำ", start_seconds: i.to_f64(), end_seconds: i.to_f64() + 1.0, joins_previous: false, before_long_pause: i == 4 }) }
+    let srt = transcription_answer(words, Options { format: "srt", language_code: "th" }, 8.0, lang)?.body
+    assert srt == "1\n00:00:00,000 --> 00:00:05,000\nคำ คำ คำ คำ คำ\n\n2\n00:00:05,000 --> 00:00:08,000\nคำ คำ คำ\n\n"
+}
+
+test "only the last part of a split word stands before the pause" {
+    let spoken = tinyasr.text.Word { text: "你好。", first_token_seconds: 0.0, last_sound_seconds: 0.4, token_bytes_and_seconds: [(0u64, 0.0f64)], joins_previous: false, before_long_pause: true }
+    assert tinyasr.text.split_into_units([spoken], .Characters).map({ part => (part.text.clone(), part.before_long_pause) }) == [("你", false), ("好。", true)]
+}

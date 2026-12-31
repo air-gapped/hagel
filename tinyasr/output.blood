@@ -45,7 +45,7 @@ priv fn answer_in_format(words: [Word], options: Options, duration: f64, lang: t
         if next < words.len() {
             let cut = next
             while cut > first && words[cut - 1].end_seconds - start >= EARLIEST_SENTENCE_CUT_SECONDS {
-                if tinyasr.text.ends_sentence(words[cut - 1].text, lang) { next = cut; break }
+                if words[cut - 1].ends_sentence(lang) { next = cut; break }
                 cut -= 1
             }
         }

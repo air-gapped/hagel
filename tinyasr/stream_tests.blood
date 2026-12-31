@@ -11,6 +11,7 @@ priv fn spoken_words(texts: [str]) -> Vec<Word> {
 
 test "whatever the words and the pieces, the sentences sent make up the ordinary text" (seed: u64, mut tape: std.Tape) {
     let lang = tinyasr.langs.Lang.new("sv")
+    if seed % 2 == 1 { lang.full_stop = "" }
     let choices = ["hej", "nu,", "slut.", "va?", "«ord", "ord»", "«ja»", "»", "3.", "så:"]
     let words: Vec<Word> = []
     let feed = SentenceFeed {}
@@ -18,7 +19,7 @@ test "whatever the words and the pieces, the sentences sent make up the ordinary
     for _ in 0..1 + tape.pick(6) {
         for _ in 0..tape.pick(8) {
             let start_seconds = words.len().to_f64()
-            words.push(Word { text: choices[tape.pick(choices.len())].clone(), start_seconds, end_seconds: start_seconds + 0.5, joins_previous: tape.pick(4) == 0 })
+            words.push(Word { text: choices[tape.pick(choices.len())].clone(), start_seconds, end_seconds: start_seconds + 0.5, joins_previous: tape.pick(4) == 0, before_long_pause: lang.full_stop == "" && tape.pick(5) == 0 })
         }
         for sentence in feed.take_finished_sentences(words, lang) { sent.push(sentence) }
     }

@@ -8,8 +8,10 @@ priv const WRITING_DELAY_SECONDS: f64 = 0.32
 pub const FRAME_SECONDS: f64 = 0.04
 priv const CLOSED_GAP_FRAMES: i64 = 3
 priv const OPENING_MARKS: str = "«“「『《(（\""
+priv const SENTENCE_MARKS: str = ".?!…។؟"
 priv const OPEN_QUOTE: u32 = 0xAB
 priv const CLOSE_QUOTE: u32 = 0xBB
+priv const APOSTROPHE: u32 = 0x27
 priv const FIRST_CJK: u32 = 0x2E80
 priv const FIRST_KHMER: u32 = 0x1780
 priv const LAST_KHMER: u32 = 0x17FF
@@ -27,6 +29,7 @@ pub struct Word {
     pub last_sound_seconds: f64,
     pub token_bytes_and_seconds: Vec<(u64, f64)>,
     pub joins_previous: bool,
+    pub before_long_pause: bool = false,
 }
 
 priv fn is_letter(scalar: u32) -> bool { std.text.is_alphabetic(std.text.Char(scalar)) }
@@ -100,7 +103,7 @@ priv fn cut_and_time(word: Word, scalars: [u32], cuts: [(u64, u64)], mut out: Ve
         for i in from..to { text.push(std.text.from_scalar(scalars[i])) }
         let first_token_seconds = word.seconds_at_byte(byte_offsets[from])
         let last_sound_seconds = word.seconds_at_byte(byte_offsets[to - 1])
-        out.push(Word { text, first_token_seconds, last_sound_seconds, token_bytes_and_seconds: [(0u64, first_token_seconds)].to_vec(), joins_previous: index > 0 || word.joins_previous })
+        out.push(Word { text, first_token_seconds, last_sound_seconds, token_bytes_and_seconds: [(0u64, first_token_seconds)].to_vec(), joins_previous: index > 0 || word.joins_previous, before_long_pause: word.before_long_pause && index + 1 == cuts.len() })
     }
 }
 
@@ -221,7 +224,7 @@ pub fn ends_sentence(word: str, lang: tinyasr.langs.Lang) -> bool {
     let letters = scalars(word)
     let count = letters.len()
     if count > 0 && contains_scalar("\"»", letters[count - 1]) { count -= 1 }
-    count > 0 && (contains_scalar(".?!…។؟", letters[count - 1]) || contains_scalar(lang.sentence_ends, letters[count - 1]))
+    count > 0 && (contains_scalar(SENTENCE_MARKS, letters[count - 1]) || contains_scalar(lang.sentence_ends, letters[count - 1]))
 }
 
 pub fn localize_quotes(word: str, lang: tinyasr.langs.Lang) -> str {
@@ -229,7 +232,25 @@ pub fn localize_quotes(word: str, lang: tinyasr.langs.Lang) -> str {
     word.replace("«", lang.open_quote).replace("»", lang.close_quote)
 }
 
-pub fn strip_trailing_marks(word: str, lang: tinyasr.langs.Lang) -> str { strip_last(word, { scalar => contains_scalar(",;:—–-،؛", scalar) || contains_scalar(lang.trailing_marks, scalar) }) }
+priv fn strip_trailing_marks(word: str, lang: tinyasr.langs.Lang) -> str { strip_last(word, { scalar => contains_scalar(",;:—–-،؛", scalar) || contains_scalar(lang.trailing_marks, scalar) }) }
+
+pub fn with_sentence_closed(word: str, lang: tinyasr.langs.Lang) -> str {
+    if lang.full_stop == "" || ends_sentence(word, lang) { return word.clone() }
+    "${strip_trailing_marks(word, lang)}${lang.full_stop}"
+}
+
+pub fn Word.close_at_long_pause(mut word: Word, lang: tinyasr.langs.Lang) {
+    word.text = with_sentence_closed(word.text, lang)
+    word.before_long_pause = true
+}
+
+pub fn without_apostrophe_after_sentence(word: str, lang: tinyasr.langs.Lang) -> str {
+    let before_marks = strip_last(word, { scalar => scalar == APOSTROPHE || contains_scalar(SENTENCE_MARKS, scalar) })
+    let marks = word[before_marks.len()..]
+    let apostrophe_at = marks.find("'") ?? 0
+    if !lang.writes_apostrophe_after_sentence || apostrophe_at == 0 { return word.clone() }
+    "$before_marks${marks[..apostrophe_at]}"
+}
 
 pub fn capitalized(word: str) -> str {
     let at: u64 = 0
