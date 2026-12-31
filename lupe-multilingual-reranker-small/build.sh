@@ -8,8 +8,8 @@ test_model=models/$(blood_string MODEL_FILE serve.blood)
 # For scripts/models.sh, a line for each file: SUM FILE ADDRESS
 model_sources() {
     ! has_sum "$(blood_string MODEL_SHA256 serve.blood)" "$test_model" || return 0
-    echo "$(blood_string MODEL_SHA converter/main.blood) models/fetched/lupe/model.safetensors $(at_revision model.safetensors)"
-    echo "$(blood_string TOKENS_SHA converter/main.blood) models/fetched/lupe/tokenizer.json $(at_revision tokenizer.json)"
+    echo "$(blood_string SOURCE_MODEL_SHA256 converter/main.blood) models/fetched/lupe/model.safetensors $(at_revision model.safetensors)"
+    echo "$(blood_string SOURCE_TOKENIZER_SHA256 converter/main.blood) models/fetched/lupe/tokenizer.json $(at_revision tokenizer.json)"
 }
 
 convert_model() {
