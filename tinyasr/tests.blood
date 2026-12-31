@@ -284,3 +284,14 @@ test "unheard drops a gap filled by a retry" {
     assert unheard([], speech, 1.4) == [(0.0, 1.4)]
     assert unheard([word("recovered")], speech, 1.4) == []
 }
+
+test "times are printed with three decimals at most and stay in order" {
+    let ws = [Word { text: "one", start: 0.1 + 0.2, end: 2.4 + 0.36, join: false }, Word { text: "two", start: 2.4 + 0.36, end: 3.0004375, join: false }]
+    let o = Options { format: "verbose_json", lang: "en", words: true }
+    let .Text(s) = render(ws, o, 3.0004375, tinyasr.langs.Lang.new("en"), [(2.4 + 0.36, 3.0004375)]).body else { assert false; return }
+    assert s.contains("\"duration\":3,") || s.contains("\"duration\":3.0,")
+    assert std.text.split(s, "\"start\":0.3,").len() == 3
+    assert std.text.split(s, "\"start\":2.76,").len() == 3
+    assert s.contains("\"end\":2.76}")
+    assert !s.contains("0000") && !s.contains("4375")
+}
