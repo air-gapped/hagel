@@ -1,13 +1,13 @@
 namespace embeddinggemma_2
 
-const MAX_VIDEO_PIXELS: u64 = 4096 * 2304
-const MAX_FILM_SECONDS: u64 = 7_200
-const MAX_FILM_FRAMES: u64 = 432_000
-const MAX_DECODE_PIXELS: u64 = 20_000_000_000
+pub const MAX_VIDEO_PIXELS: u64 = 4096 * 2304
+pub const MAX_FILM_SECONDS: u64 = 7_200
+pub const MAX_FILM_FRAMES: u64 = 432_000
+pub const MAX_DECODE_PIXELS: u64 = 20_000_000_000
 
-struct FilmIndex { absolute_seek: bool = false, disk: hagel.DiskFile = hagel.DiskFile {}, fetched_from: Option<hagel.OpenMedia> = .None, retry_spans: Vec<Vec<ByteSpan>> = [], size: (u32, u32), rotation_degrees: u64, codec: str, frames_to_decode: u64, seek_us: Vec<u64>, picked_pts: Vec<i64> = [], packet_count: u64 = 0, frame_count: u64, frames_per_second: f64, seconds: f64, picked_frames: Vec<u64> }
+pub struct FilmIndex { absolute_seek: bool = false, disk: hagel.DiskFile = hagel.DiskFile {}, fetched_from: Option<hagel.OpenMedia> = .None, retry_spans: Vec<Vec<ByteSpan>> = [], size: (u32, u32), rotation_degrees: u64, codec: str, frames_to_decode: u64, seek_us: Vec<u64>, picked_pts: Vec<i64> = [], packet_count: u64 = 0, frame_count: u64, frames_per_second: f64, seconds: f64, picked_frames: Vec<u64> }
 
-fn pick_frames(frame_count: u64, frames_per_second: f64, seconds: f64) -> Vec<u64> {
+pub fn pick_frames(frame_count: u64, frames_per_second: f64, seconds: f64) -> Vec<u64> {
     let whole_seconds = std.num.max(1u64, seconds.to_u64())
     let most_picks = embeddinggemma_2.parts.MAX_VIDEO_FRAMES
     let picked_frames: Vec<u64> = []
@@ -18,17 +18,17 @@ fn pick_frames(frame_count: u64, frames_per_second: f64, seconds: f64) -> Vec<u6
     picked_frames
 }
 
-const SIZE_IN_LARGE_HEADER: u64 = 1
-const REACHES_TO_END: u64 = 0
-const ENTRIES_AT: u64 = 8
-const VIDEO_HANDLER: u64 = 0x76696465
-const SAMPLE_KIND_AT: u64 = 12
-const SAMPLE_WIDTH_AT: u64 = 40
-const SAMPLE_HEIGHT_AT: u64 = 42
-const NORMAL_SPEED: u64 = 65536
-const EMPTY_EDIT: i64 = -1
+pub const SIZE_IN_LARGE_HEADER: u64 = 1
+pub const REACHES_TO_END: u64 = 0
+priv const ENTRIES_AT: u64 = 8
+priv const VIDEO_HANDLER: u64 = 0x76696465
+priv const SAMPLE_KIND_AT: u64 = 12
+priv const SAMPLE_WIDTH_AT: u64 = 40
+priv const SAMPLE_HEIGHT_AT: u64 = 42
+priv const NORMAL_SPEED: u64 = 65536
+priv const EMPTY_EDIT: i64 = -1
 
-priv fn big_endian(bytes: [u8], at: u64, width: u64 = 4) -> u64 fails { std.Malformed } {
+pub fn big_endian(bytes: [u8], at: u64, width: u64 = 4) -> u64 fails { std.Malformed } {
     if at > bytes.len() || width > bytes.len() - at { fail std.Malformed { at } }
     number_or_zero_past_end(bytes, at, width, true)
 }
@@ -72,7 +72,7 @@ priv fn ticks_per_second(header: [u8]) -> u64 fails { std.Malformed } {
     ticks
 }
 
-priv fn rotation_degrees(track: [u8]) -> u64 fails { std.Malformed } {
+pub fn rotation_degrees(track: [u8]) -> u64 fails { std.Malformed } {
     let header = child_box(track, b"tkhd")?
     let matrix_start = 40 + 12 * box_version(header)?
     let cosine = big_endian(header, matrix_start)?.to_i32()
@@ -181,11 +181,11 @@ priv fn presentation_and_key_times(table: [u8], sample_count: u64, mut plan: Fet
     (move times, move key_times, first_shown_to_last_end)
 }
 
-struct NeedsFfmpegList { reason: str = "ffmpeg could not find a readable video track. A cover picture alone is not a film. Send H.264 or H.265 in MP4 or JPEG frames.", keep_reason: bool = false }
+pub struct NeedsFfmpegList { reason: str = "ffmpeg could not find a readable video track. A cover picture alone is not a film. Send H.264 or H.265 in MP4 or JPEG frames.", keep_reason: bool = false }
 
-fn unsupported_mp4(reason: str) -> NeedsFfmpegList { NeedsFfmpegList { reason: reason.clone(), keep_reason: true } }
+pub fn unsupported_mp4(reason: str) -> NeedsFfmpegList { NeedsFfmpegList { reason: reason.clone(), keep_reason: true } }
 
-fn index_mp4_boxes(file: [u8], param: str, mut plan: FetchPlan) -> FilmIndex fails { hagel.Refusal, NeedsFfmpegList } {
+pub fn index_mp4_boxes(file: [u8], param: str, mut plan: FetchPlan) -> FilmIndex fails { hagel.Refusal, NeedsFfmpegList } {
     index_first_video_track(file, param, mut plan) catch {
         std.Malformed { .. } => fail unsupported_mp4("the MP4 index is broken or cut short")
         _ => ?
@@ -272,7 +272,7 @@ priv fn index_video_track(file: [u8], track_box: [u8], media_box: [u8], movie_ti
     FilmIndex { absolute_seek, size, rotation_degrees: rotation, codec: codec.clone(), frames_to_decode, seek_us, frame_count, frames_per_second, seconds, picked_frames }
 }
 
-@derive(Copy) struct Edit { start: i64, seconds: f64 }
+@derive(Copy) priv struct Edit { start: i64, seconds: f64 }
 
 priv fn read_only_edit(edits: [u8], movie_ticks_per_second: u64, too_long: str, param: str) -> Edit fails { std.Malformed, hagel.Refusal, NeedsFfmpegList } {
     let no_edit = Edit { start: -1, seconds: 0.0 }
@@ -315,7 +315,7 @@ priv fn codec_of(sample_kind: str) -> str fails { NeedsFfmpegList } {
     }
 }
 
-fn index_mp4(file: [u8], param: str) -> FilmIndex fails { hagel.Refusal, NeedsFfmpegList } {
+pub fn index_mp4(file: [u8], param: str) -> FilmIndex fails { hagel.Refusal, NeedsFfmpegList } {
     if file.len() < 8 || (file[4..8] != b"ftyp" && (child_box(file, b"moov") ?? file[..0]).len() == 0) {
         fail NeedsFfmpegList {}
     }
@@ -323,7 +323,7 @@ fn index_mp4(file: [u8], param: str) -> FilmIndex fails { hagel.Refusal, NeedsFf
     index_mp4_boxes(file, param, mut plan)?
 }
 
-fn FilmIndex.decode_pixels_within_limit(film_index: FilmIndex, param: str, prior_pixels: u64 = 0) -> u64 fails { hagel.Refusal } {
+pub fn FilmIndex.decode_pixels_within_limit(film_index: FilmIndex, param: str, prior_pixels: u64 = 0) -> u64 fails { hagel.Refusal } {
     let (width, height) = film_index.size
     let total_pixels = prior_pixels + width.to_u64() * height.to_u64() * film_index.frames_to_decode
     if total_pixels > MAX_DECODE_PIXELS {

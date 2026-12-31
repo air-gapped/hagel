@@ -2,14 +2,14 @@ namespace embeddinggemma_2
 
 // As a little-endian length this is larger than any file, so a program that ends in a length is never taken for one that ends in the mark.
 const MEDIA_MARK: str = "+picture"
-const LENGTH_BYTES: u64 = 8
+priv const LENGTH_BYTES: u64 = 8
 
 @derive(Copy, Eq, Show)
-struct ModelRange { start: u64, end: u64, media_offset_in_range: u64 }
+pub struct ModelRange { start: u64, end: u64, media_offset_in_range: u64 }
 
-const NO_MODEL: ModelRange = ModelRange { start: 0, end: 0, media_offset_in_range: 0 }
+pub const NO_MODEL: ModelRange = ModelRange { start: 0, end: 0, media_offset_in_range: 0 }
 
-fn find_model_range(program_file: [u8]) -> ModelRange {
+pub fn find_model_range(program_file: [u8]) -> ModelRange {
     if program_file.len() < MEDIA_MARK.len() { return NO_MODEL }
     let mark_start = program_file.len() - MEDIA_MARK.len()
     if program_file[mark_start..] != std.bytes.of_str(MEDIA_MARK) {
@@ -24,14 +24,14 @@ fn find_model_range(program_file: [u8]) -> ModelRange {
     ModelRange { start: models_end - media_model_bytes - text_model_bytes, end: models_end, media_offset_in_range: text_model_bytes }
 }
 
-fn model_bytes_in(map: std.ReadMap) -> [u8] from { map } {
+pub fn model_bytes_in(map: std.ReadMap) -> [u8] from { map } {
     let whole_file = map.view_of()
     if hagel.starts_as_gguf(whole_file) { return whole_file }
     let range = find_model_range(whole_file)
     whole_file[range.start..range.end]
 }
 
-fn print_embeddings(model_file: [u8], model: hagel.Model, tokenizer: Tokenizer, texts: [str]) needs { std.sys.Stdio, std.tasks.Tasks } {
+priv fn print_embeddings(model_file: [u8], model: hagel.Model, tokenizer: Tokenizer, texts: [str]) needs { std.sys.Stdio, std.tasks.Tasks } {
     for text in texts {
         let ids = tokenize(model_file, tokenizer, model, std.bytes.of_str(text))
         let start_ns = std.perf.now_ns()

@@ -146,7 +146,7 @@ fn serve_with_media_until_told_to_stop(started: std.sync.Channel<http.ServerHand
         std.sys.Fs.write(path, model_file)?
         move model
     }
-    let fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
+    let fd = std.sys.Fs.open(path, .Read)?
     defer std.sys.close_quiet(move fd)
     let workers = if ffmpeg != "" { 4u64 } else if origin == "" { 1u64 } else { 2u64 }
     let maps = hagel.open_map_for_each_worker(fd, workers)?
@@ -173,7 +173,7 @@ fn serve_with_media_until_told_to_stop(started: std.sync.Channel<http.ServerHand
     provide { http.SseHub.None, http.PipeLane.None, tls.Disabled, EmbeddingHandler(model, tokenizer, ffmpeg, "", -1, hagel.FetchConfig { allowed_hosts: origin.clone(), max_calls_fetching: max_calls_fetching(workers) }), EmbeddingCallClassifier(true) } { hagel.run_server(move server, signals, pool, free_maps, 0, model_file_bytes, facts, meters, traffic_lock, workers)? }
 }
 
-fn call_media_server(call: |u16| -> str, origin: str = "", ffmpeg: str = "") -> str needs { hagel.Decoder, LocalHost, hagel.LocalIO, hagel.MediaSource, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.Tasks, std.test.Asserts } {
+fn call_media_server(call: u16 -> str, origin: str = "", ffmpeg: str = "") -> str needs { hagel.Decoder, LocalHost, hagel.LocalIO, hagel.MediaSource, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.Tasks, std.test.Asserts } {
     let started = std.sync.Channel.new<http.ServerHandle>(1)
     defer started.close_drain({ move handle => handle.release() })
     let response = ""

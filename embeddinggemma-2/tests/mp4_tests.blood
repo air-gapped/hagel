@@ -35,7 +35,7 @@ test "MP4 caps the seconds before looking up frame numbers and can repeat frames
     assert pick_frames(3, 10.0, 0.3) == [0u64]
 }
 
-fn decode_from_start_as(path: str, file: [u8], film: FilmIndex, param: str, caller_is_gone: || -> bool, convert_rgb: |move Vec<u8>| -> Vec<u8>) -> Vec<Vec<u8>> needs { hagel.Decoder, LocalHost, hagel.MediaSource } fails { hagel.Refusal } {
+fn decode_from_start_as(path: str, file: [u8], film: FilmIndex, param: str, caller_is_gone: () -> bool, convert_rgb: (move Vec<u8>) -> Vec<u8>) -> Vec<Vec<u8>> needs { hagel.Decoder, LocalHost, hagel.MediaSource } fails { hagel.Refusal } {
     let ffmpeg = hagel.FfmpegChild {}
     if hagel.Decoder.open(mut ffmpeg, path, false) != 0 { fail hagel.Refusal.new("cannot open decoder", param) }
     defer hagel.Decoder.stop(mut ffmpeg)
@@ -45,7 +45,7 @@ fn decode_from_start_as(path: str, file: [u8], film: FilmIndex, param: str, call
     frames
 }
 
-fn decode_from_start(path: str, file: [u8], film: FilmIndex, param: str, caller_is_gone: || -> bool) -> Vec<Vec<u8>> needs { hagel.Decoder, LocalHost, hagel.MediaSource } fails { hagel.Refusal } {
+fn decode_from_start(path: str, file: [u8], film: FilmIndex, param: str, caller_is_gone: () -> bool) -> Vec<Vec<u8>> needs { hagel.Decoder, LocalHost, hagel.MediaSource } fails { hagel.Refusal } {
     decode_from_start_as(path, file, film, param, caller_is_gone, { move rgb => move rgb })?
 }
 

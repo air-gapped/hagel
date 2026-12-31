@@ -1,17 +1,17 @@
 namespace embeddinggemma_2
 
-layer VideoDecoder = { hagel.DecoderHost, hagel.Decoder.Ffmpeg, LocalHost, LocalIO, hagel.MediaSource.Refuse }
+pub layer VideoDecoder = { hagel.DecoderHost, hagel.Decoder.Ffmpeg, LocalHost, LocalIO, hagel.MediaSource.Refuse }
 
-const START_TIME_EXCEEDED: i32 = -3
-const MAX_FRAME_LIST_BYTES: u64 = 46 * 1024 * 1024
-const LIST_BUFFER_BYTES: u64 = 65536
+priv const START_TIME_EXCEEDED: i32 = -3
+priv const MAX_FRAME_LIST_BYTES: u64 = 46 * 1024 * 1024
+priv const LIST_BUFFER_BYTES: u64 = 65536
 
-fn video_timeout(param: str, ffmpeg_exceeded: bool = false) -> hagel.MediaError {
+priv fn video_timeout(param: str, ffmpeg_exceeded: bool = false) -> hagel.MediaError {
     let message = if ffmpeg_exceeded { "ffmpeg exceeded 30 seconds, 15 CPU seconds or its memory limit" } else { "video processing exceeded 90 seconds" }
     hagel.MediaError { status: 504, message, param: param.clone() }
 }
 
-fn read_some_or_end(mut child: hagel.FfmpegChild, mut bytes: [u8], param: str, should_stop: || -> bool, codec: str, reason: str = "ffmpeg could not read this video") -> u64 needs { hagel.Decoder } fails { hagel.Refusal, hagel.MediaError } {
+priv fn read_some_or_end(mut child: hagel.FfmpegChild, mut bytes: [u8], param: str, should_stop: () -> bool, codec: str, reason: str = "ffmpeg could not read this video") -> u64 needs { hagel.Decoder } fails { hagel.Refusal, hagel.MediaError } {
     loop {
         if should_stop() { fail hagel.Refusal.new(hagel.CALLER_HUNG_UP, "") }
         let read_bytes = hagel.Decoder.read(mut child, mut bytes)
@@ -22,14 +22,14 @@ fn read_some_or_end(mut child: hagel.FfmpegChild, mut bytes: [u8], param: str, s
     }
 }
 
-fn index_film(mut child: hagel.FfmpegChild, file: [u8], param: str, should_stop: || -> bool) -> FilmIndex needs { hagel.Decoder } fails { hagel.Refusal, hagel.MediaError } {
+pub fn index_film(mut child: hagel.FfmpegChild, file: [u8], param: str, should_stop: () -> bool) -> FilmIndex needs { hagel.Decoder } fails { hagel.Refusal, hagel.MediaError } {
     index_mp4(file, param) catch {
         NeedsFfmpegList { reason, keep_reason } => list_frames(mut child, param, should_stop, reason, keep_reason)?
         _ => ?
     }
 }
 
-fn list_frames(mut child: hagel.FfmpegChild, param: str, should_stop: || -> bool, reason: str, keep_reason: bool) -> FilmIndex needs { hagel.Decoder } fails { hagel.Refusal, hagel.MediaError } {
+pub fn list_frames(mut child: hagel.FfmpegChild, param: str, should_stop: () -> bool, reason: str, keep_reason: bool) -> FilmIndex needs { hagel.Decoder } fails { hagel.Refusal, hagel.MediaError } {
     if should_stop() { fail hagel.Refusal.new(hagel.CALLER_HUNG_UP, "") }
     let start_code = hagel.Decoder.start(mut child, hagel.START_FRAME_LIST)
     if start_code == START_TIME_EXCEEDED { fail video_timeout(param) }
@@ -53,7 +53,7 @@ fn list_frames(mut child: hagel.FfmpegChild, param: str, should_stop: || -> bool
     list.to_film_index(param)?
 }
 
-fn decode_picked_frames(mut child: hagel.FfmpegChild, mut pictures: Vec<Picture>, mut inputs: Vec<i32>, mut decoded_pixels: u64, should_stop: || -> bool) needs { hagel.Decoder, LocalHost, hagel.MediaSource } fails { hagel.Refusal, hagel.MediaError } {
+pub fn decode_picked_frames(mut child: hagel.FfmpegChild, mut pictures: Vec<Picture>, mut inputs: Vec<i32>, mut decoded_pixels: u64, should_stop: () -> bool) needs { hagel.Decoder, LocalHost, hagel.MediaSource } fails { hagel.Refusal, hagel.MediaError } {
     let input_index = 0u64
     for i in 0..pictures.len() {
         if pictures[i].film is .Some(film_index) {
@@ -69,7 +69,7 @@ fn decode_picked_frames(mut child: hagel.FfmpegChild, mut pictures: Vec<Picture>
     }
 }
 
-fn read_exact(mut child: hagel.FfmpegChild, mut bytes: [u8], param: str, should_stop: || -> bool, codec: str) needs { hagel.Decoder } fails { hagel.Refusal, hagel.MediaError } {
+priv fn read_exact(mut child: hagel.FfmpegChild, mut bytes: [u8], param: str, should_stop: () -> bool, codec: str) needs { hagel.Decoder } fails { hagel.Refusal, hagel.MediaError } {
     let filled = 0u64
     while filled < bytes.len() {
         let read_bytes = read_some_or_end(mut child, mut bytes[filled..], param, should_stop, codec)?
@@ -78,7 +78,7 @@ fn read_exact(mut child: hagel.FfmpegChild, mut bytes: [u8], param: str, should_
     }
 }
 
-fn collect_frames(mut child: hagel.FfmpegChild, film_index: FilmIndex, param: str, should_stop: || -> bool, mut decoded_pixels: u64, prepare: |move Vec<u8>, u64, u64| -> Vec<u8>) -> ((u32, u32), Vec<Vec<u8>>) needs { hagel.Decoder, LocalHost, hagel.MediaSource } fails { hagel.Refusal, hagel.MediaError } {
+pub fn collect_frames(mut child: hagel.FfmpegChild, film_index: FilmIndex, param: str, should_stop: () -> bool, mut decoded_pixels: u64, prepare: (move Vec<u8>, u64, u64) -> Vec<u8>) -> ((u32, u32), Vec<Vec<u8>>) needs { hagel.Decoder, LocalHost, hagel.MediaSource } fails { hagel.Refusal, hagel.MediaError } {
     refuse_changed_film(film_index.disk, param)?
     child.absolute_seek = if film_index.absolute_seek { 1 } else { 0 }
     let (width, height) = film_index.size
@@ -121,13 +121,13 @@ fn collect_frames(mut child: hagel.FfmpegChild, film_index: FilmIndex, param: st
     (frame_size, move frames)
 }
 
-fn start_ffmpeg(mut child: hagel.FfmpegChild, seek_us: i64, param: str, failure: str = "cannot start ffmpeg for this video") needs { hagel.Decoder } fails { hagel.Refusal, hagel.MediaError } {
+priv fn start_ffmpeg(mut child: hagel.FfmpegChild, seek_us: i64, param: str, failure: str = "cannot start ffmpeg for this video") needs { hagel.Decoder } fails { hagel.Refusal, hagel.MediaError } {
     let start_code = hagel.Decoder.start(mut child, seek_us)
     if start_code == START_TIME_EXCEEDED { fail video_timeout(param) }
     if start_code != 0 { fail hagel.Refusal.new(failure, param) }
 }
 
-fn start_at_listed_frame(mut child: hagel.FfmpegChild, film_index: FilmIndex, mut seek_us: i64, param: str, should_stop: || -> bool, mut decoded_pixels: u64) -> (u32, u32) needs { hagel.Decoder } fails { hagel.Refusal, hagel.MediaError } {
+priv fn start_at_listed_frame(mut child: hagel.FfmpegChild, film_index: FilmIndex, mut seek_us: i64, param: str, should_stop: () -> bool, mut decoded_pixels: u64) -> (u32, u32) needs { hagel.Decoder } fails { hagel.Refusal, hagel.MediaError } {
     let (width, height) = film_index.size
     let header = Vec.filled(ppm_header(width, height).len(), 0u8)
     start_ffmpeg(mut child, seek_us, param)?
@@ -149,14 +149,14 @@ fn start_at_listed_frame(mut child: hagel.FfmpegChild, film_index: FilmIndex, mu
     fail hagel.Refusal.new("ffmpeg returned unexpected dimensions for a ${film_index.codec} frame", param)
 }
 
-fn ppm_header(width: u32, height: u32) -> str { "P6\n$width $height\n255\n" }
+priv fn ppm_header(width: u32, height: u32) -> str { "P6\n$width $height\n255\n" }
 
-fn refuse_changed_film(file: hagel.DiskFile, param: str) needs { LocalHost } fails { hagel.Refusal } {
+priv fn refuse_changed_film(file: hagel.DiskFile, param: str) needs { LocalHost } fails { hagel.Refusal } {
     let empty: Vec<u8> = []
     if file.fd >= 0 && LocalHost.read_if_unchanged(file, 0, mut empty) != 0 { fail hagel.Refusal.new("film changed while being read", param) }
 }
 
-fn read_frame(mut child: hagel.FfmpegChild, mut rgb: [u8], param: str, should_stop: || -> bool, codec: str) needs { hagel.Decoder } fails { hagel.Refusal, hagel.MediaError } {
+priv fn read_frame(mut child: hagel.FfmpegChild, mut rgb: [u8], param: str, should_stop: () -> bool, codec: str) needs { hagel.Decoder } fails { hagel.Refusal, hagel.MediaError } {
     read_exact(mut child, mut rgb, param, should_stop, codec)?
     let byte_past_frame = [0u8]
     if read_some_or_end(mut child, mut byte_past_frame[..], param, should_stop, codec)? != 0 { fail hagel.Refusal.new("ffmpeg returned too many bytes for a $codec frame", param) }

@@ -1,32 +1,32 @@
 namespace embeddinggemma_2
 
-struct Tokenizer { piece_slots: Vec<u32>, merge_slots: Vec<u32>, byte_tokens: Vec<u32> }
-const FIRST_TOKEN: u32 = 2
-const LAST_TOKEN: u32 = 1
+pub struct Tokenizer { piece_slots: Vec<u32>, merge_slots: Vec<u32>, byte_tokens: Vec<u32> }
+pub const FIRST_TOKEN: u32 = 2
+pub const LAST_TOKEN: u32 = 1
 
-fn open_tokenizer(model_file: [u8], model: hagel.Model) -> Tokenizer {
+pub fn open_tokenizer(model_file: [u8], model: hagel.Model) -> Tokenizer {
     let (piece_slots, merge_slots, byte_tokens) = hagel.build_bpe_tables(model_file, model)
     Tokenizer { piece_slots, merge_slots, byte_tokens }
 }
 
 @inline
-fn append_word_tokens(model_file: [u8], tokenizer: Tokenizer, model: hagel.Model, text: [u8], mut ids: Vec<u32>) { hagel.append_word_tokens(model_file, model, tokenizer.piece_slots, tokenizer.merge_slots, tokenizer.byte_tokens, text, mut ids) }
+pub fn append_word_tokens(model_file: [u8], tokenizer: Tokenizer, model: hagel.Model, text: [u8], mut ids: Vec<u32>) { hagel.append_word_tokens(model_file, model, tokenizer.piece_slots, tokenizer.merge_slots, tokenizer.byte_tokens, text, mut ids) }
 
 // No piece in Gemma's list goes on past a letter and a space, save "> </", so words can be read one by one.
-fn starts_word_no_piece_crosses(text: [u8], offset: u64) -> bool {
+priv fn starts_word_no_piece_crosses(text: [u8], offset: u64) -> bool {
     if offset < 3 || offset + 3 > text.len() || !hagel.is_space_mark(text, offset) { return false }
     let (after_space, after_greater_than) = (hagel.is_space_mark(text, offset - 3), text[offset - 1] == '>')
     !after_space && !after_greater_than
 }
 
-fn tokenize(model_file: [u8], tokenizer: Tokenizer, model: hagel.Model, text: [u8]) -> Vec<u32> {
+pub fn tokenize(model_file: [u8], tokenizer: Tokenizer, model: hagel.Model, text: [u8]) -> Vec<u32> {
     let ids: Vec<u32> = [FIRST_TOKEN]
     append_text_tokens(model_file, tokenizer, model, text, mut ids)
     ids.push(LAST_TOKEN)
     ids
 }
 
-fn append_text_tokens(model_file: [u8], tokenizer: Tokenizer, model: hagel.Model, text: [u8], mut ids: Vec<u32>) {
+pub fn append_text_tokens(model_file: [u8], tokenizer: Tokenizer, model: hagel.Model, text: [u8], mut ids: Vec<u32>) {
     let marked = hagel.mark_spaces(text)
     let word_start = 0u64
     while word_start < marked.len() {

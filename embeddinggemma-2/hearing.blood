@@ -1,50 +1,50 @@
 namespace embeddinggemma_2
 
-const AUDIO_WIDTH: u64 = 1024
-const AUDIO_FEED_FORWARD_WIDTH: u64 = 4096
-const AUDIO_HEAD_WIDTH: u64 = 128
-const AUDIO_CONTEXT_TOKENS: u64 = 12
-const AUDIO_LAYER_COUNT: u64 = 12
-const AUDIO_PROJECTION_WIDTH: u64 = 1536
-const AUDIO_TOKEN_WIDTH: u64 = 512
-const AUDIO_VALUE_LIMIT: f32 = 10000000000.0f32
-const AUDIO_LAG_COUNT: u64 = AUDIO_CONTEXT_TOKENS + 1
-const AUDIO_SCORE_CAP: f32 = 50.0
-const AUDIO_ATTENTION_BLOCK_TOKENS: u64 = 12
-const AUDIO_CONVOLUTION_BLOCK_TOKENS: u64 = 16
-const DEPTHWISE_TAPS: u64 = 5
-const SUBSAMPLE_SIDE: u64 = 3
-const SUBSAMPLE_CELLS: u64 = SUBSAMPLE_SIDE * SUBSAMPLE_SIDE
-const FIRST_SUBSAMPLE_CHANNELS: u64 = 128
-const HALF_STEP: f32 = 0.5
+priv const AUDIO_WIDTH: u64 = 1024
+priv const AUDIO_FEED_FORWARD_WIDTH: u64 = 4096
+priv const AUDIO_HEAD_WIDTH: u64 = 128
+priv const AUDIO_CONTEXT_TOKENS: u64 = 12
+pub const AUDIO_LAYER_COUNT: u64 = 12
+priv const AUDIO_PROJECTION_WIDTH: u64 = 1536
+pub const AUDIO_TOKEN_WIDTH: u64 = 512
+priv const AUDIO_VALUE_LIMIT: f32 = 10000000000.0f32
+priv const AUDIO_LAG_COUNT: u64 = AUDIO_CONTEXT_TOKENS + 1
+priv const AUDIO_SCORE_CAP: f32 = 50.0
+priv const AUDIO_ATTENTION_BLOCK_TOKENS: u64 = 12
+priv const AUDIO_CONVOLUTION_BLOCK_TOKENS: u64 = 16
+priv const DEPTHWISE_TAPS: u64 = 5
+priv const SUBSAMPLE_SIDE: u64 = 3
+priv const SUBSAMPLE_CELLS: u64 = SUBSAMPLE_SIDE * SUBSAMPLE_SIDE
+priv const FIRST_SUBSAMPLE_CHANNELS: u64 = 128
+priv const HALF_STEP: f32 = 0.5
 
-fn audio_matrix(model_file: [u8], tensor: hagel.Tensor) -> Vec<f32> {
+priv fn audio_matrix(model_file: [u8], tensor: hagel.Tensor) -> Vec<f32> {
     let values: Vec<f32> = Vec.with_capacity(tensor.columns * tensor.rows)
     for i in 0..tensor.columns * tensor.rows { values.push(hagel.read_f32(model_file, tensor.offset + i * 4)) }
     values
 }
 
-fn clamp_all(mut values: [f32], low: f32, high: f32) {
+priv fn clamp_all(mut values: [f32], low: f32, high: f32) {
     for i in 0..values.len() { values[i] = std.num.clamp(values[i], low, high) }
 }
 
-fn audio_number(model_file: [u8], model: hagel.Model, name: str) -> f32 { hagel.read_f32(model_file, model.tensors[model.tensor_index(name)].offset) }
+priv fn audio_number(model_file: [u8], model: hagel.Model, name: str) -> f32 { hagel.read_f32(model_file, model.tensors[model.tensor_index(name)].offset) }
 
-fn audio_clamped_multiply(model_file: [u8], model: hagel.Model, name: str, mut input: [f32], row_count: u64, mut multiply_scratch: hagel.MultiplyScratch, mut output: [f32]) needs { std.tasks.Tasks } {
+pub fn audio_clamped_multiply(model_file: [u8], model: hagel.Model, name: str, mut input: [f32], row_count: u64, mut multiply_scratch: hagel.MultiplyScratch, mut output: [f32]) needs { std.tasks.Tasks } {
     clamp_all(mut input, audio_number(model_file, model, "$name.input_min"), audio_number(model_file, model, "$name.input_max"))
     hagel.multiply_matrix(model_file, model.tensors[model.tensor_index("$name.weight")], input, row_count, mut multiply_scratch, mut output)
     clamp_all(mut output, audio_number(model_file, model, "$name.output_min"), audio_number(model_file, model, "$name.output_max"))
 }
 
-fn audio_visible_tokens(query: u64, token_count: u64) -> (u64, u64) {
+pub fn audio_visible_tokens(query: u64, token_count: u64) -> (u64, u64) {
     if query >= token_count { return (0, 0) }
     let end = query + 1
     (std.u64.saturating_sub(end, AUDIO_CONTEXT_TOKENS), end)
 }
 
-fn audio_lag_row(query: u64, key: u64) -> u64 { AUDIO_CONTEXT_TOKENS - (query - key) }
+pub fn audio_lag_row(query: u64, key: u64) -> u64 { AUDIO_CONTEXT_TOKENS - (query - key) }
 
-fn audio_lag_sinusoids() -> Vec<f32> {
+pub fn audio_lag_sinusoids() -> Vec<f32> {
     let half_width = AUDIO_WIDTH / 2
     let log_step = -(10000.0f32.ln()) / (half_width - 1).to_f32()
     let table: Vec<f32> = Vec.filled(AUDIO_LAG_COUNT * AUDIO_WIDTH, 0.0f32)
@@ -60,9 +60,9 @@ fn audio_lag_sinusoids() -> Vec<f32> {
     table
 }
 
-fn audio_soft_cap(score: f32) -> f32 { (score / AUDIO_SCORE_CAP).tanh() * AUDIO_SCORE_CAP }
+pub fn audio_soft_cap(score: f32) -> f32 { (score / AUDIO_SCORE_CAP).tanh() * AUDIO_SCORE_CAP }
 
-fn audio_causal_depthwise(input: [f32], weight: [f32], width: u64, mut output: [f32]) needs { std.tasks.Tasks } {
+pub fn audio_causal_depthwise(input: [f32], weight: [f32], width: u64, mut output: [f32]) needs { std.tasks.Tasks } {
     std.tasks.par_for_chunks_mut(mut output, AUDIO_CONVOLUTION_BLOCK_TOKENS * width) { block, mut block_out =>
         for row in 0..block_out.len() / width {
             let token = block * AUDIO_CONVOLUTION_BLOCK_TOKENS + row
@@ -78,7 +78,7 @@ fn audio_causal_depthwise(input: [f32], weight: [f32], width: u64, mut output: [
     }
 }
 
-fn audio_halve_time_and_bands(input: [f32], bins: u64, channels: u64, weight: [f32], norm_weight: [f32]) -> Vec<f32> needs { std.tasks.Tasks } {
+pub fn audio_halve_time_and_bands(input: [f32], bins: u64, channels: u64, weight: [f32], norm_weight: [f32]) -> Vec<f32> needs { std.tasks.Tasks } {
     let frames = input.len() / (bins * channels)
     let (out_bins, out_channels) = ((bins + 1) / 2, norm_weight.len())
     let output: Vec<f32> = Vec.filled((frames + 1) / 2 * out_bins * out_channels, 0.0f32)
@@ -118,7 +118,7 @@ fn audio_halve_time_and_bands(input: [f32], bins: u64, channels: u64, weight: [f
     output
 }
 
-fn audio_embed_spectrum(model_file: [u8], model: hagel.Model, spectrum: [f32], mut multiply_scratch: hagel.MultiplyScratch) -> Vec<f32> needs { std.tasks.Tasks } {
+priv fn audio_embed_spectrum(model_file: [u8], model: hagel.Model, spectrum: [f32], mut multiply_scratch: hagel.MultiplyScratch) -> Vec<f32> needs { std.tasks.Tasks } {
     let first = audio_halve_time_and_bands(spectrum, SOUND_BAND_COUNT, 1,
         audio_matrix(model_file, model.tensors[model.tensor_index("a.conv1d.0.weight")]),
         hagel.read_f32_row(model_file, model.tensors[model.tensor_index("a.conv1d.0.norm.weight")]))
@@ -131,24 +131,24 @@ fn audio_embed_spectrum(model_file: [u8], model: hagel.Model, spectrum: [f32], m
     hidden
 }
 
-fn audio_norm(model_file: [u8], model: hagel.Model, name: str, mut values: [f32]) needs { std.tasks.Tasks } {
+priv fn audio_norm(model_file: [u8], model: hagel.Model, name: str, mut values: [f32]) needs { std.tasks.Tasks } {
     hagel.rms_norm(mut values, AUDIO_WIDTH, hagel.read_f32_row(model_file, model.tensors[model.tensor_index("$name.weight")]))
 }
 
-fn audio_clamped_norm(model_file: [u8], model: hagel.Model, name: str, mut values: [f32]) needs { std.tasks.Tasks } {
+priv fn audio_clamped_norm(model_file: [u8], model: hagel.Model, name: str, mut values: [f32]) needs { std.tasks.Tasks } {
     clamp_all(mut values, -AUDIO_VALUE_LIMIT, AUDIO_VALUE_LIMIT)
     audio_norm(model_file, model, name, mut values)
 }
 
-fn audio_sigmoid(x: f32) -> f32 { 1.0f32 / (1.0f32 + (-x).exp()) }
+priv fn audio_sigmoid(x: f32) -> f32 { 1.0f32 / (1.0f32 + (-x).exp()) }
 
-fn audio_silu(mut values: [f32]) needs { std.tasks.Tasks } {
+priv fn audio_silu(mut values: [f32]) needs { std.tasks.Tasks } {
     std.tasks.par_for_chunks_mut(mut values, hagel.MIN_NUMBERS_TO_SHARE_OUT / 4) { _, mut chunk =>
         for i in 0..chunk.len() { chunk[i] = chunk[i] * audio_sigmoid(chunk[i]) }
     }
 }
 
-fn add_half_audio_feed_forward(model_file: [u8], model: hagel.Model, block: str, suffix: str, mut hidden: [f32], mut multiply_scratch: hagel.MultiplyScratch) needs { std.tasks.Tasks } {
+priv fn add_half_audio_feed_forward(model_file: [u8], model: hagel.Model, block: str, suffix: str, mut hidden: [f32], mut multiply_scratch: hagel.MultiplyScratch) needs { std.tasks.Tasks } {
     let token_count = hidden.len() / AUDIO_WIDTH
     let branch: Vec<f32> = Vec.filled(hidden.len(), 0.0f32)
     let expanded: Vec<f32> = Vec.filled(token_count * AUDIO_FEED_FORWARD_WIDTH, 0.0f32)
@@ -162,7 +162,7 @@ fn add_half_audio_feed_forward(model_file: [u8], model: hagel.Model, block: str,
     hagel.add_to(mut hidden, branch)
 }
 
-fn audio_attend(q: [f32], k: [f32], v: [f32], relative_keys: [f32], mut output: [f32]) needs { std.tasks.Tasks } {
+priv fn audio_attend(q: [f32], k: [f32], v: [f32], relative_keys: [f32], mut output: [f32]) needs { std.tasks.Tasks } {
     let token_count = q.len() / AUDIO_WIDTH
     std.tasks.par_for_chunks_mut(mut output, AUDIO_ATTENTION_BLOCK_TOKENS * AUDIO_WIDTH) { block, mut block_out =>
         for row in 0..block_out.len() / AUDIO_WIDTH {
@@ -198,7 +198,7 @@ fn audio_attend(q: [f32], k: [f32], v: [f32], relative_keys: [f32], mut output: 
     }
 }
 
-fn add_audio_attention(model_file: [u8], model: hagel.Model, block: str, positions: [f32], mut hidden: [f32], mut multiply_scratch: hagel.MultiplyScratch) needs { std.tasks.Tasks } {
+priv fn add_audio_attention(model_file: [u8], model: hagel.Model, block: str, positions: [f32], mut hidden: [f32], mut multiply_scratch: hagel.MultiplyScratch) needs { std.tasks.Tasks } {
     let token_count = hidden.len() / AUDIO_WIDTH
     let branch: Vec<f32> = Vec.filled(hidden.len(), 0.0f32)
     let clipped_input: Vec<f32> = Vec.filled(hidden.len(), 0.0f32)
@@ -229,7 +229,7 @@ fn add_audio_attention(model_file: [u8], model: hagel.Model, block: str, positio
     hagel.add_to(mut hidden, q)
 }
 
-fn add_audio_convolution(model_file: [u8], model: hagel.Model, block: str, mut hidden: [f32], mut multiply_scratch: hagel.MultiplyScratch) needs { std.tasks.Tasks } {
+priv fn add_audio_convolution(model_file: [u8], model: hagel.Model, block: str, mut hidden: [f32], mut multiply_scratch: hagel.MultiplyScratch) needs { std.tasks.Tasks } {
     let token_count = hidden.len() / AUDIO_WIDTH
     let branch: Vec<f32> = Vec.filled(hidden.len(), 0.0f32)
     let gated: Vec<f32> = Vec.filled(hidden.len(), 0.0f32)
@@ -251,7 +251,7 @@ fn add_audio_convolution(model_file: [u8], model: hagel.Model, block: str, mut h
     hagel.add_to(mut hidden, gated)
 }
 
-fn apply_audio_layer(model_file: [u8], model: hagel.Model, layer: u64, positions: [f32], mut hidden: [f32], mut multiply_scratch: hagel.MultiplyScratch) needs { std.tasks.Tasks } {
+priv fn apply_audio_layer(model_file: [u8], model: hagel.Model, layer: u64, positions: [f32], mut hidden: [f32], mut multiply_scratch: hagel.MultiplyScratch) needs { std.tasks.Tasks } {
     let block = "a.blk.$layer"
     add_half_audio_feed_forward(model_file, model, block, "", mut hidden, mut multiply_scratch)
     add_audio_attention(model_file, model, block, positions, mut hidden, mut multiply_scratch)
@@ -260,7 +260,7 @@ fn apply_audio_layer(model_file: [u8], model: hagel.Model, layer: u64, positions
     audio_clamped_norm(model_file, model, "$block.ln2", mut hidden)
 }
 
-fn encode_spectrum(model_file: [u8], model: hagel.Model, spectrum: [f32], should_stop: || -> bool) -> Option<Vec<f32>> needs { std.tasks.Tasks } {
+priv fn encode_spectrum(model_file: [u8], model: hagel.Model, spectrum: [f32], should_stop: () -> bool) -> Option<Vec<f32>> needs { std.tasks.Tasks } {
     if !model.has_media || spectrum.len() == 0 || spectrum.len() % SOUND_BAND_COUNT != 0 { return .None }
     for band in spectrum { if !band.is_finite() { return .None } }
 
@@ -276,7 +276,7 @@ fn encode_spectrum(model_file: [u8], model: hagel.Model, spectrum: [f32], should
     .Some(hidden)
 }
 
-fn project_to_token_rows(model_file: [u8], model: hagel.Model, hidden: [f32]) -> Vec<f32> needs { std.tasks.Tasks } {
+priv fn project_to_token_rows(model_file: [u8], model: hagel.Model, hidden: [f32]) -> Vec<f32> needs { std.tasks.Tasks } {
     let token_count = hidden.len() / AUDIO_WIDTH
     let projection = model.tensor_index("a.pre_encode.out.weight")
     let multiply_scratch = hagel.MultiplyScratch.for_matrix(token_count, model.tensors[projection])
@@ -295,7 +295,7 @@ fn project_to_token_rows(model_file: [u8], model: hagel.Model, hidden: [f32]) ->
     token_rows
 }
 
-fn sound_token_rows(model_file: [u8], model: hagel.Model, spectrum: [f32], should_stop: || -> bool) -> Option<Vec<f32>> needs { std.tasks.Tasks } {
+pub fn sound_token_rows(model_file: [u8], model: hagel.Model, spectrum: [f32], should_stop: () -> bool) -> Option<Vec<f32>> needs { std.tasks.Tasks } {
     let .Some(hidden) = encode_spectrum(model_file, model, spectrum, should_stop) else { return .None }
     .Some(project_to_token_rows(model_file, model, hidden))
 }

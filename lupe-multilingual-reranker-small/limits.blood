@@ -1,16 +1,16 @@
 namespace lupe
 
-const MAX_BODY_BYTES: u64 = 20_000_000
-const MAX_FULL_BODIES_AT_ONCE: u64 = 4
-const RESULTS_JSON_BYTES: u64 = 160_000
-const MAX_ANSWER_BYTES: u64 = MAX_BODY_BYTES + RESULTS_JSON_BYTES
-const IDLE_PROGRAM_BYTES: u64 = 20_000_000
+priv const MAX_BODY_BYTES: u64 = 20_000_000
+priv const MAX_FULL_BODIES_AT_ONCE: u64 = 4
+priv const RESULTS_JSON_BYTES: u64 = 160_000
+priv const MAX_ANSWER_BYTES: u64 = MAX_BODY_BYTES + RESULTS_JSON_BYTES
+priv const IDLE_PROGRAM_BYTES: u64 = 20_000_000
 
-const SHORT_CALL_MAX_ESTIMATED_TOKENS: u64 = 512
-const SHORT_CALL_MAX_DOCUMENTS: u64 = 8
-const SHORT_CALL_MAX_BODY_BYTES: u64 = 4096
+priv const SHORT_CALL_MAX_ESTIMATED_TOKENS: u64 = 512
+priv const SHORT_CALL_MAX_DOCUMENTS: u64 = 8
+priv const SHORT_CALL_MAX_BODY_BYTES: u64 = 4096
 
-fn is_short_call(body: [u8]) -> bool fails { std.json.Bad } {
+pub fn is_short_call(body: [u8]) -> bool fails { std.json.Bad } {
     // This runs on the HTTP thread, where tokenizing would hold up other callers, so bytes stand in for tokens.
     if body.len() > SHORT_CALL_MAX_BODY_BYTES { return false }
     let call = std.json.Cursor.new(body)
@@ -27,26 +27,26 @@ fn is_short_call(body: [u8]) -> bool fails { std.json.Bad } {
     true
 }
 
-layer RerankCallClassifier: hagel.CallClassifier {
+pub layer RerankCallClassifier: hagel.CallClassifier {
     fn kind(req: http.Request, _check_media: bool) -> hagel.CallKind {
         if (try is_short_call(req.body_bytes())).ok() == .Some(true) { .Short } else { .Long }
     }
 }
 
-const LIMITS: hagel.Limits = hagel.Limits {
+priv const LIMITS: hagel.Limits = hagel.Limits {
     max_body_bytes: MAX_BODY_BYTES, max_all_calls_bytes: MAX_FULL_BODIES_AT_ONCE * (MAX_BODY_BYTES + hagel.HEAD_AND_NEXT_CALL_BYTES), small_call_extra_bytes: 8_000_000, max_all_answers_bytes: 64_000_000,
     call_stall_timeout_ms: 5_000, call_arrival_timeout_ms: 30_000, answer_read_timeout_ns: 60_000_000_000, answer_stall_timeout_ns: 10_000_000_000,
     max_short_call_wait_ns: 30_000_000_000, max_long_call_wait_ns: 120_000_000_000, max_media_call_wait_ns: 120_000_000_000,
     queue_places: 32, short_call_extra_places: 16, max_connections: 256, refused_caller_keep_open_ns: 3_000_000_000
 }
 
-fn memory_at_all_ceilings() -> hagel.MemoryNeeds {
+pub fn memory_at_all_ceilings() -> hagel.MemoryNeeds {
     let token_lists_while_growing = 2 * TOKEN_ID_BYTES * MAX_CALL_TOKENS
     let one_call = scoring_bytes(MAX_PAIR_TOKENS) + token_lists_while_growing
     hagel.MemoryNeeds { fixed_bytes: IDLE_PROGRAM_BYTES + LIMITS.max_server_bytes(MAX_ANSWER_BYTES) + LIMITS.max_all_calls_bytes, short_call_bytes: one_call, long_call_bytes: one_call }
 }
 
-fn program_facts() -> hagel.ProgramFacts {
+pub fn program_facts() -> hagel.ProgramFacts {
     hagel.ProgramFacts {
         model_name: NAME, model_origin: "syntriq/lupe-multilingual-reranker-small", model_owner: "syntriq", model_file_name: MODEL_FILE,
         model_sha256: MODEL_SHA256, model_format: "GGUF Q8_0", model_license: "Apache-2.0", program_version: "0.1.0",

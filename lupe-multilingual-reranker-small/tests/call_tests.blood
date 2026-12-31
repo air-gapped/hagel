@@ -113,7 +113,7 @@ fn traffic_with_waiting(short_calls: u64, long_calls: u64) -> hagel.Traffic fail
         let conn_id = http.ConnId { slot: i.to_u32(), gen: 1 }
         let request = http.Request { head: http.parse_head(received.view_of(), head.len())?, body_span: std.bytes.Span { off: head.len().to_u32(), len: 0 }, rx: move received }
         traffic.last_active_fd = i.to_i32()
-        traffic.enqueue(hagel.WaitingCall { conn: conn_id, meta: http.RequestMeta { conn_id }, request: move request, body: .Buffered, kind: if i < short_calls { hagel.CallKind.Short } else { hagel.CallKind.Long } })
+        traffic.enqueue(hagel.WaitingCall { conn: conn_id, meta: http.RequestMeta { conn_id }, request: move request, body: .Buffered, kind: if i < short_calls { .Short } else { .Long } })
     }
     traffic
 }
@@ -151,7 +151,7 @@ test "the default passage allowance leaves room for the query and all three mark
 test "rerank puts Stockholm first for the capital of Sweden" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let result = call(std.bytes.of_str(r#"{"query":"What is the capital of Sweden?","documents":["Oslo is the capital of Norway.","Stockholm is the capital of Sweden."]}"#))?
-        let http.Body.Text(text) = result.response.body else { assert false; return }
+        let .Text(text) = result.response.body else { assert false; return }
         let first = std.json.Cursor.new(std.bytes.of_str(text)).field("results")?.index(0)?
         assert first.u64_or("index", 0)? == 1
         let score = first.field("relevance_score")?.as_f64()?

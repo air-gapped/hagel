@@ -1,10 +1,10 @@
 namespace embeddinggemma_2
 
-const PROGRAM_VERSION: str = "0.1.0" // the same as in embeddinggemma-2/package.blood
+pub const PROGRAM_VERSION: str = "0.1.0" // the same as in embeddinggemma-2/package.blood
 
-const EMBEDDINGS_PATH: str = "/v1/embeddings"
+pub const EMBEDDINGS_PATH: str = "/v1/embeddings"
 
-fn program_facts(takes_media: bool, limits: hagel.Limits, ffmpeg: str = "") -> hagel.ProgramFacts {
+pub fn program_facts(takes_media: bool, limits: hagel.Limits, ffmpeg: str = "") -> hagel.ProgramFacts {
     let max_pictures = if takes_media { embeddinggemma_2.parts.MAX_PICTURES } else { 0 }
     let start_log_line = hagel.LogLine { json: "" }
     if takes_media {
@@ -22,13 +22,13 @@ fn program_facts(takes_media: bool, limits: hagel.Limits, ffmpeg: str = "") -> h
     }
 }
 
-struct CallFacts {
+pub struct CallFacts {
     text_count: u64 = 0, picture_count: u64 = 0, sound_count: u64 = 0, film_frame_count: u64 = 0,
     total_tokens: u64 = 0, longest_input_tokens: u64 = 0, dimensions: u64 = 0, as_base64: bool = false,
     refusal_message: str = "", unknown_fields: str = "", answer_capacity_bytes: u64 = 0
 }
 
-fn CallFacts.log_fields(facts: CallFacts) -> str {
+pub fn CallFacts.log_fields(facts: CallFacts) -> str {
     if !facts.refusal_message.is_empty() { return facts.unknown_fields.clone() }
     let line = hagel.LogLine { json: "" }
     line.add_number("texts", facts.text_count)

@@ -231,10 +231,10 @@ fn compare_picture_and_sound_by_address_and_inline(traffic_lock: std.sync.Mutex<
 }
 
 layer RemoteMediaOf128Mb: hagel.MediaSource {
-    fn open(_address: str, _param: str, _caller_is_gone: || -> bool) -> hagel.OpenMedia fails { hagel.MediaError } {
+    fn open(_address: str, _param: str, _caller_is_gone: () -> bool) -> hagel.OpenMedia fails { hagel.MediaError } {
         hagel.OpenMedia { id: 0, size: 128 * 1024 * 1024 }
     }
-    fn read(_media: hagel.OpenMedia, _start: u64, mut bytes: [u8], _caller_is_gone: || -> bool) fails { hagel.MediaError } { bytes[0] = 17 }
+    fn read(_media: hagel.OpenMedia, _start: u64, mut bytes: [u8], _caller_is_gone: () -> bool) fails { hagel.MediaError } { bytes[0] = 17 }
     fn close(_media: hagel.OpenMedia) {}
 }
 

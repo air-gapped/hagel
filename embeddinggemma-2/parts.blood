@@ -2,16 +2,16 @@ namespace embeddinggemma_2.parts
 
 pub const MAX_PICTURES: u64 = 8
 pub const MAX_VIDEO_FRAMES: u64 = 32
-pub const MAX_SOUNDS: u64 = 1
+priv const MAX_SOUNDS: u64 = 1
 pub const MAX_SOUND_SECONDS: u64 = 30
 
-@derive(Copy) pub enum AddressPolicy { InlineOnly, AddressesAllowed }
+@derive(Copy) priv enum AddressPolicy { InlineOnly, AddressesAllowed }
 pub enum Part { Address(str, str), Text(str), Picture(Vec<u8>), Sound(Vec<u8>), JpegFrames(Vec<Vec<u8>>), Film(Vec<u8>) }
 
-const CONTENT_PARAM: str = "input[0].content"
-const FLAT_LIST_NEEDED: str = "send content as valid JSON with a flat list of parts"
-const JPEG_FRAMES_PREFIX: str = "data:video/jpeg;base64,"
-const JPEG_FRAMES_NEEDED: str = "send comma-separated base64 JPEG frames as data:video/jpeg;base64,…. Extract them from the video file first."
+priv const CONTENT_PARAM: str = "input[0].content"
+priv const FLAT_LIST_NEEDED: str = "send content as valid JSON with a flat list of parts"
+priv const JPEG_FRAMES_PREFIX: str = "data:video/jpeg;base64,"
+priv const JPEG_FRAMES_NEEDED: str = "send comma-separated base64 JPEG frames as data:video/jpeg;base64,…. Extract them from the video file first."
 
 pub fn read_parts(content: std.json.Cursor, films_enabled: bool = false, address_policy: AddressPolicy = .InlineOnly) -> Vec<Part> fails { hagel.Refusal } {
     let kind = content.kind() catch { _ => fail hagel.Refusal.new(FLAT_LIST_NEEDED, CONTENT_PARAM) }
@@ -64,13 +64,13 @@ pub fn read_parts(content: std.json.Cursor, films_enabled: bool = false, address
     parts
 }
 
-fn string_field(object: std.json.Cursor, key: str, param: str) -> str fails { hagel.Refusal } {
+priv fn string_field(object: std.json.Cursor, key: str, param: str) -> str fails { hagel.Refusal } {
     try { object.field(key)?.as_str()? } catch {
         _ => fail hagel.Refusal.new("send a list of one message. In its content, $key must be a JSON string.", "$param.$key")
     }
 }
 
-fn object_field(object: std.json.Cursor, key: str, param: str) -> std.json.Cursor fails { hagel.Refusal } {
+priv fn object_field(object: std.json.Cursor, key: str, param: str) -> std.json.Cursor fails { hagel.Refusal } {
     let advice = "send a list of one message. In its content, $key must be a JSON object."
     let value = object.field(key) catch { _ => fail hagel.Refusal.new(advice, param) }
     let kind = value.kind() catch { _ => fail hagel.Refusal.new("send $key as a JSON object", param) }
@@ -78,16 +78,16 @@ fn object_field(object: std.json.Cursor, key: str, param: str) -> std.json.Curso
     value
 }
 
-fn decode_base64_file(base64: [u8], param: str, advice: str) -> Vec<u8> fails { hagel.Refusal } {
+priv fn decode_base64_file(base64: [u8], param: str, advice: str) -> Vec<u8> fails { hagel.Refusal } {
     if base64.is_empty() { fail hagel.Refusal.new(advice, param) }
     std.enc.base64_decode_vec(base64, .Standard) catch { _ => fail hagel.Refusal.new(advice, param) }
 }
 
-fn starts_with_any_case(bytes: [u8], prefix: str) -> bool {
+pub fn starts_with_any_case(bytes: [u8], prefix: str) -> bool {
     bytes.len() >= prefix.len() && std.bytes.eq_ignore_ascii_case(bytes, 0, prefix.len(), prefix)
 }
 
-fn read_image_part(part: std.json.Cursor, param: str) -> Vec<u8> fails { hagel.Refusal } {
+priv fn read_image_part(part: std.json.Cursor, param: str) -> Vec<u8> fails { hagel.Refusal } {
     let link = object_field(part, "image_url", param)?
     let url = string_field(link, "url", param)?
     decode_data_url_picture(url, "$param.url")?
@@ -103,7 +103,7 @@ pub fn decode_data_url_picture(bytes: [u8], param: str) -> Vec<u8> fails { hagel
     decode_base64_file(bytes[comma + 1..], param, "the picture's base64 is broken or cut short. Send a whole picture encoded as base64.")?
 }
 
-fn read_audio_part(part: std.json.Cursor, param: str, other_formats_enabled: bool) -> Vec<u8> fails { hagel.Refusal } {
+priv fn read_audio_part(part: std.json.Cursor, param: str, other_formats_enabled: bool) -> Vec<u8> fails { hagel.Refusal } {
     let audio = object_field(part, "input_audio", param)?
     if !other_formats_enabled {
         let format = string_field(audio, "format", param) catch {
@@ -117,7 +117,7 @@ fn read_audio_part(part: std.json.Cursor, param: str, other_formats_enabled: boo
     decode_base64_file(data, "$param.data", "send a whole WAV or FLAC file encoded as base64")?
 }
 
-fn read_video_part(part: std.json.Cursor, param: str, films_enabled: bool) -> Part fails { hagel.Refusal } {
+priv fn read_video_part(part: std.json.Cursor, param: str, films_enabled: bool) -> Part fails { hagel.Refusal } {
     let link = object_field(part, "video_url", param)?
     let url = string_field(link, "url", param)?
     let bytes: [u8] = url
@@ -136,7 +136,7 @@ fn read_video_part(part: std.json.Cursor, param: str, films_enabled: bool) -> Pa
     .JpegFrames(read_jpeg_frames(bytes[JPEG_FRAMES_PREFIX.len()..], url_param)?)
 }
 
-fn read_jpeg_frames(comma_separated: [u8], param: str) -> Vec<Vec<u8>> fails { hagel.Refusal } {
+priv fn read_jpeg_frames(comma_separated: [u8], param: str) -> Vec<Vec<u8>> fails { hagel.Refusal } {
     let advice = "send one whole base64 JPEG frame between each pair of commas"
     let end_of_list = comma_separated.len()
     let (frame_start, sent_count) = (0u64, 0u64)

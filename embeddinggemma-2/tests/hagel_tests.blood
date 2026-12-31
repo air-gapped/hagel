@@ -395,7 +395,7 @@ test "a picture is turned upright by its EXIF mark" {
 
 @timeout(ms: 180000)
 test "a cut or changed picture never stops the program" {
-    let pixels: Vec<u8> = Vec.new()
+    let pixels: Vec<u8> = []
     for i in 0..24 * 16u64 { pixels.push_bytes([(i * 7 % 256).to_u8(), (i / 24 * 16).to_u8(), (i % 5 * 50).to_u8(), 255u8]) }
     let picture = image.Image { w: 24, h: 16, pixels: pixels.clone() }
     let files = jpeg_png_and_webp_with_exif(picture, 6, true)?

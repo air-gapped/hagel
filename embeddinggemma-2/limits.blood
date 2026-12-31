@@ -1,6 +1,6 @@
 namespace embeddinggemma_2
 
-const LIMITS: hagel.Limits = hagel.Limits {
+pub const LIMITS: hagel.Limits = hagel.Limits {
     max_body_bytes: 8_000_000
     max_all_calls_bytes: 80_000_000
     small_call_extra_bytes: 16_000_000
@@ -18,18 +18,18 @@ const LIMITS: hagel.Limits = hagel.Limits {
     refused_caller_keep_open_ns: 3_000_000_000
 }
 
-const MAX_MEDIA_BODY_BYTES: u64 = 20_000_000
+priv const MAX_MEDIA_BODY_BYTES: u64 = 20_000_000
 
-fn limits_for(takes_media: bool) -> hagel.Limits { if takes_media { hagel.Limits { max_body_bytes: MAX_MEDIA_BODY_BYTES, ..LIMITS } } else { LIMITS } }
+pub fn limits_for(takes_media: bool) -> hagel.Limits { if takes_media { hagel.Limits { max_body_bytes: MAX_MEDIA_BODY_BYTES, ..LIMITS } } else { LIMITS } }
 
-const TEXT_WORK_BYTES: u64 = 269_000_000
-const VISION_WORK_BYTES: u64 = 268_000_000
-const SOUND_UNPACK_WORK_BYTES: u64 = 215_000_000
-const SOUND_LAYERS_WORK_BYTES: u64 = 55_000_000
-const PROGRAM_AT_REST_BYTES: u64 = 20_000_000
-const BYTES_PER_F32: u64 = 4
-const BYTES_PER_TOKEN_ID: u64 = 4
-const GROWING_LIST_FACTOR: u64 = 2
+priv const TEXT_WORK_BYTES: u64 = 269_000_000
+priv const VISION_WORK_BYTES: u64 = 268_000_000
+priv const SOUND_UNPACK_WORK_BYTES: u64 = 215_000_000
+priv const SOUND_LAYERS_WORK_BYTES: u64 = 55_000_000
+priv const PROGRAM_AT_REST_BYTES: u64 = 20_000_000
+pub const BYTES_PER_F32: u64 = 4
+priv const BYTES_PER_TOKEN_ID: u64 = 4
+priv const GROWING_LIST_FACTOR: u64 = 2
 
 priv fn long_call_work_bytes(takes_media: bool, limits: hagel.Limits) -> u64 {
     if !takes_media { return TEXT_WORK_BYTES }
@@ -58,9 +58,9 @@ priv fn memory_needs(takes_media: bool, limits: hagel.Limits, has_ffmpeg: bool =
     }
 }
 
-const MAX_SHORT_CALL_BYTES: u64 = 1024
+priv const MAX_SHORT_CALL_BYTES: u64 = 1024
 
-fn is_long_call(takes_media: bool, body: [u8]) -> bool {
+pub fn is_long_call(takes_media: bool, body: [u8]) -> bool {
     if body.len() > MAX_SHORT_CALL_BYTES { return true }
     let json_objects = 0u64
     for byte in body { if byte == '{' { json_objects += 1 } }
@@ -72,6 +72,6 @@ priv fn call_kind(takes_media: bool, body: [u8], look_for_media: bool) -> hagel.
     if !is_long_call(takes_media, body) { .Short } else if look_for_media && takes_media && (try has_media_part(body)).ok() == .Some(true) { .Media } else { .Long }
 }
 
-layer EmbeddingCallClassifier(takes_media: bool): hagel.CallClassifier {
+pub layer EmbeddingCallClassifier(takes_media: bool): hagel.CallClassifier {
     fn kind(req: http.Request, look_for_media: bool) -> hagel.CallKind { call_kind(takes_media, req.body_bytes(), look_for_media) }
 }

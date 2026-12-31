@@ -1,45 +1,45 @@
 namespace embeddinggemma_2
 
-const SOUND_HOP_SAMPLES: u64 = 160
-const SOUND_WINDOW_SAMPLES: u64 = 320
-const SOUND_FFT_SIZE: u64 = 512
-const SOUND_BAND_COUNT: u64 = 128
-const SOUND_START: u32 = 256_000
-const SOUND_TOKEN: u32 = 258_881
-const SOUND_END: u32 = 258_883
+priv const SOUND_HOP_SAMPLES: u64 = 160
+priv const SOUND_WINDOW_SAMPLES: u64 = 320
+priv const SOUND_FFT_SIZE: u64 = 512
+pub const SOUND_BAND_COUNT: u64 = 128
+pub const SOUND_START: u32 = 256_000
+pub const SOUND_TOKEN: u32 = 258_881
+pub const SOUND_END: u32 = 258_883
 
-const HIGHEST_BAND_HZ: f64 = 8000.0
-const HTK_MEL_BREAK_HZ: f64 = 700.0
-const LOG_FLOOR: f64 = 0.001
-const LEADING_ZERO_SAMPLES: u64 = SOUND_HOP_SAMPLES
+priv const HIGHEST_BAND_HZ: f64 = 8000.0
+priv const HTK_MEL_BREAK_HZ: f64 = 700.0
+priv const LOG_FLOOR: f64 = 0.001
+priv const LEADING_ZERO_SAMPLES: u64 = SOUND_HOP_SAMPLES
 
-fn spectrum_frame_count(samples: u64) -> u64 {
+pub fn spectrum_frame_count(samples: u64) -> u64 {
     if samples <= SOUND_HOP_SAMPLES { 0 } else { (samples - 1) / SOUND_HOP_SAMPLES }
 }
 
-fn sound_token_count(frames: u64) -> u64 {
+pub fn sound_token_count(frames: u64) -> u64 {
     let after_first_halving = (frames + 1) / 2
     (after_first_halving + 1) / 2
 }
 
-struct SoundBand {
+priv struct SoundBand {
     first_bin: u64
     weights: Vec<f64>
 }
 
-fn htk_mel_edge_hz(edge: u64) -> f64 {
+priv fn htk_mel_edge_hz(edge: u64) -> f64 {
     let share_of_mel_range = edge.to_f64() / (SOUND_BAND_COUNT + 1).to_f64()
     HTK_MEL_BREAK_HZ * (std.f64.pow(1.0 + HIGHEST_BAND_HZ / HTK_MEL_BREAK_HZ, share_of_mel_range) - 1.0)
 }
 
-fn mel_bands() -> Vec<SoundBand> {
+priv fn mel_bands() -> Vec<SoundBand> {
     let bands: Vec<SoundBand> = Vec.with_capacity(SOUND_BAND_COUNT)
     let bin_hz = hagel.SOUND_RATE.to_f64() / SOUND_FFT_SIZE.to_f64()
     for band in 0..SOUND_BAND_COUNT {
         let (left_hz, middle_hz, right_hz) = (htk_mel_edge_hz(band), htk_mel_edge_hz(band + 1), htk_mel_edge_hz(band + 2))
         let first_bin = (left_hz / bin_hz).to_u64() + 1
         let last_bin = (right_hz / bin_hz).to_u64()
-        let weights: Vec<f64> = Vec.new()
+        let weights: Vec<f64> = []
         for bin in first_bin..last_bin + 1 {
             let hz = bin.to_f64() * bin_hz
             weights.push(std.num.max(0.0, std.num.min((hz - left_hz) / (middle_hz - left_hz), (right_hz - hz) / (right_hz - middle_hz))))
@@ -50,7 +50,7 @@ fn mel_bands() -> Vec<SoundBand> {
 }
 
 // 64 bits: rounding in 32 would show in the quiet bands, near LOG_FLOOR.
-fn fft_of_bit_reversed(mut real: [f64], mut imaginary: [f64], cosines: [f64], sines: [f64]) {
+priv fn fft_of_bit_reversed(mut real: [f64], mut imaginary: [f64], cosines: [f64], sines: [f64]) {
     let half = 1u64
     while half < SOUND_FFT_SIZE {
         let width = 2 * half
@@ -73,7 +73,7 @@ fn fft_of_bit_reversed(mut real: [f64], mut imaginary: [f64], cosines: [f64], si
     }
 }
 
-fn log_mel_spectrum(samples: [f32]) -> Vec<f32> {
+pub fn log_mel_spectrum(samples: [f32]) -> Vec<f32> {
     let frames = spectrum_frame_count(samples.len())
     if frames == 0 { return [] }
     let window = audio.hann_window(SOUND_WINDOW_SAMPLES)

@@ -1,19 +1,19 @@
 namespace embeddinggemma_2
 
-@derive(Copy) struct Packet { pts: i64, is_key_frame: bool, is_discarded: bool }
-const MAX_LIST_LINE_BYTES: u64 = 1024
-const MAX_LISTED_NUMBER: i64 = 1_000_000_000_000_000
-const KEY_FRAME_FLAG: u64 = 1
-const DISCARD_FLAG: u64 = 4
-const MICROSECONDS_PER_SECOND: f64 = 1_000_000.0
+@derive(Copy) priv struct Packet { pts: i64, is_key_frame: bool, is_discarded: bool }
+pub const MAX_LIST_LINE_BYTES: u64 = 1024
+priv const MAX_LISTED_NUMBER: i64 = 1_000_000_000_000_000
+priv const KEY_FRAME_FLAG: u64 = 1
+priv const DISCARD_FLAG: u64 = 4
+pub const MICROSECONDS_PER_SECOND: f64 = 1_000_000.0
 
-struct FrameList {
+pub struct FrameList {
     native_reason: str = "",
     tick_numerator: u64 = 0, tick_denominator: u64 = 0, width: u64 = 0, height: u64 = 0, codec: str = "",
     packets: Vec<Packet> = [], shown_count: u64 = 0, last_pts: i64 = std.i64.MIN, last_duration: i64 = 0
 }
 
-fn FrameList.refusal(list: FrameList, reason: str, param: str) -> hagel.Refusal {
+pub fn FrameList.refusal(list: FrameList, reason: str, param: str) -> hagel.Refusal {
     hagel.Refusal.new(if list.native_reason == "" { reason } else { list.native_reason }, param)
 }
 
@@ -75,7 +75,7 @@ priv fn FrameList.add_line(mut list: FrameList, line: [u8]) fails { std.Malforme
     }
 }
 
-fn FrameList.add_lines(mut list: FrameList, bytes: [u8], param: str) fails { hagel.Refusal } {
+pub fn FrameList.add_lines(mut list: FrameList, bytes: [u8], param: str) fails { hagel.Refusal } {
     let line_start = 0u64
     while line_start < bytes.len() {
         let line_end = std.bytes.find_byte(bytes, line_start, bytes.len(), '\n')
@@ -86,7 +86,7 @@ fn FrameList.add_lines(mut list: FrameList, bytes: [u8], param: str) fails { hag
     }
 }
 
-fn FrameList.to_film_index(mut list: FrameList, param: str) -> FilmIndex fails { hagel.Refusal } {
+pub fn FrameList.to_film_index(mut list: FrameList, param: str) -> FilmIndex fails { hagel.Refusal } {
     let (width, height) = (list.width, list.height)
     if list.codec.len() == 0 || width == 0 || height == 0 || list.tick_numerator == 0 || list.tick_denominator == 0 || list.shown_count == 0 || list.last_duration <= 0 {
         fail list.refusal("ffmpeg could not determine the size or duration of the ${list.codec} video", param)
