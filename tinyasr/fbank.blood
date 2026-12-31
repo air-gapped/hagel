@@ -10,6 +10,9 @@ const HIGHEST_HERTZ: f64 = 7600.0
 const POVEY_EXPONENT: f64 = 0.85
 const PRE_EMPHASIS: f32 = 0.97
 const FFT_SIZE: u64 = 512
+const HALF_FFT_SIZE: u64 = FFT_SIZE / 2
+const SMALLEST_ENERGY: f32 = 0.00000011920929
+const FRAME_WORK: u64 = 20000
 
 struct MelBand {
     first_bin: u64,
@@ -73,7 +76,7 @@ fn Fbank.write_frame(fbank: Fbank, samples: [f32], offset: u64, frame: u64, mut 
         while at < 0 || at >= end { at = if at < 0 { -at - 1 } else { 2 * end - 1 - at } }
         windowed[j] = samples[at.to_u64() - offset]
     }
-    let mean = tinyasr.num.sum_in_order(windowed) / 400.0
+    let mean = tinyasr.num.sum_in_order(windowed) / WINDOW_SAMPLES.to_f32()
     for j in 0..WINDOW_SAMPLES { windowed[j] -= mean }
     let j = WINDOW_SAMPLES - 1
     while j > 0 {
@@ -93,14 +96,14 @@ fn Fbank.write_frame(fbank: Fbank, samples: [f32], offset: u64, frame: u64, mut 
         let bins = fbank.bands[band].weights.len()
         let energy: f32 = 0.0
         for k in 0..bins { energy += fbank.bands[band].weights[k] * re[first_bin + k] }
-        out[band] = tinyasr.num.log_as_x86(energy.max(0.00000011920929))
+        out[band] = tinyasr.num.log_as_x86(energy.max(SMALLEST_ENERGY))
     }
 }
 
 pub fn Fbank.frames(fbank: Fbank, samples: [f32], offset: u64, first: u64, end: u64) -> Vec<f32> needs { std.tasks.Tasks } {
     let count = end - first
     let out = Vec.filled<f32>(count * BANDS, 0.0)
-    let block_frames = tinyasr.par.rows_per_block(count, count * 20000)
+    let block_frames = tinyasr.par.rows_per_block(count, count * FRAME_WORK)
     std.tasks.par_for_chunks_mut(mut out, block_frames * BANDS, { block: u64, mut part: [f32] => {
         for j in 0..part.len() / BANDS { fbank.write_frame(samples, offset, first + block * block_frames + j, mut part[j * BANDS..(j + 1) * BANDS]) }
     } })

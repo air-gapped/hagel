@@ -1,8 +1,18 @@
 // Changed from blood-stt, ears/linear.blood (Apache-2.0).
 namespace tinyasr.linear
 
+const LANES: u64 = tinyasr.num.LANES
 const PANEL_WIDTH: u64 = 16
-const ROWS_AT_ONCE: u64 = 32
+const PANEL_ROW_BYTES: u64 = 4 * PANEL_WIDTH
+const HALF_ROW_BYTES: u64 = PANEL_ROW_BYTES / 2
+const TILE_ROWS: u64 = 4
+const FLOAT_ROWS_AT_ONCE: u64 = 64
+const INTEGER_ROWS_AT_ONCE: u64 = 32
+const PANELS_AT_ONCE: u64 = 4
+const FEW_ROWS: u64 = 8
+const LARGEST_CODE: f32 = 127.0
+const BYTES_IN_GROUP_OF_64: u64 = 512
+const BYTES_IN_GROUP_OF_32: u64 = 256
 
 pub struct FloatMatrix {
     pub outputs: u64
@@ -43,9 +53,10 @@ fn four_rows_by_panel(rows: [f32], inputs: u64, panel: [u8], panel_bias: [f32], 
     let row1 = rows[inputs..2 * inputs]
     let row2 = rows[2 * inputs..3 * inputs]
     let row3 = rows[3 * inputs..4 * inputs]
+    // Plain numbers here: from a named constant the compiler cannot prove the bounds, and checks each round.
     let weights = panel[0..inputs * 64]
     let sums0_low = load8(panel_bias, 0)
-    let sums0_high = load8(panel_bias, 8)
+    let sums0_high = load8(panel_bias, LANES)
     let sums1_low = sums0_low
     let sums1_high = sums0_high
     let sums2_low = sums0_low
@@ -69,28 +80,29 @@ fn four_rows_by_panel(rows: [f32], inputs: u64, panel: [u8], panel_bias: [f32], 
         sums3_high = tinyasr.num.add_product8(sums3_high, value3, weights_high)
     }
     sums0_low.store_slice(mut tile, 0)
-    sums0_high.store_slice(mut tile, 8)
-    sums1_low.store_slice(mut tile, 16)
-    sums1_high.store_slice(mut tile, 24)
-    sums2_low.store_slice(mut tile, 32)
-    sums2_high.store_slice(mut tile, 40)
-    sums3_low.store_slice(mut tile, 48)
-    sums3_high.store_slice(mut tile, 56)
+    sums0_high.store_slice(mut tile, LANES)
+    sums1_low.store_slice(mut tile, PANEL_WIDTH)
+    sums1_high.store_slice(mut tile, PANEL_WIDTH + LANES)
+    sums2_low.store_slice(mut tile, 2 * PANEL_WIDTH)
+    sums2_high.store_slice(mut tile, 2 * PANEL_WIDTH + LANES)
+    sums3_low.store_slice(mut tile, 3 * PANEL_WIDTH)
+    sums3_high.store_slice(mut tile, 3 * PANEL_WIDTH + LANES)
 }
 
 @inline(never)
 fn row_by_panel(row: [f32], inputs: u64, panel: [u8], panel_bias: [f32], mut tile: [f32]) {
     let values = row[0..inputs]
+    // Plain numbers here: from a named constant the compiler cannot prove the bounds, and checks each round.
     let weights = panel[0..inputs * 64]
     let sums_low = load8(panel_bias, 0)
-    let sums_high = load8(panel_bias, 8)
+    let sums_high = load8(panel_bias, LANES)
     for input in 0..inputs {
         let value = splat8(values[input])
         sums_low = tinyasr.num.add_product8(sums_low, value, std.simd.f32x8.load(weights, input * 64))
         sums_high = tinyasr.num.add_product8(sums_high, value, std.simd.f32x8.load(weights, input * 64 + 32))
     }
     sums_low.store_slice(mut tile, 0)
-    sums_high.store_slice(mut tile, 8)
+    sums_high.store_slice(mut tile, LANES)
 }
 
 @inline(always)
@@ -102,11 +114,11 @@ fn load_panel_bias(bias: [u8], first_output: u64, panel_outputs: u64, mut panel_
 @inline(always)
 fn copy_tile_to_output(tile: [f32], rows: u64, panel_outputs: u64, mut out: [f32], first_row: u64, first_output: u64, outputs: u64) {
     for row in 0..rows {
-        if panel_outputs == 16 {
-            load8(tile, row * 16).store_slice(mut out, (first_row + row) * outputs + first_output)
-            load8(tile, row * 16 + 8).store_slice(mut out, (first_row + row) * outputs + first_output + 8)
+        if panel_outputs == PANEL_WIDTH {
+            load8(tile, row * PANEL_WIDTH).store_slice(mut out, (first_row + row) * outputs + first_output)
+            load8(tile, row * PANEL_WIDTH + LANES).store_slice(mut out, (first_row + row) * outputs + first_output + LANES)
         } else {
-            for column in 0..panel_outputs { out[(first_row + row) * outputs + first_output + column] = tile[row * 16 + column] }
+            for column in 0..panel_outputs { out[(first_row + row) * outputs + first_output + column] = tile[row * PANEL_WIDTH + column] }
         }
     }
 }
@@ -114,10 +126,10 @@ fn copy_tile_to_output(tile: [f32], rows: u64, panel_outputs: u64, mut out: [f32
 fn rows_by_panel(input: [f32], rows: u64, inputs: u64, panel: [u8], panel_bias: [f32], mut out: [f32], first_output: u64, panel_outputs: u64, outputs: u64) {
     let tile: [f32; 64] = [0.0f32; 64]
     let row: u64 = 0
-    while row + 4 <= rows {
-        four_rows_by_panel(input[row * inputs..(row + 4) * inputs], inputs, panel, panel_bias, mut tile)
-        copy_tile_to_output(tile, 4, panel_outputs, mut out, row, first_output, outputs)
-        row += 4
+    while row + TILE_ROWS <= rows {
+        four_rows_by_panel(input[row * inputs..(row + TILE_ROWS) * inputs], inputs, panel, panel_bias, mut tile)
+        copy_tile_to_output(tile, TILE_ROWS, panel_outputs, mut out, row, first_output, outputs)
+        row += TILE_ROWS
     }
     while row < rows {
         row_by_panel(input[row * inputs..(row + 1) * inputs], inputs, panel, panel_bias, mut tile)
@@ -133,12 +145,12 @@ pub fn FloatMatrix.apply_into(matrix: FloatMatrix, weights: [u8], input: [f32], 
     let panel_bias: [f32; 16] = [0.0f32; 16]
     let first_row: u64 = 0
     while first_row < rows {
-        let end_row = if first_row + 64 < rows { first_row + 64 } else { rows }
+        let end_row = if first_row + FLOAT_ROWS_AT_ONCE < rows { first_row + FLOAT_ROWS_AT_ONCE } else { rows }
         for panel in 0..(outputs + PANEL_WIDTH - 1) / PANEL_WIDTH {
             let first_output = panel * PANEL_WIDTH
             let panel_outputs = if outputs - first_output < PANEL_WIDTH { outputs - first_output } else { PANEL_WIDTH }
             load_panel_bias(bias, first_output, panel_outputs, mut panel_bias)
-            rows_by_panel(input[first_row * inputs..end_row * inputs], end_row - first_row, inputs, panels[panel * inputs * 64..(panel + 1) * inputs * 64], panel_bias, mut out[first_row * outputs..end_row * outputs], first_output, panel_outputs, outputs)
+            rows_by_panel(input[first_row * inputs..end_row * inputs], end_row - first_row, inputs, panels[panel * inputs * PANEL_ROW_BYTES..(panel + 1) * inputs * PANEL_ROW_BYTES], panel_bias, mut out[first_row * outputs..end_row * outputs], first_output, panel_outputs, outputs)
         }
         first_row = end_row
     }
@@ -161,10 +173,10 @@ struct QuantizedRows {
 @overflow(wrap)
 fn scale_and_round8(values: simd<f32, 8>, scale: simd<f32, 8>) -> simd<i32, 8> {
     let bits = tinyasr.num.bits_of_floats8(values * scale)
-    let magnitude = tinyasr.num.floats_of_bits8(bits & std.simd.i32x8.splat(0x7fff_ffff)) + splat8(0.5)
+    let magnitude = tinyasr.num.floats_of_bits8(bits & std.simd.i32x8.splat(tinyasr.num.ALL_BUT_SIGN)) + splat8(0.5)
     let nearest = (magnitude + splat8(tinyasr.num.ROUNDING_OFFSET)) - splat8(tinyasr.num.ROUNDING_OFFSET)
     let whole = std.simd.f32x8.select(nearest > magnitude, nearest - splat8(1.0), nearest)
-    let integer = tinyasr.num.bits_of_floats8(whole + splat8(tinyasr.num.ROUNDING_OFFSET)) - std.simd.i32x8.splat(0x4b40_0000)
+    let integer = tinyasr.num.bits_of_floats8(whole + splat8(tinyasr.num.ROUNDING_OFFSET)) - std.simd.i32x8.splat(tinyasr.num.ROUNDING_OFFSET_BITS)
     let sign = bits >> std.simd.i32x8.splat(31)
     (integer ^ sign) - sign
 }
@@ -175,39 +187,39 @@ fn quantize_group(values: [f32], mut words: [i32]) -> (f32, i32) {
     let size = values.len()
     let largest8 = splat8(0.0)
     let at: u64 = 0
-    while at + 8 <= size {
+    while at + LANES <= size {
         largest8 = tinyasr.num.max8(tinyasr.num.abs8(load8(values, at)), largest8)
-        at += 8
+        at += LANES
     }
     let lanes = largest8.to_array()
     let largest: f32 = 0.0
-    for lane in 0..8 { if lanes[lane] > largest { largest = lanes[lane] } }
-    let scale: f32 = if largest > 0.0 { 127.0 / largest } else { 0.0 }
+    for lane in 0..LANES { if lanes[lane] > largest { largest = lanes[lane] } }
+    let scale: f32 = if largest > 0.0 { LARGEST_CODE / largest } else { 0.0 }
     let scale8 = splat8(scale)
     let sum8 = std.simd.i32x8.splat(0)
     let low_byte = std.simd.i32x8.splat(255)
     let start: u64 = 0
-    while start + 32 <= size {
+    while start + 4 * LANES <= size {
         let codes0 = scale_and_round8(load8(values, start), scale8)
-        let codes1 = scale_and_round8(load8(values, start + 8), scale8)
-        let codes2 = scale_and_round8(load8(values, start + 16), scale8)
-        let codes3 = scale_and_round8(load8(values, start + 24), scale8)
+        let codes1 = scale_and_round8(load8(values, start + LANES), scale8)
+        let codes2 = scale_and_round8(load8(values, start + 2 * LANES), scale8)
+        let codes3 = scale_and_round8(load8(values, start + 3 * LANES), scale8)
         sum8 = sum8 + codes0 + codes1 + codes2 + codes3
         let word = (codes0 & low_byte) | ((codes1 & low_byte) << std.simd.i32x8.splat(8)) | ((codes2 & low_byte) << std.simd.i32x8.splat(16)) | (codes3 << std.simd.i32x8.splat(24))
         word.store_slice(mut words, start / 4)
-        start += 32
+        start += 4 * LANES
     }
     let total = sum8.reduce_add()
-    while start + 8 <= size {
+    while start + LANES <= size {
         let codes = scale_and_round8(load8(values, start), scale8).to_array()
         for half in 0..2 {
             let first = half * 4
             words[start / 4 + half] = (codes[first] & 255) | ((codes[first + 1] & 255) << 8) | ((codes[first + 2] & 255) << 16) | (codes[first + 3] << 24)
             total += codes[first] + codes[first + 1] + codes[first + 2] + codes[first + 3]
         }
-        start += 8
+        start += LANES
     }
-    (largest / 127.0, total)
+    (largest / LARGEST_CODE, total)
 }
 
 @inline(never)
@@ -248,7 +260,7 @@ fn group_dot_products(panel: [u8], half: u64, row0: [i32], row1: [i32], row2: [i
     let sums1 = sums0
     let sums2 = sums0
     let sums3 = sums0
-    let steps = panel.len() / 64
+    let steps = panel.len() / PANEL_ROW_BYTES
     let pairs_per_step: u64 = if four_bit { 4 } else { 2 }
     let pairs0 = row0[0..steps * pairs_per_step]
     let pairs1 = row1[0..steps * pairs_per_step]
@@ -257,7 +269,7 @@ fn group_dot_products(panel: [u8], half: u64, row0: [i32], row1: [i32], row2: [i
     if four_bit {
         let mask = std.simd.i16x16.splat(15)
         for step in 0..steps {
-            let codes = std.simd.i16x16.load(panel, step * 64 + half * 32)
+            let codes = std.simd.i16x16.load(panel, step * PANEL_ROW_BYTES + half * HALF_ROW_BYTES)
             let even_low = codes & mask
             let even_high = (codes >> std.simd.i16x16.splat(4)) & mask
             let odd_low = (codes >> std.simd.i16x16.splat(8)) & mask
@@ -270,7 +282,7 @@ fn group_dot_products(panel: [u8], half: u64, row0: [i32], row1: [i32], row2: [i
     } else {
         let mask = std.simd.i16x16.splat(255)
         for step in 0..steps {
-            let codes = std.simd.i16x16.load(panel, step * 64 + half * 32)
+            let codes = std.simd.i16x16.load(panel, step * PANEL_ROW_BYTES + half * HALF_ROW_BYTES)
             let even = codes & mask
             let odd = (codes >> std.simd.i16x16.splat(8)) & mask
             sums0 = sums0 + std.simd.i16x16.madd(even, splat_int16_pair(pairs0[step * 2])) + std.simd.i16x16.madd(odd, splat_int16_pair(pairs0[step * 2 + 1]))
@@ -297,9 +309,9 @@ fn IntMatrix.four_rows_by_panel(matrix: IntMatrix, weights: [u8], activations: Q
     let groups = inputs / group
     let weights_per_step: u64 = if matrix.four_bit { 8 } else { 4 }
     let code_offset: i32 = if matrix.four_bit { 8 } else { 128 }
-    let group_bytes = group / weights_per_step * 64
-    let panel = weights[matrix.weights_at..][panel_index * (inputs / weights_per_step) * 64..(panel_index + 1) * (inputs / weights_per_step) * 64]
-    let scales = weights[matrix.scales_at..][panel_index * groups * 64..(panel_index + 1) * groups * 64]
+    let group_bytes = group / weights_per_step * PANEL_ROW_BYTES
+    let panel = weights[matrix.weights_at..][panel_index * (inputs / weights_per_step) * PANEL_ROW_BYTES..(panel_index + 1) * (inputs / weights_per_step) * PANEL_ROW_BYTES]
+    let scales = weights[matrix.scales_at..][panel_index * groups * PANEL_ROW_BYTES..(panel_index + 1) * groups * PANEL_ROW_BYTES]
     tile.fill(0.0)
     let group_pairs = group / 2
     let pairs = activations.int16_pairs[0..]
@@ -312,18 +324,18 @@ fn IntMatrix.four_rows_by_panel(matrix: IntMatrix, weights: [u8], activations: Q
         let pairs2 = pairs[rows[2] * row_pairs + pairs_at..rows[2] * row_pairs + pairs_at + group_pairs]
         let pairs3 = pairs[rows[3] * row_pairs + pairs_at..rows[3] * row_pairs + pairs_at + group_pairs]
         for half in 0..2 {
-            let weight_scales = std.simd.f32x8.load(scales, index * 64 + half * 32)
+            let weight_scales = std.simd.f32x8.load(scales, index * PANEL_ROW_BYTES + half * HALF_ROW_BYTES)
             let dots = {
                 // Constant panel sizes let the compiler unroll the two common groups.
-                if matrix.four_bit && group == 64 { group_dot_products(panel[index * 512..index * 512 + 512], half, pairs0, pairs1, pairs2, pairs3, true) }
-                else if matrix.four_bit && group == 32 { group_dot_products(panel[index * 256..index * 256 + 256], half, pairs0, pairs1, pairs2, pairs3, true) }
+                if matrix.four_bit && group == 64 { group_dot_products(panel[index * BYTES_IN_GROUP_OF_64..(index + 1) * BYTES_IN_GROUP_OF_64], half, pairs0, pairs1, pairs2, pairs3, true) }
+                else if matrix.four_bit && group == 32 { group_dot_products(panel[index * BYTES_IN_GROUP_OF_32..(index + 1) * BYTES_IN_GROUP_OF_32], half, pairs0, pairs1, pairs2, pairs3, true) }
                 else if matrix.four_bit { group_dot_products(group_panel, half, pairs0, pairs1, pairs2, pairs3, true) }
                 else { group_dot_products(group_panel, half, pairs0, pairs1, pairs2, pairs3, false) }
             }
-            add_scaled_dots(mut tile, 0 + half * 8, dots[0], code_offset * activations.sums[rows[0] * groups + index], activations.scales[rows[0] * groups + index], weight_scales)
-            add_scaled_dots(mut tile, 16 + half * 8, dots[1], code_offset * activations.sums[rows[1] * groups + index], activations.scales[rows[1] * groups + index], weight_scales)
-            add_scaled_dots(mut tile, 32 + half * 8, dots[2], code_offset * activations.sums[rows[2] * groups + index], activations.scales[rows[2] * groups + index], weight_scales)
-            add_scaled_dots(mut tile, 48 + half * 8, dots[3], code_offset * activations.sums[rows[3] * groups + index], activations.scales[rows[3] * groups + index], weight_scales)
+            add_scaled_dots(mut tile, half * LANES, dots[0], code_offset * activations.sums[rows[0] * groups + index], activations.scales[rows[0] * groups + index], weight_scales)
+            add_scaled_dots(mut tile, PANEL_WIDTH + half * LANES, dots[1], code_offset * activations.sums[rows[1] * groups + index], activations.scales[rows[1] * groups + index], weight_scales)
+            add_scaled_dots(mut tile, 2 * PANEL_WIDTH + half * LANES, dots[2], code_offset * activations.sums[rows[2] * groups + index], activations.scales[rows[2] * groups + index], weight_scales)
+            add_scaled_dots(mut tile, 3 * PANEL_WIDTH + half * LANES, dots[3], code_offset * activations.sums[rows[3] * groups + index], activations.scales[rows[3] * groups + index], weight_scales)
         }
     }
 }
@@ -333,13 +345,13 @@ pub fn IntMatrix.apply_into(matrix: IntMatrix, weights: [u8], input: [f32], rows
     let inputs = matrix.inputs
     let panels = (outputs + PANEL_WIDTH - 1) / PANEL_WIDTH
     let groups = inputs / matrix.group
-    let most_rows = if rows < ROWS_AT_ONCE { rows } else { ROWS_AT_ONCE }
+    let most_rows = if rows < INTEGER_ROWS_AT_ONCE { rows } else { INTEGER_ROWS_AT_ONCE }
     let activations = QuantizedRows { words: Vec.filled<i32>(most_rows * inputs / 4, 0), int16_pairs: Vec.filled<i32>(most_rows * inputs / 2, 0), scales: Vec.filled<f32>(most_rows * groups, 0.0), sums: Vec.filled<i32>(most_rows * groups, 0) }
     let tile: [f32; 64] = [0.0f32; 64]
     let panel_bias: [f32; 16] = [0.0f32; 16]
     let first_row: u64 = 0
     while first_row < rows {
-        let block_rows = if first_row + ROWS_AT_ONCE < rows { ROWS_AT_ONCE } else { rows - first_row }
+        let block_rows = if first_row + INTEGER_ROWS_AT_ONCE < rows { INTEGER_ROWS_AT_ONCE } else { rows - first_row }
         activations.quantize_and_get_scale(input[first_row * inputs..(first_row + block_rows) * inputs], block_rows, inputs, matrix.group)
         for panel in 0..panels {
             let first_output = panel * PANEL_WIDTH
@@ -351,10 +363,10 @@ pub fn IntMatrix.apply_into(matrix: IntMatrix, weights: [u8], input: [f32], rows
                 // the last rows are done again rather than handled apart
                 let tile_rows: [u64; 4] = [row, if rows_left > 1 { row + 1 } else { row }, if rows_left > 2 { row + 2 } else { row }, if rows_left > 3 { row + 3 } else { row }]
                 matrix.four_rows_by_panel(weights, activations, tile_rows, panel, mut tile)
-                let rows_done = if rows_left < 4 { rows_left } else { 4 }
-                for tile_row in 0..rows_done { add_panel_bias(mut tile[tile_row * 16..tile_row * 16 + 16], panel_bias) }
+                let rows_done = if rows_left < TILE_ROWS { rows_left } else { TILE_ROWS }
+                for tile_row in 0..rows_done { add_panel_bias(mut tile[tile_row * PANEL_WIDTH..(tile_row + 1) * PANEL_WIDTH], panel_bias) }
                 copy_tile_to_output(tile, rows_done, panel_outputs, mut out, first_row + row, first_output, outputs)
-                row += 4
+                row += TILE_ROWS
             }
         }
         first_row += block_rows
@@ -364,7 +376,7 @@ pub fn IntMatrix.apply_into(matrix: IntMatrix, weights: [u8], input: [f32], rows
 @inline(always)
 fn add_panel_bias(mut sums: [f32], panel_bias: [f32]) {
     (load8(sums, 0) + load8(panel_bias, 0)).store_slice(mut sums, 0)
-    (load8(sums, 8) + load8(panel_bias, 8)).store_slice(mut sums, 8)
+    (load8(sums, LANES) + load8(panel_bias, LANES)).store_slice(mut sums, LANES)
 }
 
 @inline(always)
@@ -380,7 +392,7 @@ fn four_rows_by_byte_panel(rows: [f32], inputs: u64, panel: [u8], mut tile: [f32
     let row1 = rows[inputs..2 * inputs]
     let row2 = rows[2 * inputs..3 * inputs]
     let row3 = rows[3 * inputs..4 * inputs]
-    let weights = panel[0..inputs * 16]
+    let weights = panel[0..inputs * PANEL_WIDTH]
     let sums0_low = splat8(0.0)
     let sums0_high = sums0_low
     let sums1_low = sums0_low
@@ -390,7 +402,7 @@ fn four_rows_by_byte_panel(rows: [f32], inputs: u64, panel: [u8], mut tile: [f32
     let sums3_low = sums0_low
     let sums3_high = sums0_low
     for input in 0..inputs {
-        let (weights_low, weights_high) = load_bytes_as_floats(weights, input * 16)
+        let (weights_low, weights_high) = load_bytes_as_floats(weights, input * PANEL_WIDTH)
         let value0 = splat8(row0[input])
         sums0_low = tinyasr.num.add_product8(sums0_low, value0, weights_low)
         sums0_high = tinyasr.num.add_product8(sums0_high, value0, weights_high)
@@ -405,23 +417,23 @@ fn four_rows_by_byte_panel(rows: [f32], inputs: u64, panel: [u8], mut tile: [f32
         sums3_high = tinyasr.num.add_product8(sums3_high, value3, weights_high)
     }
     sums0_low.store_slice(mut tile, 0)
-    sums0_high.store_slice(mut tile, 8)
-    sums1_low.store_slice(mut tile, 16)
-    sums1_high.store_slice(mut tile, 24)
-    sums2_low.store_slice(mut tile, 32)
-    sums2_high.store_slice(mut tile, 40)
-    sums3_low.store_slice(mut tile, 48)
-    sums3_high.store_slice(mut tile, 56)
+    sums0_high.store_slice(mut tile, LANES)
+    sums1_low.store_slice(mut tile, PANEL_WIDTH)
+    sums1_high.store_slice(mut tile, PANEL_WIDTH + LANES)
+    sums2_low.store_slice(mut tile, 2 * PANEL_WIDTH)
+    sums2_high.store_slice(mut tile, 2 * PANEL_WIDTH + LANES)
+    sums3_low.store_slice(mut tile, 3 * PANEL_WIDTH)
+    sums3_high.store_slice(mut tile, 3 * PANEL_WIDTH + LANES)
 }
 
 /// Four panels at once, so that no sum waits for the one before.
 @inline(never)
 fn row_by_four_byte_panels(row: [f32], inputs: u64, panels: [u8], mut sums: [f32]) {
     let values = row[0..inputs]
-    let panel0 = panels[0..inputs * 16]
-    let panel1 = panels[inputs * 16..inputs * 32]
-    let panel2 = panels[inputs * 32..inputs * 48]
-    let panel3 = panels[inputs * 48..inputs * 64]
+    let panel0 = panels[0..inputs * PANEL_WIDTH]
+    let panel1 = panels[inputs * PANEL_WIDTH..2 * inputs * PANEL_WIDTH]
+    let panel2 = panels[2 * inputs * PANEL_WIDTH..3 * inputs * PANEL_WIDTH]
+    let panel3 = panels[3 * inputs * PANEL_WIDTH..4 * inputs * PANEL_WIDTH]
     let sums0_low = splat8(0.0)
     let sums0_high = sums0_low
     let sums1_low = sums0_low
@@ -432,33 +444,33 @@ fn row_by_four_byte_panels(row: [f32], inputs: u64, panels: [u8], mut sums: [f32
     let sums3_high = sums0_low
     for input in 0..inputs {
         let value = splat8(values[input])
-        let (low0, high0) = load_bytes_as_floats(panel0, input * 16)
+        let (low0, high0) = load_bytes_as_floats(panel0, input * PANEL_WIDTH)
         sums0_low = tinyasr.num.add_product8(sums0_low, value, low0)
         sums0_high = tinyasr.num.add_product8(sums0_high, value, high0)
-        let (low1, high1) = load_bytes_as_floats(panel1, input * 16)
+        let (low1, high1) = load_bytes_as_floats(panel1, input * PANEL_WIDTH)
         sums1_low = tinyasr.num.add_product8(sums1_low, value, low1)
         sums1_high = tinyasr.num.add_product8(sums1_high, value, high1)
-        let (low2, high2) = load_bytes_as_floats(panel2, input * 16)
+        let (low2, high2) = load_bytes_as_floats(panel2, input * PANEL_WIDTH)
         sums2_low = tinyasr.num.add_product8(sums2_low, value, low2)
         sums2_high = tinyasr.num.add_product8(sums2_high, value, high2)
-        let (low3, high3) = load_bytes_as_floats(panel3, input * 16)
+        let (low3, high3) = load_bytes_as_floats(panel3, input * PANEL_WIDTH)
         sums3_low = tinyasr.num.add_product8(sums3_low, value, low3)
         sums3_high = tinyasr.num.add_product8(sums3_high, value, high3)
     }
     sums0_low.store_slice(mut sums, 0)
-    sums0_high.store_slice(mut sums, 8)
-    sums1_low.store_slice(mut sums, 16)
-    sums1_high.store_slice(mut sums, 24)
-    sums2_low.store_slice(mut sums, 32)
-    sums2_high.store_slice(mut sums, 40)
-    sums3_low.store_slice(mut sums, 48)
-    sums3_high.store_slice(mut sums, 56)
+    sums0_high.store_slice(mut sums, LANES)
+    sums1_low.store_slice(mut sums, PANEL_WIDTH)
+    sums1_high.store_slice(mut sums, PANEL_WIDTH + LANES)
+    sums2_low.store_slice(mut sums, 2 * PANEL_WIDTH)
+    sums2_high.store_slice(mut sums, 2 * PANEL_WIDTH + LANES)
+    sums3_low.store_slice(mut sums, 3 * PANEL_WIDTH)
+    sums3_high.store_slice(mut sums, 3 * PANEL_WIDTH + LANES)
 }
 
 @inline(always)
 fn scale_and_add_bias(mut sums: [f32], panel_bias: [f32], scales: [u8]) {
     (load8(panel_bias, 0) + load8(sums, 0) * std.simd.f32x8.load(scales, 0)).store_slice(mut sums, 0)
-    (load8(panel_bias, 8) + load8(sums, 8) * std.simd.f32x8.load(scales, 32)).store_slice(mut sums, 8)
+    (load8(panel_bias, LANES) + load8(sums, LANES) * std.simd.f32x8.load(scales, HALF_ROW_BYTES)).store_slice(mut sums, LANES)
 }
 
 pub fn ByteMatrix.apply_into(matrix: ByteMatrix, weights: [u8], input: [f32], rows: u64, many: bool, bias: [u8], mut out: [f32]) {
@@ -469,18 +481,18 @@ fn ByteMatrix.apply_to_many(matrix: ByteMatrix, weights: [u8], input: [f32], row
     let outputs = matrix.outputs
     let inputs = matrix.inputs
     let panel_bias: [f32; 16] = [0.0f32; 16]
-    let scaled_panel = Vec.filled<u8>(inputs * 64, 0)
+    let scaled_panel = Vec.filled<u8>(inputs * PANEL_ROW_BYTES, 0)
     for panel_index in 0..(outputs + PANEL_WIDTH - 1) / PANEL_WIDTH {
         let first_output = panel_index * PANEL_WIDTH
         let panel_outputs = if outputs - first_output < PANEL_WIDTH { outputs - first_output } else { PANEL_WIDTH }
         load_panel_bias(bias, first_output, panel_outputs, mut panel_bias)
         let panel = weights[matrix.weights_at..][panel_index * inputs * PANEL_WIDTH..(panel_index + 1) * inputs * PANEL_WIDTH]
         let scales_low = std.simd.f32x8.load(weights[matrix.scales_at..], 4 * first_output)
-        let scales_high = std.simd.f32x8.load(weights[matrix.scales_at..], 4 * first_output + 32)
+        let scales_high = std.simd.f32x8.load(weights[matrix.scales_at..], 4 * first_output + HALF_ROW_BYTES)
         for input_index in 0..inputs {
             let (weights_low, weights_high) = load_bytes_as_floats(panel, input_index * PANEL_WIDTH)
-            (weights_low * scales_low).store(mut scaled_panel, input_index * 64)
-            (weights_high * scales_high).store(mut scaled_panel, input_index * 64 + 32)
+            (weights_low * scales_low).store(mut scaled_panel, input_index * PANEL_ROW_BYTES)
+            (weights_high * scales_high).store(mut scaled_panel, input_index * PANEL_ROW_BYTES + HALF_ROW_BYTES)
         }
         rows_by_panel(input, rows, inputs, scaled_panel, panel_bias, mut out, first_output, panel_outputs, outputs)
     }
@@ -492,38 +504,38 @@ fn ByteMatrix.apply_to_few(matrix: ByteMatrix, weights: [u8], input: [f32], rows
     let panels = (outputs + PANEL_WIDTH - 1) / PANEL_WIDTH
     let panel_bias: [f32; 16] = [0.0f32; 16]
     let tile: [f32; 64] = [0.0f32; 64]
-    let tiled_rows = rows / 4 * 4
+    let tiled_rows = rows / TILE_ROWS * TILE_ROWS
     for panel in 0..panels {
         let first_output = panel * PANEL_WIDTH
         let panel_outputs = if outputs - first_output < PANEL_WIDTH { outputs - first_output } else { PANEL_WIDTH }
         load_panel_bias(bias, first_output, panel_outputs, mut panel_bias)
         let row: u64 = 0
         while row < tiled_rows {
-            four_rows_by_byte_panel(input[row * inputs..(row + 4) * inputs], inputs, weights[matrix.weights_at..][panel * inputs * PANEL_WIDTH..(panel + 1) * inputs * PANEL_WIDTH], mut tile)
-            for tile_row in 0..4 { scale_and_add_bias(mut tile[tile_row * 16..tile_row * 16 + 16], panel_bias, weights[matrix.scales_at..][4 * first_output..4 * first_output + 64]) }
-            copy_tile_to_output(tile, 4, panel_outputs, mut out, row, first_output, outputs)
-            row += 4
+            four_rows_by_byte_panel(input[row * inputs..(row + TILE_ROWS) * inputs], inputs, weights[matrix.weights_at..][panel * inputs * PANEL_WIDTH..(panel + 1) * inputs * PANEL_WIDTH], mut tile)
+            for tile_row in 0..TILE_ROWS { scale_and_add_bias(mut tile[tile_row * PANEL_WIDTH..(tile_row + 1) * PANEL_WIDTH], panel_bias, weights[matrix.scales_at..][4 * first_output..4 * first_output + PANEL_ROW_BYTES]) }
+            copy_tile_to_output(tile, TILE_ROWS, panel_outputs, mut out, row, first_output, outputs)
+            row += TILE_ROWS
         }
     }
     if tiled_rows == rows { return }
     // four panels at a time: the last ones are done again, and a short matrix gets zeros after it
-    let padded_panels: Vec<u8> = if panels < 4 { weights[matrix.weights_at..matrix.weights_at + panels * inputs * PANEL_WIDTH].to_vec() } else { Vec.new() }
-    if panels < 4 { padded_panels.append_copy(Vec.filled<u8>((4 - panels) * inputs * PANEL_WIDTH, 0)) }
+    let padded_panels: Vec<u8> = if panels < PANELS_AT_ONCE { weights[matrix.weights_at..matrix.weights_at + panels * inputs * PANEL_WIDTH].to_vec() } else { Vec.new() }
+    if panels < PANELS_AT_ONCE { padded_panels.append_copy(Vec.filled<u8>((PANELS_AT_ONCE - panels) * inputs * PANEL_WIDTH, 0)) }
     for row in tiled_rows..rows {
         let panel: u64 = 0
         while panel < panels {
-            let first_panel = if panel + 4 <= panels { panel } else if panels >= 4 { panels - 4 } else { 0 }
+            let first_panel = if panel + PANELS_AT_ONCE <= panels { panel } else if panels >= PANELS_AT_ONCE { panels - PANELS_AT_ONCE } else { 0 }
             let input_row = input[row * inputs..(row + 1) * inputs]
-            if panels < 4 { row_by_four_byte_panels(input_row, inputs, padded_panels, mut tile) } else { row_by_four_byte_panels(input_row, inputs, weights[matrix.weights_at..][first_panel * inputs * PANEL_WIDTH..(first_panel + 4) * inputs * PANEL_WIDTH], mut tile) }
-            for tile_row in 0..4 {
+            if panels < PANELS_AT_ONCE { row_by_four_byte_panels(input_row, inputs, padded_panels, mut tile) } else { row_by_four_byte_panels(input_row, inputs, weights[matrix.weights_at..][first_panel * inputs * PANEL_WIDTH..(first_panel + PANELS_AT_ONCE) * inputs * PANEL_WIDTH], mut tile) }
+            for tile_row in 0..PANELS_AT_ONCE {
                 let first_output = (first_panel + tile_row) * PANEL_WIDTH
                 if first_output >= outputs { break }
                 let panel_outputs = if outputs - first_output < PANEL_WIDTH { outputs - first_output } else { PANEL_WIDTH }
                 load_panel_bias(bias, first_output, panel_outputs, mut panel_bias)
-                scale_and_add_bias(mut tile[tile_row * 16..tile_row * 16 + 16], panel_bias, weights[matrix.scales_at..][4 * first_output..4 * first_output + 64])
-                copy_tile_to_output(tile[tile_row * 16..tile_row * 16 + 16], 1, panel_outputs, mut out, row, first_output, outputs)
+                scale_and_add_bias(mut tile[tile_row * PANEL_WIDTH..(tile_row + 1) * PANEL_WIDTH], panel_bias, weights[matrix.scales_at..][4 * first_output..4 * first_output + PANEL_ROW_BYTES])
+                copy_tile_to_output(tile[tile_row * PANEL_WIDTH..(tile_row + 1) * PANEL_WIDTH], 1, panel_outputs, mut out, row, first_output, outputs)
             }
-            panel += 4
+            panel += PANELS_AT_ONCE
         }
     }
 }
@@ -548,7 +560,7 @@ pub fn Linear.apply_into(linear: Linear, weights: [u8], input: [f32], rows: u64,
     match linear.weight {
         .F32(matrix) => matrix.apply_into(weights, input, rows, linear.bias.as_bytes(weights), mut out)
         .Int(matrix) => matrix.apply_into(weights, input, rows, linear.bias.as_bytes(weights), mut out)
-        .Byte(matrix) => matrix.apply_into(weights, input, rows, rows > 8, linear.bias.as_bytes(weights), mut out)
+        .Byte(matrix) => matrix.apply_into(weights, input, rows, rows > FEW_ROWS, linear.bias.as_bytes(weights), mut out)
     }
 }
 
@@ -566,7 +578,7 @@ pub fn Linear.apply_parallel(linear: Linear, weights: [u8], input: [f32], rows: 
     std.tasks.par_for_chunks_mut(mut out, block_rows * outputs, { block: u64, mut part_out: [f32] => {
         let part_rows = part_out.len() / outputs
         let part = input[block * block_rows * inputs..(block * block_rows + part_rows) * inputs]
-        if linear.weight is .Byte(matrix) { matrix.apply_into(weights, part, part_rows, rows > 8, linear.bias.as_bytes(weights), mut part_out) } else { linear.apply_into(weights, part, part_rows, mut part_out) }
+        if linear.weight is .Byte(matrix) { matrix.apply_into(weights, part, part_rows, rows > FEW_ROWS, linear.bias.as_bytes(weights), mut part_out) } else { linear.apply_into(weights, part, part_rows, mut part_out) }
     } })
     out
 }

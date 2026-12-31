@@ -1,9 +1,16 @@
 // Changed from blood-stt, ears/num.blood (Apache-2.0).
 namespace tinyasr.num
 
+pub const LANES: u64 = 8
+pub const ALL_BUT_SIGN: i32 = 0x7fff_ffff
+const MANTISSA_BITS: i32 = 23
+const EXPONENT_BIAS: f32 = 127.0
+const TWO_TO_23: f32 = 8388608.0
+const TWO_TO_23_BITS: i32 = 0x4b00_0000
 const LOG2_E: f32 = 1.4426950408889634
 /// 1.5 * 2^23: adding it leaves a small number's nearest integer in the low bits.
 pub const ROUNDING_OFFSET: f32 = 12582912.0
+pub const ROUNDING_OFFSET_BITS: i32 = 0x4b40_0000
 
 @inline(always)
 pub fn bits_of_floats8(values: simd<f32, 8>) -> simd<i32, 8> {
@@ -28,7 +35,7 @@ pub fn add_product8(sum: simd<f32, 8>, x: simd<f32, 8>, y: simd<f32, 8>) -> simd
 
 @inline(always)
 pub fn abs8(values: simd<f32, 8>) -> simd<f32, 8> {
-    floats_of_bits8(bits_of_floats8(values) & std.simd.i32x8.splat(0x7fff_ffff))
+    floats_of_bits8(bits_of_floats8(values) & std.simd.i32x8.splat(ALL_BUT_SIGN))
 }
 
 @inline(always)
@@ -45,8 +52,8 @@ pub fn exp8(x: simd<f32, 8>) -> simd<f32, 8> {
     let whole = std.simd.f32x8.select(rounded > power, rounded - splat8(1.0), rounded)
     let fraction = power - whole
     let mantissa = add_product8(splat8(1.0), fraction, add_product8(splat8(0.6931472), fraction, add_product8(splat8(0.2402265), fraction, add_product8(splat8(0.05550411), fraction, add_product8(splat8(0.009618129), fraction, splat8(0.001333355))))))
-    let exponent = bits_of_floats8(whole + splat8(127.0) + splat8(8388608.0)) - std.simd.i32x8.splat(0x4b00_0000)
-    floats_of_bits8(exponent << std.simd.i32x8.splat(23)) * mantissa
+    let exponent = bits_of_floats8(whole + splat8(EXPONENT_BIAS) + splat8(TWO_TO_23)) - std.simd.i32x8.splat(TWO_TO_23_BITS)
+    floats_of_bits8(exponent << std.simd.i32x8.splat(MANTISSA_BITS)) * mantissa
 }
 
 @inline(always)
@@ -80,7 +87,7 @@ pub fn map_each(mut values: [f32], curve: simd<f32, 8> -> simd<f32, 8>) {
     let padded: [f32; 8] = [0.0f32; 8]
     let at: u64 = 0
     while at < count {
-        let full = at + 8 <= count
+        let full = at + LANES <= count
         if !full { for j in at..count { padded[j - at] = values[j] } }
         let mapped = curve(if full { std.simd.f32x8.load_slice(values, at) } else { std.simd.f32x8.load_slice(padded, 0) })
         if full {
@@ -89,7 +96,7 @@ pub fn map_each(mut values: [f32], curve: simd<f32, 8> -> simd<f32, 8>) {
             mapped.store_slice(mut padded, 0)
             for j in at..count { values[j] = padded[j - at] }
         }
-        at += 8
+        at += LANES
     }
 }
 
@@ -134,9 +141,9 @@ pub fn add_scaled(mut sums: [f32], factor: f32, values: [f32]) {
     let count = if values.len() < sums.len() { values.len() } else { sums.len() }
     let factor8 = splat8(factor)
     let at: u64 = 0
-    while at + 8 <= count {
+    while at + LANES <= count {
         add_product8(std.simd.f32x8.load_slice(sums, at), factor8, std.simd.f32x8.load_slice(values, at)).store_slice(mut sums, at)
-        at += 8
+        at += LANES
     }
     while at < count {
         sums[at] += factor * values[at]
@@ -149,13 +156,13 @@ pub fn largest(values: [f32]) -> f32 {
     let count = values.len()
     let best8 = splat8(-std.f32.MAX)
     let at: u64 = 0
-    while at + 8 <= count {
+    while at + LANES <= count {
         best8 = max8(std.simd.f32x8.load_slice(values, at), best8)
-        at += 8
+        at += LANES
     }
     let best: f32 = -std.f32.MAX
     let lanes = best8.to_array()
-    for lane in 0..8 { if lanes[lane] > best { best = lanes[lane] } }
+    for lane in 0..LANES { if lanes[lane] > best { best = lanes[lane] } }
     while at < count {
         if values[at] > best { best = values[at] }
         at += 1
@@ -166,6 +173,7 @@ pub fn largest(values: [f32]) -> f32 {
 /// The order decides the last bits.
 @inline(never)
 pub fn sum_in_lanes(values: [f32]) -> f32 {
+    // Plain numbers here: from a named constant the compiler cannot prove the bounds, and checks each round.
     let whole = values.len() / 8 * 8
     let sums = splat8(0.0)
     let at: u64 = 0
@@ -187,10 +195,10 @@ pub fn sum_in_order(values: [f32]) -> f32 {
 /// Eight independent accumulators as in the two x86 encoder norms.
 pub fn squared_distance(values: [f32], bias: [f32]) -> f32 {
     let sums = splat8(0.0)
-    let whole = values.len() / 8 * 8
-    for i in 0..whole / 8 {
-        let centered = std.simd.f32x8.load_slice(values, i * 8)
-        if bias.len() > 0 { centered = centered - std.simd.f32x8.load_slice(bias, i * 8) }
+    let whole = values.len() / LANES * LANES
+    for i in 0..whole / LANES {
+        let centered = std.simd.f32x8.load_slice(values, i * LANES)
+        if bias.len() > 0 { centered = centered - std.simd.f32x8.load_slice(bias, i * LANES) }
         sums = sums + centered * centered
     }
     let lanes = sums.to_array()
@@ -252,9 +260,9 @@ pub fn append(mut target: Vec<f32>, values: [f32]) { target.append_copy(values.t
 pub fn multiply_each(mut values: [f32], factors: [f32]) {
     let count = if factors.len() < values.len() { factors.len() } else { values.len() }
     let at: u64 = 0
-    while at + 8 <= count {
+    while at + LANES <= count {
         (std.simd.f32x8.load_slice(values, at) * std.simd.f32x8.load_slice(factors, at)).store_slice(mut values, at)
-        at += 8
+        at += LANES
     }
     while at < count {
         values[at] = values[at] * factors[at]

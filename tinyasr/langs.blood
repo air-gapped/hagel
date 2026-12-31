@@ -3,9 +3,9 @@ namespace tinyasr.langs
 
 @derive(Copy)
 pub enum Units {
-    Word
-    Char
-    Khmer
+    WholeWords
+    Characters
+    KhmerSyllables
 }
 
 pub struct Lang {
@@ -20,7 +20,7 @@ pub struct Lang {
 }
 
 pub fn Lang.new(code: str) -> Lang {
-    Lang { code: code.clone(), full_stop: ".", open_quote: "", close_quote: "", own_letters: "", units: .Word, sentence_ends: "", trailing_marks: "" }
+    Lang { code: code.clone(), full_stop: ".", open_quote: "", close_quote: "", own_letters: "", units: .WholeWords, sentence_ends: "", trailing_marks: "" }
 }
 
 pub fn load(tensors: tinyasr.tensors.Tensors, count: u64) -> Vec<Lang> fails { tinyasr.tensors.Error } {
@@ -42,11 +42,11 @@ fn from_file(tensors: tinyasr.tensors.Tensors, index: u64) -> Lang fails { tinya
         lang.close_quote = character_at(quotes, 1)
     }
     lang.own_letters = rule_text(tensors, "lang.$index.own")
-    if (tensors.optional_setting("lang.$index.syllables") ?? 0) != 0 { lang.units = .Khmer }
+    if (tensors.optional_setting("lang.$index.syllables") ?? 0) != 0 { lang.units = .KhmerSyllables }
     let unit_name = rule_text(tensors, "lang.$index.units")
-    if unit_name == "char" { lang.units = .Char }
-    if unit_name == "khmer" { lang.units = .Khmer }
-    if unit_name == "word" { lang.units = .Word }
+    if unit_name == "char" { lang.units = .Characters }
+    if unit_name == "khmer" { lang.units = .KhmerSyllables }
+    if unit_name == "word" { lang.units = .WholeWords }
     if unit_name != "" && unit_name != "char" && unit_name != "khmer" && unit_name != "word" {
         fail tinyasr.tensors.Error { message: "model file: unknown lang.K.units" }
     }
@@ -77,7 +77,7 @@ fn from_built_in_list(tensors: tinyasr.tensors.Tensors, index: u64, count: u64) 
         lang.full_stop = "។"
         lang.open_quote = "“"
         lang.close_quote = "”"
-        lang.units = .Khmer
+        lang.units = .KhmerSyllables
     }
     lang
 }

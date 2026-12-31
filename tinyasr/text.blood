@@ -7,15 +7,25 @@ pub const END_OF_SPEECH: u32 = 12
 const WRITING_DELAY_SECONDS: f64 = 0.32
 const FRAME_SECONDS: f64 = 0.04
 const CLOSED_GAP_FRAMES: i64 = 3
+const OPENING_MARKS: str = "«“「『《(（\""
+const OPEN_QUOTE: u32 = 0xAB
+const CLOSE_QUOTE: u32 = 0xBB
+const FIRST_CJK: u32 = 0x2E80
+const FIRST_KHMER: u32 = 0x1780
+const LAST_KHMER: u32 = 0x17FF
+const LAST_KHMER_CONSONANT: u32 = 0x17A2
+const LAST_KHMER_LETTER: u32 = 0x17B3
+const FIRST_KHMER_MARK: u32 = 0x17D4
+const LAST_KHMER_MARK: u32 = 0x17DC
 const KHMER_SHORT_VOWEL_SIGN: u32 = 0x17CB
 const KHMER_SUBSCRIPT_SIGN: u32 = 0x17D2
 
 pub struct Word {
     pub text: str,
     /// A mark after a word often comes only once the pause is heard.
-    pub first_at: f64,
-    pub last_sound_at: f64,
-    pub token_times: Vec<(u64, f64)>,
+    pub first_token_seconds: f64,
+    pub last_sound_seconds: f64,
+    pub token_bytes_and_seconds: Vec<(u64, f64)>,
     pub joins_previous: bool,
 }
 
@@ -29,19 +39,19 @@ pub fn any_scalar(text: str, accepts: u32 -> bool) -> bool {
 
 fn contains_scalar(marks: str, scalar: u32) -> bool { any_scalar(marks, { mark => mark == scalar }) }
 
-pub fn join_pieces(pieces: [str], tokens: [tinyasr.model.Token], start: f64) -> Vec<Word> {
+pub fn join_pieces(pieces: [str], tokens: [tinyasr.model.Token], start_seconds: f64) -> Vec<Word> {
     let words = Vec.new<Word>()
     for token in tokens {
         if token.id == END_OF_SPEECH { continue }
         let piece = if token.id.to_u64() < pieces.len() { pieces[token.id].clone() } else { "" }
-        let at = start + token.frame.to_f64() * 0.04
+        let at_seconds = start_seconds + token.frame.to_f64() * FRAME_SECONDS
         let count = words.len()
         if count > 0 && !piece.starts_with("▁") {
-            words[count - 1].token_times.push((words[count - 1].text.len(), at))
+            words[count - 1].token_bytes_and_seconds.push((words[count - 1].text.len(), at_seconds))
             words[count - 1].text.push(piece)
-            if any_scalar(piece, { scalar => is_letter_or_digit(scalar) }) { words[count - 1].last_sound_at = at }
+            if any_scalar(piece, { scalar => is_letter_or_digit(scalar) }) { words[count - 1].last_sound_seconds = at_seconds }
         } else {
-            words.push(Word { text: piece.replace("▁", ""), first_at: at, last_sound_at: at, token_times: [(0u64, at)].to_vec(), joins_previous: false })
+            words.push(Word { text: piece.replace("▁", ""), first_token_seconds: at_seconds, last_sound_seconds: at_seconds, token_bytes_and_seconds: [(0u64, at_seconds)].to_vec(), joins_previous: false })
         }
     }
     drop_empty(words)
@@ -57,9 +67,9 @@ pub fn split_into_units(words: [Word], units: tinyasr.langs.Units) -> Vec<Word> 
     let out = Vec.new<Word>()
     for word in words {
         match units {
-            .Word => out.push(word.clone()),
-            .Char => if any_scalar(word.text, { scalar => is_unspaced_script(scalar) }) { split_characters(word, mut out) } else { out.push(word.clone()) },
-            .Khmer => if any_scalar(word.text, { scalar => is_khmer(scalar) }) { split_khmer_syllables(word, mut out) } else { out.push(word.clone()) },
+            .WholeWords => out.push(word.clone()),
+            .Characters => if any_scalar(word.text, { scalar => is_unspaced_script(scalar) }) { split_characters(word, mut out) } else { out.push(word.clone()) },
+            .KhmerSyllables => if any_scalar(word.text, { scalar => is_khmer(scalar) }) { split_khmer_syllables(word, mut out) } else { out.push(word.clone()) },
         }
     }
     out
@@ -72,9 +82,9 @@ pub fn scalars(text: str) -> Vec<u32> {
 }
 
 fn Word.time_of_byte(word: Word, byte_at: u64) -> f64 {
-    let at = word.first_at
-    for (token_byte, token_at) in word.token_times { if token_byte <= byte_at { at = token_at } }
-    at
+    let seconds = word.first_token_seconds
+    for (token_byte, token_seconds) in word.token_bytes_and_seconds { if token_byte <= byte_at { seconds = token_seconds } }
+    seconds
 }
 
 fn cut_and_time(word: Word, scalars: [u32], cuts: [(u64, u64)], mut out: Vec<Word>) {
@@ -88,13 +98,13 @@ fn cut_and_time(word: Word, scalars: [u32], cuts: [(u64, u64)], mut out: Vec<Wor
         let (from, to) = cuts[index]
         let text = ""
         for i in from..to { text.push(std.text.from_scalar(scalars[i])) }
-        let first_at = word.time_of_byte(byte_offsets[from])
-        let last_sound_at = word.time_of_byte(byte_offsets[to - 1])
-        out.push(Word { text, first_at, last_sound_at, token_times: [(0u64, first_at)].to_vec(), joins_previous: index > 0 || word.joins_previous })
+        let first_token_seconds = word.time_of_byte(byte_offsets[from])
+        let last_sound_seconds = word.time_of_byte(byte_offsets[to - 1])
+        out.push(Word { text, first_token_seconds, last_sound_seconds, token_bytes_and_seconds: [(0u64, first_token_seconds)].to_vec(), joins_previous: index > 0 || word.joins_previous })
     }
 }
 
-fn is_unspaced_script(scalar: u32) -> bool { scalar >= 0x2E80 && is_letter(scalar) }
+fn is_unspaced_script(scalar: u32) -> bool { scalar >= FIRST_CJK && is_letter(scalar) }
 
 fn is_spaced_letter_or_digit(scalar: u32) -> bool { is_letter_or_digit(scalar) && !is_unspaced_script(scalar) }
 
@@ -105,7 +115,7 @@ fn split_characters(word: Word, mut out: Vec<Word>) {
     for i in 1..letters.len() {
         let now = letters[i]
         let before = letters[i - 1]
-        if !contains_scalar("«“「『《(（\"", before) && (is_unspaced_script(now) || contains_scalar("«“「『《(（\"", now) || (is_spaced_letter_or_digit(now) && !(is_spaced_letter_or_digit(before) || contains_scalar(".,:'-%", before)))) {
+        if !contains_scalar(OPENING_MARKS, before) && (is_unspaced_script(now) || contains_scalar(OPENING_MARKS, now) || (is_spaced_letter_or_digit(now) && !(is_spaced_letter_or_digit(before) || contains_scalar(".,:'-%", before)))) {
             cuts.push((start, i))
             start = i
         }
@@ -114,12 +124,12 @@ fn split_characters(word: Word, mut out: Vec<Word>) {
     cut_and_time(word, letters, cuts, mut out)
 }
 
-fn is_khmer(scalar: u32) -> bool { scalar >= 0x1780 && scalar <= 0x17FF }
+fn is_khmer(scalar: u32) -> bool { scalar >= FIRST_KHMER && scalar <= LAST_KHMER }
 
 fn is_non_khmer_letter(scalar: u32) -> bool { is_letter_or_digit(scalar) && !is_khmer(scalar) && (scalar < 128 || is_letter(scalar)) }
 
 fn is_bare_consonant(cluster: [u32]) -> bool {
-    if cluster[0] < 0x1780 || cluster[0] > 0x17A2 { return false }
+    if cluster[0] < FIRST_KHMER || cluster[0] > LAST_KHMER_CONSONANT { return false }
     for sign in cluster[1..] { if !((sign >= 0x17C9 && sign <= 0x17D1) || sign == 0x17D3 || sign == 0x17DD) { return false } }
     true
 }
@@ -137,7 +147,7 @@ fn split_khmer_syllables(word: Word, mut out: Vec<Word>) {
         let now = letters[at]
         let before = letters[at - 1]
         if before == KHMER_SUBSCRIPT_SIGN { continue }
-        let begins = if now >= 0x1780 && now <= 0x17B3 { true } else if is_non_khmer_letter(now) { !(is_non_khmer_letter(before) || contains_scalar(".,:'-", before)) } else { contains_scalar("«(\"“", now) }
+        let begins = if now >= FIRST_KHMER && now <= LAST_KHMER_LETTER { true } else if is_non_khmer_letter(now) { !(is_non_khmer_letter(before) || contains_scalar(".,:'-", before)) } else { contains_scalar("«(\"“", now) }
         if begins {
             clusters.push((start, at))
             start = at
@@ -162,7 +172,7 @@ fn split_khmer_syllables(word: Word, mut out: Vec<Word>) {
         }
         let starts_own = next_has_subscript && is_bare_consonant(letters[before_from..before_to]) && !contains(letters[from..to], KHMER_SHORT_VOWEL_SIGN)
         let letter_before = letters[before_to - 1]
-        if is_bare_consonant(letters[from..to]) && !starts_own && !closed[at - 1] && is_khmer(letter_before) && !(letter_before >= 0x17D4 && letter_before <= 0x17DC) {
+        if is_bare_consonant(letters[from..to]) && !starts_own && !closed[at - 1] && is_khmer(letter_before) && !(letter_before >= FIRST_KHMER_MARK && letter_before <= LAST_KHMER_MARK) {
             clusters[at - 1] = (before_from, to)
             closed[at - 1] = true
             kept[at] = false
@@ -173,28 +183,28 @@ fn split_khmer_syllables(word: Word, mut out: Vec<Word>) {
     cut_and_time(word, letters, cuts, mut out)
 }
 
-pub fn spoken_spans(words: [Word], start: f64, voiced: i64 -> Option<bool>) -> Vec<(f64, f64)> {
-    let previous_end = start
+pub fn spoken_spans(words: [Word], start_seconds: f64, voiced: i64 -> Option<bool>) -> Vec<(f64, f64)> {
+    let previous_end_seconds = start_seconds
     let frames = Vec.new<(i64, i64)>()
     for word in words {
-        let first = std.f64.round((word.first_at - WRITING_DELAY_SECONDS) / FRAME_SECONDS).to_i64()
-        let earliest = std.f64.round(previous_end / FRAME_SECONDS).to_i64()
+        let first = std.f64.round((word.first_token_seconds - WRITING_DELAY_SECONDS) / FRAME_SECONDS).to_i64()
+        let earliest = std.f64.round(previous_end_seconds / FRAME_SECONDS).to_i64()
         if earliest > first { first = earliest }
-        let end = std.f64.round((std.f64.max(word.last_sound_at, word.first_at) + FRAME_SECONDS - WRITING_DELAY_SECONDS) / FRAME_SECONDS).to_i64()
+        let end = std.f64.round((std.f64.max(word.last_sound_seconds, word.first_token_seconds) + FRAME_SECONDS - WRITING_DELAY_SECONDS) / FRAME_SECONDS).to_i64()
         if end < first + 1 { end = first + 1 }
         while end - first > 1 && (voiced(first) ?? true) == false { first += 1 }
         while end - first > 1 && (voiced(end - 1) ?? true) == false { end -= 1 }
         frames.push((first, end))
-        previous_end = end.to_f64() * 0.04
+        previous_end_seconds = end.to_f64() * FRAME_SECONDS
     }
     for i in 1..frames.len() {
         let (first, end) = frames[i - 1]
         let (next_first, _) = frames[i]
         if next_first - end <= CLOSED_GAP_FRAMES { frames[i - 1] = (first, next_first) }
     }
-    let seconds = Vec.new<(f64, f64)>()
-    for (first, end) in frames { seconds.push((first.to_f64() * FRAME_SECONDS, end.to_f64() * FRAME_SECONDS)) }
-    seconds
+    let spans = Vec.new<(f64, f64)>()
+    for (first, end) in frames { spans.push((first.to_f64() * FRAME_SECONDS, end.to_f64() * FRAME_SECONDS)) }
+    spans
 }
 
 fn strip_last(text: str, drop: u32 -> bool) -> str {
@@ -242,22 +252,22 @@ pub fn pair_quotes(words: [tinyasr.Word]) -> Vec<tinyasr.Word> {
         let marks = scalars(word.text)
         let first_letter: u64 = 0
         while first_letter < marks.len() && !is_letter_or_digit(marks[first_letter]) { first_letter += 1 }
-        for i in 0..first_letter { if marks[i] == 0xBB { marks[i] = 0xAB } }
+        for i in 0..first_letter { if marks[i] == CLOSE_QUOTE { marks[i] = OPEN_QUOTE } }
         let letters_end = marks.len()
         while letters_end > 0 && !is_letter_or_digit(marks[letters_end - 1]) { letters_end -= 1 }
-        for i in letters_end..marks.len() { if marks[i] == 0xAB { marks[i] = 0xBB } }
+        for i in letters_end..marks.len() { if marks[i] == OPEN_QUOTE { marks[i] = CLOSE_QUOTE } }
         letters.push(marks)
     }
     let open_in = Vec.new<u64>()
     for i in 0..letters.len() {
         for j in 0..letters[i].len() {
-            if letters[i][j] == 0xAB { open_in.push(i) }
-            if letters[i][j] == 0xBB { if open_in.len() > 0 { open_in.truncate(open_in.len() - 1) } else { letters[i][j] = 0 } }
+            if letters[i][j] == OPEN_QUOTE { open_in.push(i) }
+            if letters[i][j] == CLOSE_QUOTE { if open_in.len() > 0 { open_in.truncate(open_in.len() - 1) } else { letters[i][j] = 0 } }
         }
     }
     for i in open_in {
         let last_open: Option<u64> = .None
-        for j in 0..letters[i].len() { if letters[i][j] == 0xAB { last_open = .Some(j) } }
+        for j in 0..letters[i].len() { if letters[i][j] == OPEN_QUOTE { last_open = .Some(j) } }
         if last_open is .Some(j) { letters[i][j] = 0 }
     }
     let out = Vec.new<tinyasr.Word>()

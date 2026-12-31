@@ -24,7 +24,7 @@ const BAD_HEADER: str = "model file: corrupted tensor header"
 const MISSING_TENSOR: str = "model file: a tensor is missing (corrupted or wrong version?)"
 const WRONG_SHAPE: str = "model file: a tensor has an unexpected shape (corrupted or wrong version?)"
 /// More weights than any real file holds: keeps products of sizes far from overflowing.
-const MOST_WEIGHTS: u64 = 1 << 32
+const MAX_WEIGHTS: u64 = 1 << 32
 
 fn Tensors.parse(file: [u8]) -> Tensors fails { tinyasr.tensors.Error } {
     let reader = tinyasr.tensors.Reader { at: 0 }
@@ -85,7 +85,7 @@ fn read_tensor(file: [u8], mut reader: tinyasr.tensors.Reader, may_be_quantized:
     for i in 0..dimensions {
         let size = reader.word(file)?
         count *= size
-        if count > MOST_WEIGHTS { fail tinyasr.tensors.Error { message: BAD_HEADER } }
+        if count > MAX_WEIGHTS { fail tinyasr.tensors.Error { message: BAD_HEADER } }
         if i == 0 { rows = size }
     }
     let cols = if rows == 0 { 0 } else { count / rows }
@@ -102,7 +102,7 @@ fn read_tensor(file: [u8], mut reader: tinyasr.tensors.Reader, may_be_quantized:
     reader.align(file)
     let padded_cols = (cols + group - 1) / group * group
     let padded_count = rows * padded_cols
-    if padded_count > MOST_WEIGHTS { fail tinyasr.tensors.Error { message: BAD_HEADER } }
+    if padded_count > MAX_WEIGHTS { fail tinyasr.tensors.Error { message: BAD_HEADER } }
     let at = reader.advance(file, if bits == 8 { padded_count } else { (padded_count + 1) / 2 })?
     reader.align(file)
     let scale_count = padded_count / group

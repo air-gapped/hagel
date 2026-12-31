@@ -1,7 +1,7 @@
 namespace tinyasr
 
 const CUE_PAUSE_SECONDS: f64 = 1.0
-const LONGEST_CUE_SECONDS: f64 = 6.0
+const MAX_CUE_SECONDS: f64 = 6.0
 const EARLIEST_SENTENCE_CUT_SECONDS: f64 = 4.0
 
 fn two_digits(number: u64) -> str { if number < 10 { "0$number" } else { "$number" } }
@@ -34,17 +34,17 @@ fn response_in_format(words: [Word], options: Options, duration: f64, lang: tiny
     } else if srt { "" } else { "WEBVTT\n\n" }
     let (first, id) = (0u64, 0u64)
     while first < words.len() {
-        let start = words[first].start
+        let start = words[first].start_seconds
         let next = first + 1
-        while next < words.len() && words[next].start - words[next - 1].end < CUE_PAUSE_SECONDS && words[next].end - start <= LONGEST_CUE_SECONDS { next += 1 }
+        while next < words.len() && words[next].start_seconds - words[next - 1].end_seconds < CUE_PAUSE_SECONDS && words[next].end_seconds - start <= MAX_CUE_SECONDS { next += 1 }
         if next < words.len() {
             let cut = next
-            while cut > first && words[cut - 1].end - start >= EARLIEST_SENTENCE_CUT_SECONDS {
+            while cut > first && words[cut - 1].end_seconds - start >= EARLIEST_SENTENCE_CUT_SECONDS {
                 if tinyasr.text.ends_sentence(words[cut - 1].text, lang) { next = cut; break }
                 cut -= 1
             }
         }
-        let end = words[next - 1].end
+        let end = words[next - 1].end_seconds
         let line = text[offsets[first]..offsets[next]].trim()
         if verbose {
             if id > 0 { out.push(",") }
@@ -62,7 +62,7 @@ fn response_in_format(words: [Word], options: Options, duration: f64, lang: tiny
         out.push(",\"words\":[")
         for cut in 0..words.len() {
             if cut > 0 { out.push(",") }
-            out.push("{\"word\":${std.json.encode(words[cut].text.clone())},\"start\":${round_to_milliseconds(words[cut].start)},\"end\":${round_to_milliseconds(words[cut].end)}}")
+            out.push("{\"word\":${std.json.encode(words[cut].text.clone())},\"start\":${round_to_milliseconds(words[cut].start_seconds)},\"end\":${round_to_milliseconds(words[cut].end_seconds)}}")
         }
         out.push("]")
     }

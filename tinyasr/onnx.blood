@@ -24,7 +24,7 @@ const FIXED_64: u64 = 1
 const LENGTH_DELIMITED: u64 = 2
 const FIXED_32: u64 = 5
 
-const DEEPEST_SUBGRAPH: u64 = 8
+const MAX_SUBGRAPH_DEPTH: u64 = 8
 
 pub fn float_tensors(model: [u8]) -> Map<str, Vec<f32>> fails { tinyasr.onnx.Error } {
     let tensors = Map.new<str, Vec<f32>>()
@@ -43,7 +43,7 @@ pub fn float_tensors(model: [u8]) -> Map<str, Vec<f32>> fails { tinyasr.onnx.Err
 
 /// `depth` keeps a crafted file from exhausting the stack.
 fn read_graph(message: [u8], depth: u64, mut tensors: Map<str, Vec<f32>>) fails { tinyasr.onnx.Error } {
-    if depth > DEEPEST_SUBGRAPH { fail tinyasr.onnx.Error { message: "ONNX model: subgraphs nested too deep" } }
+    if depth > MAX_SUBGRAPH_DEPTH { fail tinyasr.onnx.Error { message: "ONNX model: subgraphs nested too deep" } }
     let reader = Reader { at: 0 }
     while reader.at < message.len() {
         let field = reader.field(message)?

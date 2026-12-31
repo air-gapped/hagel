@@ -87,8 +87,16 @@ pub struct Zipformer {
     position_features: u64,
 }
 
-const BANDS_LEFT: u64 = 19
+const BANDS_AFTER_CONVS: u64 = 19
 const FRONT_CHANNELS: u64 = 128
+const CONV_SIZE: u64 = 3
+const CONV_TAPS: u64 = CONV_SIZE * CONV_SIZE
+const CONVNEXT_SIZE: u64 = 7
+const CONVNEXT_SIDE: u64 = CONVNEXT_SIZE / 2
+const CONVNEXT_TAPS: u64 = CONVNEXT_SIZE * CONVNEXT_SIZE
+const MAX_CONVNEXT_FRAMES_AT_ONCE: u64 = 4
+pub const SIGMOID_WORK: u64 = 32
+const POSITION_WORK: u64 = 32
 
 pub fn BiasNorm.apply(norm: BiasNorm, weights: [u8], mut rows: [f32]) {
     let channels = norm.bias.length
@@ -110,10 +118,10 @@ pub fn bypass(orig: [f32], mut rows: [f32], scale: [f32]) {
 fn bypass_row(orig: [f32], mut row: [f32], scale: [f32]) {
     let channels = scale.len()
     let channel: u64 = 0
-    while channel + 8 <= channels {
+    while channel + tinyasr.num.LANES <= channels {
         let before = std.simd.f32x8.load_slice(orig, channel)
         tinyasr.num.add_product8(before, std.simd.f32x8.load_slice(row, channel) - before, std.simd.f32x8.load_slice(scale, channel)).store_slice(mut row, channel)
-        channel += 8
+        channel += tinyasr.num.LANES
     }
     while channel < channels {
         row[channel] = orig[channel] + (row[channel] - orig[channel]) * scale[channel]
@@ -152,24 +160,24 @@ pub fn add_tap_sums(mut out: [f32], weights: [u8], rows: [f32], taps: u64) {
     let used_weights = weights[0..4 * taps * channels]
     let used_rows = rows[0..taps * channels]
     let channel: u64 = 0
-    while channel + 32 <= channels {
+    while channel + 4 * tinyasr.num.LANES <= channels {
         let sums0 = std.simd.f32x8.load_slice(out, channel)
-        let sums1 = std.simd.f32x8.load_slice(out, channel + 8)
-        let sums2 = std.simd.f32x8.load_slice(out, channel + 16)
-        let sums3 = std.simd.f32x8.load_slice(out, channel + 24)
+        let sums1 = std.simd.f32x8.load_slice(out, channel + tinyasr.num.LANES)
+        let sums2 = std.simd.f32x8.load_slice(out, channel + 2 * tinyasr.num.LANES)
+        let sums3 = std.simd.f32x8.load_slice(out, channel + 3 * tinyasr.num.LANES)
         let at = channel
         for _ in 0..taps {
-            sums0 = tinyasr.num.add_product8(sums0, std.simd.f32x8.load(used_weights, 4 * (at)), std.simd.f32x8.load_slice(used_rows, at))
-            sums1 = tinyasr.num.add_product8(sums1, std.simd.f32x8.load(used_weights, 4 * (at + 8)), std.simd.f32x8.load_slice(used_rows, at + 8))
-            sums2 = tinyasr.num.add_product8(sums2, std.simd.f32x8.load(used_weights, 4 * (at + 16)), std.simd.f32x8.load_slice(used_rows, at + 16))
-            sums3 = tinyasr.num.add_product8(sums3, std.simd.f32x8.load(used_weights, 4 * (at + 24)), std.simd.f32x8.load_slice(used_rows, at + 24))
+            sums0 = tinyasr.num.add_product8(sums0, std.simd.f32x8.load(used_weights, 4 * at), std.simd.f32x8.load_slice(used_rows, at))
+            sums1 = tinyasr.num.add_product8(sums1, std.simd.f32x8.load(used_weights, 4 * (at + tinyasr.num.LANES)), std.simd.f32x8.load_slice(used_rows, at + tinyasr.num.LANES))
+            sums2 = tinyasr.num.add_product8(sums2, std.simd.f32x8.load(used_weights, 4 * (at + 2 * tinyasr.num.LANES)), std.simd.f32x8.load_slice(used_rows, at + 2 * tinyasr.num.LANES))
+            sums3 = tinyasr.num.add_product8(sums3, std.simd.f32x8.load(used_weights, 4 * (at + 3 * tinyasr.num.LANES)), std.simd.f32x8.load_slice(used_rows, at + 3 * tinyasr.num.LANES))
             at += channels
         }
         sums0.store_slice(mut out, channel)
-        sums1.store_slice(mut out, channel + 8)
-        sums2.store_slice(mut out, channel + 16)
-        sums3.store_slice(mut out, channel + 24)
-        channel += 32
+        sums1.store_slice(mut out, channel + tinyasr.num.LANES)
+        sums2.store_slice(mut out, channel + 2 * tinyasr.num.LANES)
+        sums3.store_slice(mut out, channel + 3 * tinyasr.num.LANES)
+        channel += 4 * tinyasr.num.LANES
     }
     while channel < channels {
         let sum = out[channel]
@@ -277,7 +285,7 @@ fn Conv.add_to(conv: Conv, weights: [u8], mut rows: [f32], frames: u64) needs { 
     let padded = Vec.filled<f32>(side * channels, 0.0)
     let projected = conv.input.apply_parallel(weights, rows, frames)
     padded.append_copy(Vec.filled<f32>(frames * channels, 0.0))
-    let block_frames = tinyasr.par.rows_per_block(frames, frames * channels * 32)
+    let block_frames = tinyasr.par.rows_per_block(frames, frames * channels * SIGMOID_WORK)
     std.tasks.par_for_chunks_mut(mut padded[side * channels..(side + frames) * channels], block_frames * channels, { block: u64, mut part: [f32] => {
         for frame in 0..part.len() / channels {
             let gated = projected[(block * block_frames + frame) * 2 * channels..(block * block_frames + frame + 1) * 2 * channels]
@@ -367,7 +375,7 @@ fn Stack.forward(stack: Stack, weights: [u8], should_stop: () -> bool, mut rows:
 fn Stack.run_layers(stack: Stack, weights: [u8], should_stop: () -> bool, mut rows: Vec<f32>, frames: u64, position_features: u64) -> bool needs { std.tasks.Tasks } {
     let distances = 2 * frames - 1
     let positions = Vec.filled<f32>(distances * position_features, 0.0)
-    let block_distances = tinyasr.par.rows_per_block(distances, distances * position_features * 32)
+    let block_distances = tinyasr.par.rows_per_block(distances, distances * position_features * POSITION_WORK)
     std.tasks.par_for_chunks_mut(mut positions, block_distances * position_features, { block: u64, mut part: [f32] => {
         for i in 0..part.len() / position_features {
             encode_relative_position((block * block_distances + i).to_f32() - (frames - 1).to_f32(), mut part[i * position_features..(i + 1) * position_features])
@@ -381,23 +389,23 @@ fn Stack.run_layers(stack: Stack, weights: [u8], should_stop: () -> bool, mut ro
 }
 
 fn conv_3x3(weights: [u8], swash: bool, image: [f32], frames: u64, bands: u64, channels_in: u64, linear: tinyasr.linear.Linear, frame_stride: u64, band_stride: u64, band_padding: u64, frame_padding: u64) -> (Vec<f32>, u64, u64) needs { std.tasks.Tasks } {
-    let frames_out = (frames - 3) / frame_stride + 1
-    let bands_out = (bands + 2 * band_padding - 3) / band_stride + 1
+    let frames_out = (frames - CONV_SIZE) / frame_stride + 1
+    let bands_out = (bands + 2 * band_padding - CONV_SIZE) / band_stride + 1
     let channels_out = linear.outputs()
     let out = Vec.filled<f32>((frames_out + 2 * frame_padding) * bands_out * channels_out, 0.0)
-    let block_frames = tinyasr.par.rows_per_block(frames_out, frames_out * bands_out * 9 * channels_in * channels_out)
+    let block_frames = tinyasr.par.rows_per_block(frames_out, frames_out * bands_out * CONV_TAPS * channels_in * channels_out)
     std.tasks.par_for_chunks_mut(mut out[frame_padding * bands_out * channels_out..(frame_padding + frames_out) * bands_out * channels_out], block_frames * bands_out * channels_out, { block: u64, mut part: [f32] => {
         let part_frames = part.len() / (bands_out * channels_out)
-        let columns = Vec.filled<f32>(part_frames * bands_out * 9 * channels_in, 0.0)
+        let columns = Vec.filled<f32>(part_frames * bands_out * CONV_TAPS * channels_in, 0.0)
         for frame in 0..part_frames {
             for band in 0..bands_out {
-                let column_at = (frame * bands_out + band) * 9 * channels_in
-                for tap in 0u64..3 {
+                let column_at = (frame * bands_out + band) * CONV_TAPS * channels_in
+                for tap in 0..CONV_SIZE {
                     let line = image[((block * block_frames + frame) * frame_stride + tap) * bands * channels_in..((block * block_frames + frame) * frame_stride + tap + 1) * bands * channels_in]
                     let band_at = band * band_stride
                     let first_tap = if band_at < band_padding { band_padding - band_at } else { 0 }
-                    let end_tap = if band_at + 3 > bands + band_padding { bands + band_padding - band_at } else { 3 }
-                    hagel.copy_to(mut columns[column_at + (tap * 3 + first_tap) * channels_in..column_at + (tap * 3 + end_tap) * channels_in], line[(band_at + first_tap - band_padding) * channels_in..(band_at + end_tap - band_padding) * channels_in])
+                    let end_tap = if band_at + CONV_SIZE > bands + band_padding { bands + band_padding - band_at } else { CONV_SIZE }
+                    hagel.copy_to(mut columns[column_at + (tap * CONV_SIZE + first_tap) * channels_in..column_at + (tap * CONV_SIZE + end_tap) * channels_in], line[(band_at + first_tap - band_padding) * channels_in..(band_at + end_tap - band_padding) * channels_in])
                 }
             }
         }
@@ -408,44 +416,44 @@ fn conv_3x3(weights: [u8], swash: bool, image: [f32], frames: u64, bands: u64, c
 }
 
 pub fn ConvFrontEnd.front(embed: ConvFrontEnd, weights: [u8], should_stop: () -> bool, features: [f32], frames: u64) -> (Vec<f32>, u64) needs { std.tasks.Tasks } {
-    let (image0, frames0, bands0) = conv_3x3(weights, embed.swash, features, frames, 80, embed.conv0.inputs() / 9, embed.conv0, 1, 1, 1, 0)
+    let (image0, frames0, bands0) = conv_3x3(weights, embed.swash, features, frames, tinyasr.fbank.BANDS, embed.conv0.inputs() / CONV_TAPS, embed.conv0, 1, 1, 1, 0)
     if should_stop() { return (Vec.new(), 0) }
-    let (image1, frames1, bands1) = conv_3x3(weights, embed.swash, image0, frames0, bands0, embed.conv1.inputs() / 9, embed.conv1, 2, 2, 0, 0)
+    let (image1, frames1, bands1) = conv_3x3(weights, embed.swash, image0, frames0, bands0, embed.conv1.inputs() / CONV_TAPS, embed.conv1, 2, 2, 0, 0)
     if should_stop() { return (Vec.new(), 0) }
-    let (image2, frames2, _) = conv_3x3(weights, embed.swash, image1, frames1, bands1, embed.conv2.inputs() / 9, embed.conv2, 1, 2, 0, 3)
+    let (image2, frames2, _) = conv_3x3(weights, embed.swash, image1, frames1, bands1, embed.conv2.inputs() / CONV_TAPS, embed.conv2, 1, 2, 0, CONVNEXT_SIDE)
     if should_stop() { return (Vec.new(), 0) }
-    let mixed = embed.convnext(weights, image2, frames2 + 6)
+    let mixed = embed.convnext(weights, image2, frames2 + 2 * CONVNEXT_SIDE)
     if should_stop() { return (Vec.new(), 0) }
     (embed.output.apply_parallel(weights, mixed, frames2), frames2)
 }
 
 fn ConvFrontEnd.convnext(embed: ConvFrontEnd, weights: [u8], rows: [f32], padded_frames: u64) -> Vec<f32> needs { std.tasks.Tasks } {
-    let frames = padded_frames - 6
+    let frames = padded_frames - 2 * CONVNEXT_SIDE
     let bias = embed.depthwise_bias.to_floats(weights)
-    let row_size = BANDS_LEFT * FRONT_CHANNELS
+    let row_size = BANDS_AFTER_CONVS * FRONT_CHANNELS
     let out = Vec.filled<f32>(frames * row_size, 0.0)
-    let block_frames = tinyasr.par.rows_per_block(frames, frames * BANDS_LEFT * (2 * FRONT_CHANNELS * embed.pointwise1.outputs() + 49 * FRONT_CHANNELS))
+    let block_frames = tinyasr.par.rows_per_block(frames, frames * BANDS_AFTER_CONVS * (2 * FRONT_CHANNELS * embed.pointwise1.outputs() + CONVNEXT_TAPS * FRONT_CHANNELS))
     // few rows at once: what is between the two products stays in the cache
-    if block_frames > 4 { block_frames = 4 }
+    if block_frames > MAX_CONVNEXT_FRAMES_AT_ONCE { block_frames = MAX_CONVNEXT_FRAMES_AT_ONCE }
     std.tasks.par_for_chunks_mut(mut out, block_frames * row_size, { block: u64, mut part: [f32] => {
         let part_frames = part.len() / row_size
         let sums = Vec.with_capacity<f32>(part_frames * row_size)
-        for _ in 0..part_frames * BANDS_LEFT { tinyasr.num.append(mut sums, bias) }
+        for _ in 0..part_frames * BANDS_AFTER_CONVS { tinyasr.num.append(mut sums, bias) }
         for frame in 0..part_frames {
-            for band in 0..BANDS_LEFT {
-                let sums_at = (frame * BANDS_LEFT + band) * FRONT_CHANNELS
-                let first_tap = if band < 3 { 3 - band } else { 0 }
-                let end_tap = if BANDS_LEFT + 3 - band < 7 { BANDS_LEFT + 3 - band } else { 7 }
-                for frame_tap in 0..7 {
-                    let rows_at = (block * block_frames + frame + frame_tap) * row_size + (band + first_tap - 3) * FRONT_CHANNELS
-                    add_tap_sums(mut sums[sums_at..sums_at + FRONT_CHANNELS], embed.depthwise_weights.as_bytes(weights)[(frame_tap * 7 + first_tap) * FRONT_CHANNELS * 4..(frame_tap * 7 + end_tap) * FRONT_CHANNELS * 4], rows[rows_at..rows_at + (end_tap - first_tap) * FRONT_CHANNELS], end_tap - first_tap)
+            for band in 0..BANDS_AFTER_CONVS {
+                let sums_at = (frame * BANDS_AFTER_CONVS + band) * FRONT_CHANNELS
+                let first_tap = if band < CONVNEXT_SIDE { CONVNEXT_SIDE - band } else { 0 }
+                let end_tap = if BANDS_AFTER_CONVS + CONVNEXT_SIDE - band < CONVNEXT_SIZE { BANDS_AFTER_CONVS + CONVNEXT_SIDE - band } else { CONVNEXT_SIZE }
+                for frame_tap in 0..CONVNEXT_SIZE {
+                    let rows_at = (block * block_frames + frame + frame_tap) * row_size + (band + first_tap - CONVNEXT_SIDE) * FRONT_CHANNELS
+                    add_tap_sums(mut sums[sums_at..sums_at + FRONT_CHANNELS], embed.depthwise_weights.as_bytes(weights)[(frame_tap * CONVNEXT_SIZE + first_tap) * FRONT_CHANNELS * 4..(frame_tap * CONVNEXT_SIZE + end_tap) * FRONT_CHANNELS * 4], rows[rows_at..rows_at + (end_tap - first_tap) * FRONT_CHANNELS], end_tap - first_tap)
                 }
             }
         }
-        let hidden = embed.pointwise1.apply_here(weights, sums, part_frames * BANDS_LEFT)
+        let hidden = embed.pointwise1.apply_here(weights, sums, part_frames * BANDS_AFTER_CONVS)
         if embed.swash { tinyasr.num.swash(mut hidden) } else { tinyasr.num.swoosh_l(mut hidden) }
-        embed.pointwise2.apply_into(weights, hidden, part_frames * BANDS_LEFT, mut part)
-        hagel.add_to(mut part, rows[(3 + block * block_frames) * row_size..(3 + block * block_frames + part_frames) * row_size])
+        embed.pointwise2.apply_into(weights, hidden, part_frames * BANDS_AFTER_CONVS, mut part)
+        hagel.add_to(mut part, rows[(CONVNEXT_SIDE + block * block_frames) * row_size..(CONVNEXT_SIDE + block * block_frames + part_frames) * row_size])
     } })
     out
 }
@@ -454,15 +462,15 @@ pub fn ConvFrontEnd.load(tensors: tinyasr.tensors.Tensors, width: u64, names: [s
     let pointwise1 = tensors.linear("encoder_embed.convnext.pointwise_conv1", true, 0, FRONT_CHANNELS)?
     let (name0, name1, name2) = (names[0].clone(), names[1].clone(), names[2].clone())
     ConvFrontEnd {
-        conv0: tensors.linear("encoder_embed.conv.$name0", true, channels[0], 9)?,
-        conv1: tensors.linear("encoder_embed.conv.$name1", true, channels[1], 9 * channels[0])?,
-        conv2: tensors.linear("encoder_embed.conv.$name2", true, FRONT_CHANNELS, 9 * channels[1])?,
-        depthwise_weights: tensors.vector("encoder_embed.convnext.depthwise_conv.weight", FRONT_CHANNELS * 49)?,
+        conv0: tensors.linear("encoder_embed.conv.$name0", true, channels[0], CONV_TAPS)?,
+        conv1: tensors.linear("encoder_embed.conv.$name1", true, channels[1], CONV_TAPS * channels[0])?,
+        conv2: tensors.linear("encoder_embed.conv.$name2", true, FRONT_CHANNELS, CONV_TAPS * channels[1])?,
+        depthwise_weights: tensors.vector("encoder_embed.convnext.depthwise_conv.weight", FRONT_CHANNELS * CONVNEXT_TAPS)?,
         depthwise_bias: tensors.vector("encoder_embed.convnext.depthwise_conv.bias", FRONT_CHANNELS)?,
         pointwise2: tensors.linear("encoder_embed.convnext.pointwise_conv2", true, FRONT_CHANNELS, pointwise1.outputs())?,
         pointwise1,
         // bands then channels here, channels then bands in the file
-        output: tensors.linear("encoder_embed.out", true, width, BANDS_LEFT * FRONT_CHANNELS)?,
+        output: tensors.linear("encoder_embed.out", true, width, BANDS_AFTER_CONVS * FRONT_CHANNELS)?,
         swash,
     }
 }

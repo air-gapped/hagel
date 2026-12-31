@@ -2,6 +2,13 @@
 // The order of the 16 x 5 x 5 FFT matters before integer quantisation.
 namespace tinyasr
 
+const SPECTRUM_SIZE: u64 = 400
+const SPECTRUM_BINS: u64 = SPECTRUM_SIZE / 2 + 1
+const SPECTRUM_STEP_SAMPLES: u64 = 160
+const LOG10_E: f32 = 0.43429448
+const SMALLEST_POWER: f32 = 1e-10
+const LOUDNESS_RANGE: f32 = 8.0
+
 fn fft_5(mut re: [f32], mut im: [f32]) {
     let (cos1, cos2) = (0.309017f32, -0.809017f32)
     let (sin1, sin2) = (0.9510565f32, 0.58778524f32)
@@ -75,7 +82,7 @@ fn power_spectrum_400(samples: [f32], center: u64, twiddles: [(f32, f32)], hann:
             for row in 0..5u64 {
                 let bin = 16 * (5 * row + outer) + source
                 let cell = outer * 5 + row
-                if bin < 201 { out[bin] = grid_re[cell] * grid_re[cell] + grid_im[cell] * grid_im[cell] }
+                if bin < SPECTRUM_BINS { out[bin] = grid_re[cell] * grid_re[cell] + grid_im[cell] * grid_im[cell] }
             }
         }
     }
@@ -94,18 +101,18 @@ fn lid_log(value: f32) -> f32 {
 fn LanguageFinder.features(finder: LanguageFinder, samples: [f32], frames: u64) -> Vec<f32> {
     let hann: Vec<f32> = []
     let twiddles: Vec<(f32, f32)> = []
-    for sample in 0..400u64 {
-        let angle = -6.283185307179586f64 * sample.to_f64() / 400.0
+    for sample in 0..SPECTRUM_SIZE {
+        let angle = -6.283185307179586f64 * sample.to_f64() / SPECTRUM_SIZE.to_f64()
         hann.push((0.5 - 0.5 * angle.cos()).to_f32())
         twiddles.push((angle.cos().to_f32(), angle.sin().to_f32()))
     }
-    let audio = Vec.filled<f32>(frames * 160, 0.0)
+    let audio = Vec.filled<f32>(frames * SPECTRUM_STEP_SAMPLES, 0.0)
     hagel.copy_to(mut audio[..samples.len()], samples)
-    let power = Vec.filled<f32>(frames * 201, 0.0)
-    for frame in 0..frames { power_spectrum_400(audio, frame * 160, twiddles, hann, mut power[frame * 201..(frame + 1) * 201]) }
+    let power = Vec.filled<f32>(frames * SPECTRUM_BINS, 0.0)
+    for frame in 0..frames { power_spectrum_400(audio, frame * SPECTRUM_STEP_SAMPLES, twiddles, hann, mut power[frame * SPECTRUM_BINS..(frame + 1) * SPECTRUM_BINS]) }
     let mel = finder.mel.apply_here([], power, frames, [])
-    for i in 0..mel.len() { mel[i] = lid_log(mel[i].max(1e-10)) * 0.43429448 }
-    let floor = tinyasr.num.largest(mel) - 8.0
+    for i in 0..mel.len() { mel[i] = lid_log(mel[i].max(SMALLEST_POWER)) * LOG10_E }
+    let floor = tinyasr.num.largest(mel) - LOUDNESS_RANGE
     for i in 0..mel.len() { mel[i] = (mel[i].max(floor) + 4.0) * 0.25 }
     mel
 }

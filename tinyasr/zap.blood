@@ -69,7 +69,17 @@ pub struct Zapformer {
     output_downsampling: u64,
 }
 
-const FREQS: u64 = 64
+const FREQUENCIES: u64 = 64
+const PI: f64 = 3.141592653589793
+const E: f64 = 2.718281828459045
+const BASIS_WORK: u64 = 200
+const MIN_FEATURE_FRAMES: u64 = 9
+const FRONT_SCALE: f32 = 0.15
+const CONV_INPUT_SCALE: f32 = 3.0
+const LAYER_SHARE: f32 = 0.25
+const LARGEST_ACTIVATION: f32 = 5.0
+const SMALLEST_SQUARE: f32 = 0.000000000001
+const BALLAST_UNIT_FRAMES: f32 = 100.0
 
 fn RmsNorm.apply(norm: RmsNorm, mut rows: [f32], width: u64) {
     let per_channel: f32 = 1.0 / width.to_f32()
@@ -85,7 +95,7 @@ fn SeqNorm.apply(norm: SeqNorm, mut rows: [f32], width: u64) {
     for row in 0..rows.len() / width {
         running_sum += tinyasr.num.squared_distance(rows[row * width..(row + 1) * width], []) * per_channel
         let frames = norm.frames + (row + 1).to_f32()
-        tinyasr.num.scale(mut rows[row * width..(row + 1) * width], norm.scale * (frames / running_sum.max(0.000000000001)).sqrt() + norm.offset)
+        tinyasr.num.scale(mut rows[row * width..(row + 1) * width], norm.scale * (frames / running_sum.max(SMALLEST_SQUARE)).sqrt() + norm.offset)
     }
 }
 
@@ -93,22 +103,22 @@ fn encode_relative_positions(frames: u64) -> Vec<f32> needs { std.tasks.Tasks } 
     let low: f64 = 0.001
     let log_low = low.ln()
     let log_high = (1.0 + low).ln()
-    let centers = Vec.filled<f64>(FREQS, 0.0)
-    for frequency in 1..FREQS { centers[frequency] = 3.141592653589793 * (2.718281828459045f64.pow(log_low + (log_high - log_low) * frequency.to_f64() / (FREQS - 1).to_f64()) - low) }
-    let widths_left = Vec.filled<f64>(FREQS, 0.0)
-    let widths_right = Vec.filled<f64>(FREQS, 0.0)
-    for frequency in 0..FREQS {
+    let centers = Vec.filled<f64>(FREQUENCIES, 0.0)
+    for frequency in 1..FREQUENCIES { centers[frequency] = PI * (E.pow(log_low + (log_high - log_low) * frequency.to_f64() / (FREQUENCIES - 1).to_f64()) - low) }
+    let widths_left = Vec.filled<f64>(FREQUENCIES, 0.0)
+    let widths_right = Vec.filled<f64>(FREQUENCIES, 0.0)
+    for frequency in 0..FREQUENCIES {
         widths_left[frequency] = if frequency == 0 { centers[1] - centers[0] } else { centers[frequency] - centers[frequency - 1] }
-        widths_right[frequency] = if frequency + 1 == FREQS { centers[FREQS - 1] - centers[FREQS - 2] } else { centers[frequency + 1] - centers[frequency] }
+        widths_right[frequency] = if frequency + 1 == FREQUENCIES { centers[FREQUENCIES - 1] - centers[FREQUENCIES - 2] } else { centers[frequency + 1] - centers[frequency] }
     }
     let distances = 2 * frames - 1
-    let width = 2 * FREQS
+    let width = 2 * FREQUENCIES
     let out = Vec.filled<f32>(distances * width, 0.0)
-    let block_distances = tinyasr.par.rows_per_block(distances, distances * width * 200)
+    let block_distances = tinyasr.par.rows_per_block(distances, distances * width * BASIS_WORK)
     std.tasks.par_for_chunks_mut(mut out, block_distances * width, { block: u64, mut part: [f32] => {
         for row in 0..part.len() / width {
             let distance = (block * block_distances + row).to_f64() - (frames - 1).to_f64()
-            for frequency in 0..FREQS {
+            for frequency in 0..FREQUENCIES {
                 if distance == 0.0 {
                     part[row * width + frequency] = 1.0
                     continue
@@ -119,7 +129,7 @@ fn encode_relative_positions(frames: u64) -> Vec<f32> needs { std.tasks.Tasks } 
                 let (sin_right, cos_right) = ((centers[frequency] - widths_right[frequency]) * distance).sin_cos()
                 let (sin_left, cos_left) = ((centers[frequency] + widths_left[frequency]) * distance).sin_cos()
                 part[row * width + frequency] = (((cos_center - cos_right) / (widths_right[frequency] * distance_squared) + (cos_center - cos_left) / (widths_left[frequency] * distance_squared)) * height).to_f32()
-                part[row * width + FREQS + frequency] = (((sin_center - sin_right) / (widths_right[frequency] * distance_squared) + (sin_center - sin_left) / (widths_left[frequency] * distance_squared)) * height).to_f32()
+                part[row * width + FREQUENCIES + frequency] = (((sin_center - sin_right) / (widths_right[frequency] * distance_squared) + (sin_center - sin_left) / (widths_left[frequency] * distance_squared)) * height).to_f32()
             }
         }
     } })
@@ -151,7 +161,7 @@ fn Conv.add_to(conv: Conv, weights: [u8], mut rows: [f32], frames: u64) needs { 
     let channels = conv.channels
     let kernel = conv.kernel
     let louder = rows.to_vec()
-    tinyasr.num.scale(mut louder, 3.0)
+    tinyasr.num.scale(mut louder, CONV_INPUT_SCALE)
     let projected = conv.input.apply_parallel(weights, louder, frames)
     let padded = Vec.with_capacity<f32>((kernel - 1 + frames) * channels)
     padded.append_copy(Vec.filled<f32>((kernel - 1) * channels, 0.0))
@@ -165,7 +175,7 @@ fn Conv.add_to(conv: Conv, weights: [u8], mut rows: [f32], frames: u64) needs { 
         }
     } })
     add_running_mean(mut mixed, padded[(kernel - 1) * channels..(kernel - 1 + frames) * channels], conv.mean_weights.to_floats(weights))
-    let block_frames = tinyasr.par.rows_per_block(frames, frames * channels * (channels + 32))
+    let block_frames = tinyasr.par.rows_per_block(frames, frames * channels * (channels + tinyasr.zip.SIGMOID_WORK))
     std.tasks.par_for_chunks_mut(mut rows, block_frames * channels, { block: u64, mut part: [f32] => {
         let part_frames = part.len() / channels
         let gated = mixed[block * block_frames * channels..(block * block_frames + part_frames) * channels].to_vec()
@@ -188,7 +198,7 @@ fn Attention.add_to(attention: Attention, weights: [u8], before: [f32], mut rows
     attention.norm.apply(mut queries, width)
     let queries_keys_positions = attention.queries_keys_positions.apply_parallel(weights, queries, frames)
     let position_rows = heads * attention.position_width
-    let relative_scores = tinyasr.linear.FloatMatrix.from_rows(basis, distances, 2 * FREQS).apply_here(b"", attention.relative_positions.to_floats(weights), position_rows, [])
+    let relative_scores = tinyasr.linear.FloatMatrix.from_rows(basis, distances, 2 * FREQUENCIES).apply_here(b"", attention.relative_positions.to_floats(weights), position_rows, [])
     let values_and_gates = attention.values_and_gates.apply_parallel(weights, rows, frames)
     let values = Vec.with_capacity<f32>(frames * values_width)
     let gates = Vec.with_capacity<f32>(frames * values_width)
@@ -240,9 +250,9 @@ fn Layer.forward(layer: Layer, weights: [u8], mut rows: [f32], frames: u64, basi
     layer.attention.add_to(weights, before, mut rows, frames, basis)
     if layer.conv is .Some(conv) { conv.add_to(weights, mut rows, frames) }
     if layer.feed_forward2 is .Some(feed_forward) { feed_forward.add_to(weights, mut rows, frames) }
-    for i in 0..rows.len() { rows[i] = before[i] + 0.25 * (rows[i] - before[i]) }
+    for i in 0..rows.len() { rows[i] = before[i] + LAYER_SHARE * (rows[i] - before[i]) }
     layer.norm.apply(mut rows, width)
-    for i in 0..rows.len() { rows[i] = rows[i].clamp(-5.0, 5.0) }
+    for i in 0..rows.len() { rows[i] = rows[i].clamp(-LARGEST_ACTIVATION, LARGEST_ACTIVATION) }
 }
 
 fn Stack.forward(stack: Stack, weights: [u8], mut rows: [f32], frames: u64, should_stop: () -> bool) -> bool needs { std.tasks.Tasks } {
@@ -265,11 +275,11 @@ pub fn Zapformer.input_width(zap: Zapformer) -> u64 { zap.width }
 pub fn Zapformer.output_width(zap: Zapformer) -> u64 { zap.width * zap.output_downsampling }
 
 pub fn Zapformer.encode(zap: Zapformer, weights: [u8], should_stop: () -> bool, features: [f32], frames: u64, language: [f32]) -> (Vec<f32>, u64) needs { std.tasks.Tasks } {
-    if frames < 9 { return (Vec.new<f32>(), 0) }
+    if frames < MIN_FEATURE_FRAMES { return (Vec.new<f32>(), 0) }
     let width = zap.width
     let (rows, front_rows) = zap.embed.front(weights, should_stop, features, frames)
     if front_rows == 0 { return (Vec.new(), 0) }
-    tinyasr.num.scale(mut rows, 0.15)
+    tinyasr.num.scale(mut rows, FRONT_SCALE)
     tinyasr.model.add_to_each_row(mut rows, language)
     let padded_rows = (front_rows + zap.largest_downsampling - 1) / zap.largest_downsampling * zap.largest_downsampling
     let last = rows[(front_rows - 1) * width..front_rows * width].to_vec()
@@ -283,12 +293,12 @@ pub fn Zapformer.encode(zap: Zapformer, weights: [u8], should_stop: () -> bool, 
 
 fn RmsNorm.load(tensors: tinyasr.tensors.Tensors, name: str) -> RmsNorm fails { tinyasr.tensors.Error } {
     let epsilon = tensors.scalar("$name.eps")?
-    RmsNorm { scale: tensors.scalar("$name.scale")?, epsilon_squared: (epsilon * epsilon).max(0.000000000001) }
+    RmsNorm { scale: tensors.scalar("$name.scale")?, epsilon_squared: (epsilon * epsilon).max(SMALLEST_SQUARE) }
 }
 
 fn SeqNorm.load(tensors: tinyasr.tensors.Tensors, name: str) -> SeqNorm fails { tinyasr.tensors.Error } {
     let ballast_rms = tensors.scalar("$name.ballast_rms")?
-    let frames = 100.0 * tensors.scalar("$name.ballast_frames")?.abs()
+    let frames = BALLAST_UNIT_FRAMES * tensors.scalar("$name.ballast_frames")?.abs()
     SeqNorm { scale: tensors.scalar("$name.scale")?, offset: tensors.scalar("$name.offset")?, frames, square_sum: frames * ballast_rms * ballast_rms }
 }
 
@@ -315,7 +325,7 @@ fn Stack.load(tensors: tinyasr.tensors.Tensors, index: u64, width: u64) -> Stack
         let attention = Attention {
             norm: RmsNorm.load(tensors, "$prefix.self_attn.in_norm")?,
             queries_keys_positions: tensors.linear("$prefix.self_attn.qkp_in_proj", true, heads * (2 * query_width + position_width), channels)?,
-            relative_positions: tensors.vector("$prefix.self_attn.rel_pos.weight", heads * position_width * 2 * FREQS)?,
+            relative_positions: tensors.vector("$prefix.self_attn.rel_pos.weight", heads * position_width * 2 * FREQUENCIES)?,
             values_and_gates: tensors.linear("$prefix.self_attn.vg_in_proj", true, 3 * heads * value_width, channels)?,
             mean_weights: tensors.vector("$prefix.self_attn.weighted_mean.weights", heads * value_width)?,
             output: tensors.linear("$prefix.self_attn.out_proj", true, channels, heads * value_width)?,

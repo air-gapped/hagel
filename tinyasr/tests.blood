@@ -90,7 +90,7 @@ fn recordings(files: [(str,str)], missed: str = "") needs { hagel.Decoder, std.s
     }
     let vad = tinyasr.vad.Vad.from_onnx(std.sys.Fs.read("models/silero_vad.onnx")?)?
     let width = most_pieces_at_once(std.tasks.Tasks.width())
-    assert width > 0 && width * work_bytes(30) + work_bytes(SHORT_CALL_SECONDS) <= ENGINE_WORK_BYTES
+    assert width > 0 && width * work_bytes(30) + work_bytes(SHORT_CALL_SECONDS) <= MAX_ENGINE_WORK_BYTES
     let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: program_facts("", width, codes).limits })
     defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
     let conn = http.ConnId { slot: 1, gen: 1 }
@@ -185,7 +185,7 @@ test "the queue, two decoders and the engine fit in one GB" {
     let table = hagel.resample_table_bytes()
     let long = MAX_EXPANDED_BYTES / 5 * 4 + MAX_RECORDING_SECONDS * 16000 * 4 + table
     let short = SHORT_CALL_SECONDS * hagel.MAX_SOUND_RATE.to_u64() * 36 + table
-    assert wire + sockets + long + short + ENGINE_WORK_BYTES < 900_000_000
+    assert wire + sockets + long + short + MAX_ENGINE_WORK_BYTES < 900_000_000
 }
 
 const SECOND: u64 = 1_000_000_000
@@ -256,7 +256,7 @@ test "work on a call stops 300 seconds after it began, however long it waited" {
 test "a sentence continues in the next cue and a late full stop makes a cut" {
     let words: Vec<Word> = []
     for i in 0..14u64 {
-        words.push(Word { text: if i == 10 { "end." } else { "word" }, start: i.to_f64(), end: i.to_f64() + 1.0, joins_previous: false })
+        words.push(Word { text: if i == 10 { "end." } else { "word" }, start_seconds: i.to_f64(), end_seconds: i.to_f64() + 1.0, joins_previous: false })
     }
     let .Text(srt) = transcription_response(words, Options { format: "srt", lang: "en" }, 14.0, tinyasr.langs.Lang.new("en")).body else { assert false; return }
     let .Text(vtt) = transcription_response(words, Options { format: "vtt", lang: "en" }, 14.0, tinyasr.langs.Lang.new("en")).body else { assert false; return }
@@ -265,25 +265,25 @@ test "a sentence continues in the next cue and a late full stop makes a cut" {
 }
 
 test "unheard joins a gap crossing a piece boundary" {
-    let speech = Vec.filled<bool>(PIECE_FRAMES * 2, true)
+    let speech = Vec.filled<bool>(MAX_PIECE_FRAMES * 2, true)
     assert unheard_spans([], speech, 50.0) == [(0.0, 50.0)]
 }
 
 test "unheard ends at the recording even with a partial frame" {
     let speech = Vec.filled<bool>(50, true)
-    let heard = Word { text: "once", start: 0.0, end: 0.36, joins_previous: false }
+    let heard = Word { text: "once", start_seconds: 0.0, end_seconds: 0.36, joins_previous: false }
     assert unheard_spans([heard], speech, 1.99) == [(0.4, 1.99)]
 }
 
 test "unheard drops a gap filled by a retry" {
-    let speech = Vec.filled<bool>(SKIPPED_FRAMES, true)
-    assert unheard_spans([], speech[..SKIPPED_FRAMES - 1], 1.36) == []
+    let speech = Vec.filled<bool>(MIN_UNHEARD_FRAMES, true)
+    assert unheard_spans([], speech[..MIN_UNHEARD_FRAMES - 1], 1.36) == []
     assert unheard_spans([], speech, 1.4) == [(0.0, 1.4)]
     assert unheard_spans([word("recovered")], speech, 1.4) == []
 }
 
 test "times are printed with three decimals at most and stay in order" {
-    let words = [Word { text: "one", start: 0.1 + 0.2, end: 2.4 + 0.36, joins_previous: false }, Word { text: "two", start: 2.4 + 0.36, end: 3.0004375, joins_previous: false }]
+    let words = [Word { text: "one", start_seconds: 0.1 + 0.2, end_seconds: 2.4 + 0.36, joins_previous: false }, Word { text: "two", start_seconds: 2.4 + 0.36, end_seconds: 3.0004375, joins_previous: false }]
     let options = Options { format: "verbose_json", lang: "en", words: true }
     let .Text(printed) = transcription_response(words, options, 3.0004375, tinyasr.langs.Lang.new("en"), [(2.4 + 0.36, 3.0004375)]).body else { assert false; return }
     assert printed.contains("\"duration\":3,") || printed.contains("\"duration\":3.0,")

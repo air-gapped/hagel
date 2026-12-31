@@ -2,9 +2,13 @@
 // Copyright 2026 The blood-stt authors
 namespace tinyasr.vad
 
-pub const CHUNK: u64 = 512
-const CONTEXT: u64 = 64
+pub const CHUNK_SAMPLES: u64 = 512
+const CONTEXT_SAMPLES: u64 = 64
 const HIDDEN: u64 = 128
+const WINDOW_SAMPLES: u64 = 256
+const HOP_SAMPLES: u64 = 128
+const BINS: u64 = WINDOW_SAMPLES / 2 + 1
+const CONV_SIZE: u64 = 3
 
 struct Conv {
     weights: Matrix,
@@ -29,7 +33,7 @@ pub struct State {
 }
 
 pub fn State.new() -> State {
-    State { hidden: Vec.filled<f32>(HIDDEN, 0.0), cell: Vec.filled<f32>(HIDDEN, 0.0), context: Vec.filled<f32>(CONTEXT, 0.0) }
+    State { hidden: Vec.filled<f32>(HIDDEN, 0.0), cell: Vec.filled<f32>(HIDDEN, 0.0), context: Vec.filled<f32>(CONTEXT_SAMPLES, 0.0) }
 }
 
 fn tensor_of_length(tensors: Map<str, Vec<f32>>, name: str, length: u64) -> Vec<f32> fails { tinyasr.onnx.Error } {
@@ -46,14 +50,14 @@ pub fn Vad.from_onnx(file: [u8]) -> Vad fails { tinyasr.onnx.Error } {
     let tensors = tinyasr.onnx.float_tensors(file)?
     // v6 names the 16 kHz half "16k/", v5 "If_0_then_branch__Inline_0__"
     let prefix = if tensors.contains_str("16k/stft.forward_basis_buffer") { "16k/" } else { "If_0_then_branch__Inline_0__" }
-    let basis = Matrix.from_rows(tensor_of_length(tensors, "${prefix}stft.forward_basis_buffer", 258 * 256)?, 258, 256)
+    let basis = Matrix.from_rows(tensor_of_length(tensors, "${prefix}stft.forward_basis_buffer", 2 * BINS * WINDOW_SAMPLES)?, 2 * BINS, WINDOW_SAMPLES)
     let convs = Vec.new<Conv>()
-    let inputs: [u64; 4] = [129, 128, 64, 64]
+    let inputs: [u64; 4] = [BINS, 128, 64, 64]
     let outputs: [u64; 4] = [128, 64, 64, 128]
     let strides: [u64; 4] = [1, 2, 2, 1]
     for i in 0u64..4 {
-        let weights = tensor_of_length(tensors, "${prefix}encoder.$i.reparam_conv.weight", outputs[i] * inputs[i] * 3)?
-        convs.push(Conv { weights: Matrix.from_rows(weights, outputs[i], inputs[i] * 3), bias: tensor_of_length(tensors, "${prefix}encoder.$i.reparam_conv.bias", outputs[i])?, stride: strides[i] })
+        let weights = tensor_of_length(tensors, "${prefix}encoder.$i.reparam_conv.weight", outputs[i] * inputs[i] * CONV_SIZE)?
+        convs.push(Conv { weights: Matrix.from_rows(weights, outputs[i], inputs[i] * CONV_SIZE), bias: tensor_of_length(tensors, "${prefix}encoder.$i.reparam_conv.bias", outputs[i])?, stride: strides[i] })
     }
     let gate_bias = tensor_of_length(tensors, "${prefix}decoder.rnn.bias_ih", 4 * HIDDEN)?
     hagel.add_to(mut gate_bias, tensor_of_length(tensors, "${prefix}decoder.rnn.bias_hh", 4 * HIDDEN)?)
@@ -69,30 +73,30 @@ pub fn Vad.from_onnx(file: [u8]) -> Vad fails { tinyasr.onnx.Error } {
 }
 
 pub fn Vad.speech_chances(vad: Vad, mut state: State, samples: [f32]) -> Vec<f32> {
-    let chunks = samples.len() / CHUNK
-    let seen = CONTEXT + CHUNK
+    let chunks = samples.len() / CHUNK_SAMPLES
+    let seen = CONTEXT_SAMPLES + CHUNK_SAMPLES
     let joined = Vec.with_capacity<f32>(seen * chunks)
     push_all(mut joined, state.context)
-    push_all(mut joined, samples[..chunks * CHUNK])
-    state.context = joined[chunks * CHUNK..].to_vec()
+    push_all(mut joined, samples[..chunks * CHUNK_SAMPLES])
+    state.context = joined[chunks * CHUNK_SAMPLES..].to_vec()
     let frames_per_chunk: u64 = 4
-    let windows = Vec.with_capacity<f32>(chunks * frames_per_chunk * 256)
+    let windows = Vec.with_capacity<f32>(chunks * frames_per_chunk * WINDOW_SAMPLES)
     for chunk in 0..chunks {
-        let around = joined[chunk * CHUNK..chunk * CHUNK + seen]
-        for i in 0..frames_per_chunk - 1 { push_all(mut windows, around[i * 128..i * 128 + 256]) }
-        push_all(mut windows, around[(frames_per_chunk - 1) * 128..])
-        for i in 0..64 { windows.push(around[seen - 2 - i]) }
+        let around = joined[chunk * CHUNK_SAMPLES..chunk * CHUNK_SAMPLES + seen]
+        for i in 0..frames_per_chunk - 1 { push_all(mut windows, around[i * HOP_SAMPLES..i * HOP_SAMPLES + WINDOW_SAMPLES]) }
+        push_all(mut windows, around[(frames_per_chunk - 1) * HOP_SAMPLES..])
+        for i in 0..WINDOW_SAMPLES / 4 { windows.push(around[seen - 2 - i]) }
     }
     let spectrum = vad.basis.multiply(windows, chunks * frames_per_chunk, [])
-    let features = Vec.with_capacity<f32>(chunks * frames_per_chunk * 129)
+    let features = Vec.with_capacity<f32>(chunks * frames_per_chunk * BINS)
     for i in 0..chunks * frames_per_chunk {
-        let (re, im) = (spectrum[i * 258..i * 258 + 129], spectrum[i * 258 + 129..(i + 1) * 258])
-        for k in 0..129 { features.push((re[k] * re[k] + im[k] * im[k]).sqrt()) }
+        let (re, im) = (spectrum[2 * i * BINS..(2 * i + 1) * BINS], spectrum[(2 * i + 1) * BINS..2 * (i + 1) * BINS])
+        for k in 0..BINS { features.push((re[k] * re[k] + im[k] * im[k]).sqrt()) }
     }
-    let channels: u64 = 129
+    let channels: u64 = BINS
     for conv in vad.convs {
         let frames_out = (frames_per_chunk - 1) / conv.stride + 1
-        let columns = Vec.with_capacity<f32>(chunks * frames_out * channels * 3)
+        let columns = Vec.with_capacity<f32>(chunks * frames_out * channels * CONV_SIZE)
         for i in 0..chunks { push_all(mut columns, three_frame_windows(features[i * frames_per_chunk * channels..(i + 1) * frames_per_chunk * channels], frames_per_chunk, channels, frames_out, conv.stride)) }
         features = conv.weights.multiply(columns, chunks * frames_out, conv.bias)
         for i in 0..features.len() { if !(features[i] > 0.0) { features[i] = 0.0 } }
@@ -121,13 +125,13 @@ pub fn lstm_step(mut gates: [f32], mut hidden: [f32], mut cell: [f32]) {
 }
 
 pub fn three_frame_windows(image: [f32], frames: u64, channels: u64, frames_out: u64, stride: u64) -> Vec<f32> {
-    let columns = Vec.filled<f32>(frames_out * channels * 3, 0.0)
+    let columns = Vec.filled<f32>(frames_out * channels * CONV_SIZE, 0.0)
     for frame in 0..frames_out {
-        for tap in 0u64..3 {
+        for tap in 0..CONV_SIZE {
             let at = frame * stride + tap
             if at < 1 || at > frames { continue }
             let row = image[(at - 1) * channels..at * channels]
-            for channel in 0..channels { columns[(frame * channels + channel) * 3 + tap] = row[channel] }
+            for channel in 0..channels { columns[(frame * channels + channel) * CONV_SIZE + tap] = row[channel] }
         }
     }
     columns

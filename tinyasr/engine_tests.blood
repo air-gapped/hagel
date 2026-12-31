@@ -1,9 +1,9 @@
 namespace tinyasr
 
-fn word(text: str) -> Word { Word { text: text.clone(), start: 0.0, end: 0.4, joins_previous: false } }
+fn word(text: str) -> Word { Word { text: text.clone(), start_seconds: 0.0, end_seconds: 0.4, joins_previous: false } }
 
 test "capitals, joins and the last comma" {
-    let joined = Word { text: "san,", start: 0.4, end: 0.8, joins_previous: true }
+    let joined = Word { text: "san,", start_seconds: 0.4, end_seconds: 0.8, joins_previous: true }
     assert finished_text([word("hej"), joined], tinyasr.langs.Lang.new("sv")).0 == "Hejsan."
 }
 
