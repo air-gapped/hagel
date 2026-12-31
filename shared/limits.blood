@@ -100,8 +100,11 @@ pub struct Held {
     pub short_first: bool = false
     pub total: u64 = 0
     pub each: Map<i32, u64> = Map.new()
-    /// The connection read from or written to last. A whole call always comes from this one.
+    /// The connection read from or written to last. The first head on a connection always comes from this one. A later
+    /// call can have come in the same packet as the one before, and start when another connection was the last.
     pub last: i32 = -1
+    /// Which connection each caller has, from its first head until it closes.
+    pub known: Map<http.ConnId, i32> = Map.new()
     /// Waiting for a worker, the oldest first.
     pub waiting: Vec<Waiting> = []
     /// Calls refused for lack of room or by the pool. Their bodies are let go while they wait for their answer.
@@ -155,11 +158,19 @@ pub fn Held.take(mut h: Held, fd: i32, bytes: u64) -> bool {
     false
 }
 
+/// The connection of this caller. Ask when its first head has come, before anything else is read or written.
+pub fn Held.connection(mut h: Held, conn: http.ConnId) -> i32 {
+    if h.known.lookup(conn) is .Some(fd) { return fd }
+    h.known.insert(conn, h.last)
+    h.last
+}
+
 /// A whole call has come. Its body goes from the connection to the queue, and counts there until it has been worked on.
 pub fn Held.queue(mut h: Held, move one: Waiting) {
     let bytes = one.req.rx.len()
-    if (h.each.lookup(h.last) ?? 0) == weight(bytes) { h.set(h.last, 0) }
-    h.callers.push(Caller { fd: h.last, conn: one.conn, long: !(one.kind is .Short) })
+    let fd = h.connection(one.conn)
+    if (h.each.lookup(fd) ?? 0) == weight(bytes) { h.set(fd, 0) }
+    h.callers.push(Caller { fd, conn: one.conn, long: !(one.kind is .Short) })
     h.total += weight(bytes)
     if h.short_first && one.kind is .Short && h.waiting.find_index({ w => !(w.kind is .Short) }) is .Some(i) {
         h.waiting.insert(i, move one) ?? ()
@@ -288,6 +299,13 @@ pub fn Held.gives_way(h: Held, now: u64, unread: |i32| -> bool) -> Option<i32> {
     if first.0 < 0 { .None } else { .Some(first.0) }
 }
 
+/// This connection is closed. Its number can be given to a new one.
+fn Held.forget(mut h: Held, fd: i32) {
+    let gone: Vec<http.ConnId> = []
+    h.known.for_each({ conn, one => if one == fd { gone.push(conn) } })
+    for conn in gone { let _ = h.known.remove(conn) }
+}
+
 /// This one has been cut off, and keeps its place until it is closed. If the server is done with it, that is now.
 pub fn Held.over(mut h: Held, fd: i32) -> bool {
     let .Some(i) = h.open.find_index({ o => o.fd == fd }) else { return false }
@@ -372,6 +390,7 @@ pub layer CountedNet(held: std.sync.Mutex<Held>, meters: Meters, paths: Vec<str>
             h.set(raw, 0)
             h.pool_refused.retain({ one => one.1 != raw })
             h.answers.retain({ a => a.fd != raw || !a.made })
+            h.forget(raw)
             if left > 0 { h.stay(raw, now + h.limits.answer_ns) }
             let stays = h.open.any({ o => o.fd == raw && o.until_ns > 0 && !o.cut })
             if !stays { h.open.retain({ o => o.fd != raw }) }
@@ -419,7 +438,7 @@ pub layer Queue(held: std.sync.Mutex<Held>, workers: u64): http.WorkerLane needs
         let early = Classify.kind(req, false)
         if held.with({ mut h =>
             if bytes <= h.limits.body && !h.is_full(working, !(early is .Short), workers) { return false }
-            h.set(h.last, 0)
+            h.set(h.connection(conn), 0)
             let reply = if bytes > h.limits.body { h.too_large(bytes) } else { overloaded(h.refusal_param) }
             h.turned_away.push((conn, move reply))
             true
