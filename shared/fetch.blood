@@ -122,14 +122,14 @@ fn give_back_everything(move state: std.sync.Mutex<CallTransfers>, traffic_lock:
     let transfers = std.sync.Mutex.into_inner(move state)
     if transfers.open_files > 0 { calls_fetching.with({ mut calls => calls -= 1 }) }
     let used = transfers.charged_bytes
-    traffic_lock.with({ mut traffic => traffic.total_bytes -= used })
+    traffic_lock.with({ mut traffic => traffic.all_calls_bytes -= used })
 }
 
 fn charge_bytes(traffic_lock: std.sync.Mutex<Traffic>, mut charged_bytes: u64, bytes: u64, param: str) fails { MediaError } {
     if bytes > MAX_CALL_MEDIA_BYTES - charged_bytes { fail media_error(param, "more than 64 MB of media in one call") }
     if !traffic_lock.with({ mut traffic =>
-        if bytes > std.u64.saturating_sub(traffic.limits.max_all_calls_bytes, traffic.total_bytes) { return false }
-        traffic.total_bytes += bytes
+        if bytes > std.u64.saturating_sub(traffic.limits.max_all_calls_bytes, traffic.all_calls_bytes) { return false }
+        traffic.all_calls_bytes += bytes
         true
     }) { fail media_error(param, NO_ROOM_TO_FETCH, 503) }
     charged_bytes += bytes
@@ -192,7 +192,7 @@ pub layer MediaSource.Fetch(settings: FetchConfig, traffic_lock: std.sync.Mutex<
 fn give_back_cached_bytes(traffic_lock: std.sync.Mutex<Traffic>, state: std.sync.Mutex<CallTransfers>, bytes: u64) {
     if bytes == 0 { return }
     state.with({ mut transfers => transfers.charged_bytes -= bytes })
-    traffic_lock.with({ mut traffic => traffic.total_bytes -= bytes })
+    traffic_lock.with({ mut traffic => traffic.all_calls_bytes -= bytes })
 }
 
 fn give_back_open_file(state: std.sync.Mutex<CallTransfers>, calls_fetching: std.sync.Mutex<u64>) {

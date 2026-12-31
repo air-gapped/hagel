@@ -137,7 +137,7 @@ test "parts read 100,000 parts iteratively" {
 }
 
 /// Starts the same router and worker as a media build on an unused loopback port.
-fn media_test_host(started: std.sync.Channel<http.ServerHandle>, origin: str, ffmpeg: str) needs { hagel.Decoder, LocalHost, hagel.LocalIO, hagel.MediaSource, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.Tasks } fails { hagel.UnsupportedTensor, std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded, metrics.Error } {
+fn media_test_host(started: std.sync.Channel<http.ServerHandle>, origin: str, ffmpeg: str) needs { hagel.Decoder, LocalHost, hagel.LocalIO, hagel.MediaSource, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.Tasks } fails { hagel.UnsupportedTensor, std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded, metrics.Error } {
     defer started.close()
     let temp = std.r#test.TempDir.with_prefix("hagel-media-http")?
     defer std.r#test.TempDir.close_quiet(move temp)
@@ -174,7 +174,7 @@ fn media_test_host(started: std.sync.Channel<http.ServerHandle>, origin: str, ff
     provide { http.SseHub.None, http.PipeLane.None, tls.Disabled, Embeddings(m, t, ffmpeg, "", -1, hagel.FetchConfig { allowed_hosts: origin.clone(), max_calls_fetching: fetch_places(workers) }), EmbeddingKinds(true) } { hagel.run_server(move server, signals, pool, free, 0, size, info, meters, traffic_lock, workers)? }
 }
 
-fn media_call(call: |u16| -> str, origin: str = "", ffmpeg: str = "") -> str needs { hagel.Decoder, LocalHost, hagel.LocalIO, hagel.MediaSource, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.Tasks, std.test.Asserts } {
+fn media_call(call: |u16| -> str, origin: str = "", ffmpeg: str = "") -> str needs { hagel.Decoder, LocalHost, hagel.LocalIO, hagel.MediaSource, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.Tasks, std.test.Asserts } {
     let started = std.sync.Channel.new<http.ServerHandle>(1)
     defer started.close_drain({ move handle => handle.release() })
     let response = ""
@@ -195,12 +195,12 @@ fn media_call(call: |u16| -> str, origin: str = "", ffmpeg: str = "") -> str nee
     response
 }
 
-fn media_reply(body: str) -> str needs { hagel.Decoder, LocalHost, hagel.LocalIO, hagel.MediaSource, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.Tasks, std.test.Asserts } {
+fn media_reply(body: str) -> str needs { hagel.Decoder, LocalHost, hagel.LocalIO, hagel.MediaSource, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.Tasks, std.test.Asserts } {
     let request = "${head_of(body.len())}$body"
     media_call({ port => ask(port, request) ?? "the server cannot be reached" })
 }
 
-fn post_media(parts: Vec<str>) -> Reply needs { hagel.Decoder, LocalHost, hagel.LocalIO, hagel.MediaSource, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.Tasks, std.test.Asserts } fails { std.NotFound, std.json.Bad } {
+fn post_media(parts: Vec<str>) -> Reply needs { hagel.Decoder, LocalHost, hagel.LocalIO, hagel.MediaSource, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.Tasks, std.test.Asserts } fails { std.NotFound, std.json.Bad } {
     let response = media_reply(message(parts))
     assert response.starts_with("HTTP/1.1 200 ")
     let at = response.find("\r\n\r\n")? + 4
@@ -260,7 +260,7 @@ fn sound_cosine(label: str, got: [f32], want: [f32]) -> f32 needs { std.sys.Stdi
 
 @timeout(ms: 180000)
 test "HTTP sound embeddings match Google with the same weights" {
-    provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
+    provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.PoolTasks } {
         let answers = sound_answers()?
         assert answers.calls.len() == 7
         assert answers.calls.count({ want => want.full.len() == 768 }) == 7
@@ -284,7 +284,7 @@ test "HTTP sound embeddings match Google with the same weights" {
 }
 
 test "HTTP refuses a cut-off sound with its field and a reason" {
-    provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
+    provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.PoolTasks } {
         let reply = media_reply(message([test_audio("wav", "UklGRg==")]))
         assert reply.starts_with("HTTP/1.1 400 ")
         assert reply.contains("invalid_request_error")
@@ -337,7 +337,7 @@ fn hang_up_sound(port: u16, body: str) -> str needs { std.sys.Net, std.sys.Clock
 }
 
 test "HTTP logs 499 for a caller who hangs up during sound and serves the next call" {
-    provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
+    provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.PoolTasks } {
         let pcm: Vec<u8> = Vec.filled(16000 * 30, 128u8)
         let body = message([test_audio("wav", std.enc.base64_str(sound_wav(16000, 1, 8, 1, pcm), .Standard))])
         provide { std.sys.Stdio.Capture } {
@@ -352,7 +352,7 @@ test "HTTP logs 499 for a caller who hangs up during sound and serves the next c
 
 @timeout(ms: 90000)
 test "HTTP logs sounds and frames when present" {
-    provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
+    provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.PoolTasks } {
         let audio = sound_part("embeddinggemma-2/tests/sound/first.wav")?
         let frame = frame_text("tiny-frame-0.jpg")?
         provide { std.sys.Stdio.Capture } {
@@ -387,7 +387,7 @@ test "sound slots match Google's row before the model runs" {
 }
 
 test "a short text keeps a worker while the media host is silent" {
-    provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
+    provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.PoolTasks } {
         assert fetch_places(1) == 1 && fetch_places(2) == 1 && fetch_places(4) == 3 && fetch_places(16) == 4
         let silent = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
         defer std.sys.Net.close_quiet(move silent)
@@ -422,7 +422,7 @@ fn while_fetching(port: u16, origin: str, silent: std.os.Fd) -> str needs { std.
 
 @timeout(ms: 150000)
 test "waiting films leave workers for pictures and give back both places" {
-    provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
+    provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.PoolTasks } {
         let path = test_ffmpeg()
         if path == "" { std.sys.Stdio.eprintln("SKIP waiting films: no static ffmpeg"); return }
         assert hagel.max_films_at_once(1) == 1 && hagel.max_films_at_once(2) == 1 && hagel.max_films_at_once(3) == 2 && hagel.max_films_at_once(64) == 2

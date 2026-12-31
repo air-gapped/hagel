@@ -133,7 +133,7 @@ fn StormCaller.is_still_busy_after_turn(mut caller: StormCaller, junk: [u8], mut
     }
 }
 
-fn storm(handle: http.ServerHandle) -> StormTally needs { std.sys.Net, std.sys.Clock, Sockets } fails { std.sys.IoError } {
+fn storm(handle: http.ServerHandle) -> StormTally needs { std.sys.Net, std.sys.Clock, LingerOption } fails { std.sys.IoError } {
     defer handle.shutdown()
     let kinds: Vec<CallerKind> = [.Ordinary, .NeverEnds, .SaysNothing, .Ordinary, .StopsInBody, .HangsUp, .Ordinary, .SaysNothing, .ReadsNothing, .StopsInBody]
     let junk = std.bytes.of_str("x".repeat(65_536))
@@ -160,12 +160,12 @@ fn storm(handle: http.ServerHandle) -> StormTally needs { std.sys.Net, std.sys.C
     tally
 }
 
-fn check_sockets(watch: std.sync.Mutex<SocketWatch>) needs { std.sys.Host, std.os.Libc, Sockets, std.tasks.Tasks, std.test.Asserts } fails { http.WorkerLimitExceeded, metrics.Error, std.sys.IoError, http.RouteConflict } {
+fn check_sockets(watch: std.sync.Mutex<SocketWatch>) needs { std.sys.Host, std.os.Libc, LingerOption, std.tasks.Tasks, std.test.Asserts } fails { http.WorkerLimitExceeded, metrics.Error, std.sys.IoError, http.RouteConflict } {
     provide { std.sys.Stdio.Capture, std.sys.Signals.Test, http.SseHub.None, http.PipeLane.None, EveryCallIsShort } {
         let second = 1_000_000_000u64
         let limits = Limits {
             max_body_bytes: 100_000, max_all_calls_bytes: 2_100_000, small_call_extra_bytes: 100_000, max_all_answers_bytes: 64_000_000,
-            body_stall_timeout_ms: 5000, body_arrival_timeout_ms: 10_000, answer_read_timeout_ns: second, answer_stall_timeout_ns: second / 4,
+            call_stall_timeout_ms: 5000, call_arrival_timeout_ms: 10_000, answer_read_timeout_ns: second, answer_stall_timeout_ns: second / 4,
             max_short_call_wait_ns: 10 * second, max_long_call_wait_ns: second, max_media_call_wait_ns: second,
             queue_places: 64, short_call_extra_places: 4, max_connections: 48, refused_caller_keep_open_ns: second / 5
         }
@@ -201,9 +201,9 @@ fn check_sockets(watch: std.sync.Mutex<SocketWatch>) needs { std.sys.Host, std.o
         assert tally.answered > 100 && closed > 200
         assert tally.refused_too_long_in_body > 0 && tally.refused_no_room_in_body > 0
         assert tally.gave_way > 0 && tally.cut_off > 0
-        let left_to_hagel = traffic_lock.with({ mut traffic => traffic.connections.map({ connection => connection.fd }) })
-        assert watch.with({ mut w => w.open.len() }) == left_to_hagel.len()
-        assert left_to_hagel.all({ fd => watch.with({ mut w => w.open.contains(fd) }) })
+        let closed_by_http = traffic_lock.with({ mut traffic => traffic.connections.map({ connection => connection.fd }) })
+        assert watch.with({ mut w => w.open.len() }) == closed_by_http.len()
+        assert closed_by_http.all({ fd => watch.with({ mut w => w.open.contains(fd) }) })
     }
 }
 
@@ -211,5 +211,5 @@ fn check_sockets(watch: std.sync.Mutex<SocketWatch>) needs { std.sys.Host, std.o
 test "every socket is closed once, by the one that holds it, whatever the callers do" {
     let watch = std.sync.Mutex.new(SocketWatch {})
     defer { let _ = std.sync.Mutex.into_inner(move watch) }
-    provide { std.sys.Host, std.os.Libc, Sockets, std.tasks.PoolTasks } { check_sockets(watch)? }
+    provide { std.sys.Host, std.os.Libc, LingerOption, std.tasks.PoolTasks } { check_sockets(watch)? }
 }

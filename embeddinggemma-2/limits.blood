@@ -5,8 +5,8 @@ const LIMITS: hagel.Limits = hagel.Limits {
     max_all_calls_bytes: 80_000_000
     small_call_extra_bytes: 16_000_000
     max_all_answers_bytes: 84_000_000
-    body_stall_timeout_ms: 5_000
-    body_arrival_timeout_ms: 30_000
+    call_stall_timeout_ms: 5_000
+    call_arrival_timeout_ms: 30_000
     answer_read_timeout_ns: 60_000_000_000
     answer_stall_timeout_ns: 10_000_000_000
     max_short_call_wait_ns: 30_000_000_000

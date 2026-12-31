@@ -5,7 +5,7 @@ test "local media reads pieces below the root and refuses a changed file" {
         let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: limits_for(true) })
         defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
         local_cases(traffic_lock)?
-        assert traffic_lock.with({ mut traffic => traffic.total_bytes }) == 0
+        assert traffic_lock.with({ mut traffic => traffic.all_calls_bytes }) == 0
     }
 }
 
@@ -54,7 +54,7 @@ test "sparse films give exactly the same frames, also with the index last" {
         let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: limits_for(true) })
         defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
         sparse_cases(traffic_lock)?
-        assert traffic_lock.with({ mut traffic => traffic.total_bytes }) == 0
+        assert traffic_lock.with({ mut traffic => traffic.all_calls_bytes }) == 0
     }
 }
 
@@ -109,7 +109,7 @@ test "the same film by address and in the call gives the same embedding" {
         let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: limits_for(true) })
         defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
         compare_film(traffic_lock)?
-        assert traffic_lock.with({ mut traffic => traffic.total_bytes }) == 0
+        assert traffic_lock.with({ mut traffic => traffic.all_calls_bytes }) == 0
     }
 }
 
@@ -139,7 +139,7 @@ test "sparse film fetches more once when ffmpeg complains" {
         let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: limits_for(true) })
         defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
         retry_case(traffic_lock)?
-        assert traffic_lock.with({ mut traffic => traffic.total_bytes }) == 0
+        assert traffic_lock.with({ mut traffic => traffic.all_calls_bytes }) == 0
     }
 }
 
@@ -173,7 +173,7 @@ test "sparse movie sample offsets must lie in media data" {
         let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: limits_for(true) })
         defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
         offset_cases(traffic_lock)?
-        assert traffic_lock.with({ mut traffic => traffic.total_bytes }) == 0
+        assert traffic_lock.with({ mut traffic => traffic.all_calls_bytes }) == 0
     }
 }
 
@@ -210,7 +210,7 @@ test "picture and sound by address keep the same slots as inline" {
         let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: limits_for(true) })
         defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
         still_sound_case(traffic_lock)?
-        assert traffic_lock.with({ mut traffic => traffic.total_bytes }) == 0
+        assert traffic_lock.with({ mut traffic => traffic.all_calls_bytes }) == 0
     }
 }
 
@@ -244,7 +244,7 @@ test "one allowance covers both sources and both close normally" {
         let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: limits_for(true) })
         defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
         allowance_case(traffic_lock)?
-        assert traffic_lock.with({ mut traffic => traffic.total_bytes }) == 0
+        assert traffic_lock.with({ mut traffic => traffic.all_calls_bytes }) == 0
     }
 }
 
@@ -273,7 +273,7 @@ test "folder films give the inline frames and refuse changes after listing" {
         let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: limits_for(true) })
         defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
         folder_films(path, traffic_lock)?
-        assert traffic_lock.with({ mut traffic => traffic.total_bytes }) == 0
+        assert traffic_lock.with({ mut traffic => traffic.all_calls_bytes }) == 0
     }
 }
 

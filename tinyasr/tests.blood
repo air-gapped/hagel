@@ -205,7 +205,7 @@ fn queued() -> hagel.Traffic {
     hagel.Traffic { limits: info.limits.clone(), queue_counts_only_waiting: info.queue_counts_only_waiting, short_calls_first: info.short_calls_first }
 }
 
-fn turn(mut traffic: hagel.Traffic, now: u64) -> u32 { if traffic.take_next_call(2, now) is .Some(one) { one.conn.slot } else { 0 } }
+fn turn(mut traffic: hagel.Traffic, now: u64) -> u32 { if traffic.start_next_call(2, now) is .Some(one) { one.conn.slot } else { 0 } }
 
 test "waiting short calls leave the long queue available" {
     let traffic = queued()

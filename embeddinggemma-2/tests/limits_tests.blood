@@ -2,7 +2,7 @@ namespace embeddinggemma_2
 
 // A real server on a port of its own, with limits low enough to reach. The caller runs beside it and gives back what went wrong.
 
-fn host(limits: hagel.Limits, started: std.sync.Channel<http.ServerHandle>) needs { hagel.Decoder, LocalHost, hagel.LocalIO, hagel.MediaSource, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.Tasks } fails { hagel.UnsupportedTensor, std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded, metrics.Error } {
+fn host(limits: hagel.Limits, started: std.sync.Channel<http.ServerHandle>) needs { hagel.Decoder, LocalHost, hagel.LocalIO, hagel.MediaSource, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.Tasks } fails { hagel.UnsupportedTensor, std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded, metrics.Error } {
     defer started.close()
     let fd = std.sys.Fs.open(MODEL, std.sys.OpenHow.Read)?
     defer std.sys.close_quiet(move fd)
@@ -124,8 +124,8 @@ fn fill_up(port: u16) -> str needs { std.sys.Net, std.sys.Clock } fails { std.sy
 }
 
 test "all bodies together have a ceiling, and short calls are answered below it" {
-    provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
-        let limits = hagel.Limits { max_all_calls_bytes: 1_000_000, body_stall_timeout_ms: 20_000, ..LIMITS }
+    provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.PoolTasks } {
+        let limits = hagel.Limits { max_all_calls_bytes: 1_000_000, call_stall_timeout_ms: 20_000, ..LIMITS }
         let started = std.sync.Channel.new<http.ServerHandle>(1)
         defer started.close_drain({ move handle => handle.release() })
         scope {
@@ -155,8 +155,8 @@ fn begin_many(port: u16) -> str needs { std.sys.Net, std.sys.Clock } fails { std
 }
 
 test "many small beginnings count too, and /health is never refused for memory" {
-    provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
-        let limits = hagel.Limits { max_all_calls_bytes: 40_000, small_call_extra_bytes: 40_000, body_stall_timeout_ms: 20_000, ..LIMITS }
+    provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.PoolTasks } {
+        let limits = hagel.Limits { max_all_calls_bytes: 40_000, small_call_extra_bytes: 40_000, call_stall_timeout_ms: 20_000, ..LIMITS }
         let started = std.sync.Channel.new<http.ServerHandle>(1)
         defer started.close_drain({ move handle => handle.release() })
         scope {
@@ -186,8 +186,8 @@ fn send_badly(port: u16) -> str needs { std.sys.Net, std.sys.Clock } fails { std
 }
 
 test "a body too long, one that stops and one that drips are given up" {
-    provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
-        let limits = hagel.Limits { body_stall_timeout_ms: 500, body_arrival_timeout_ms: 2_000, ..LIMITS }
+    provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.PoolTasks } {
+        let limits = hagel.Limits { call_stall_timeout_ms: 500, call_arrival_timeout_ms: 2_000, ..LIMITS }
         let started = std.sync.Channel.new<http.ServerHandle>(1)
         defer started.close_drain({ move handle => handle.release() })
         scope {
@@ -213,7 +213,7 @@ fn call_slowly(port: u16) -> str needs { std.sys.Net, std.sys.Clock } fails { st
 }
 
 test "the time a call takes to come is not waiting" {
-    provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
+    provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.PoolTasks } {
         let limits = hagel.Limits { max_short_call_wait_ns: 400_000_000, ..LIMITS }
         let started = std.sync.Channel.new<http.ServerHandle>(1)
         defer started.close_drain({ move handle => handle.release() })
@@ -258,7 +258,7 @@ fn wait_in_vain(port: u16) -> str needs { std.sys.Net, std.sys.Clock } fails { s
 }
 
 test "a call that has waited too long is refused while the workers are busy" {
-    provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
+    provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.PoolTasks } {
         let limits = hagel.Limits { max_short_call_wait_ns: 200_000_000, ..LIMITS }
         let started = std.sync.Channel.new<http.ServerHandle>(1)
         defer started.close_drain({ move handle => handle.release() })
@@ -273,7 +273,7 @@ test "a call that has waited too long is refused while the workers are busy" {
 }
 
 test "a call is refused at once when the queue is full" {
-    provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
+    provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.PoolTasks } {
         let limits = hagel.Limits { queue_places: 2, short_call_extra_places: 0, ..LIMITS }
         let started = std.sync.Channel.new<http.ServerHandle>(1)
         defer started.close_drain({ move handle => handle.release() })
@@ -307,7 +307,7 @@ fn wait_with_much(port: u16) -> str needs { std.sys.Net, std.sys.Clock } fails {
 }
 
 test "bodies that wait are counted too" {
-    provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
+    provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.PoolTasks } {
         let limits = hagel.Limits { max_all_calls_bytes: 1_000_000, ..LIMITS }
         let started = std.sync.Channel.new<http.ServerHandle>(1)
         defer started.close_drain({ move handle => handle.release() })
@@ -345,7 +345,7 @@ fn send_many_long(port: u16) -> str needs { std.sys.Net, std.sys.Clock } fails {
 }
 
 test "long calls never hold all workers" {
-    provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
+    provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.PoolTasks } {
         let limits = hagel.Limits { max_short_call_wait_ns: 200_000_000, queue_places: 3, short_call_extra_places: 1, ..LIMITS }
         let started = std.sync.Channel.new<http.ServerHandle>(1)
         defer started.close_drain({ move handle => handle.release() })
@@ -360,7 +360,7 @@ test "long calls never hold all workers" {
 }
 
 /// Two calls at work and one that waits, and then all three callers are gone.
-fn hang_up(port: u16) -> str needs { std.sys.Net, std.sys.Clock, hagel.Sockets } fails { std.sys.IoError } {
+fn hang_up(port: u16) -> str needs { std.sys.Net, std.sys.Clock, hagel.LingerOption } fails { std.sys.IoError } {
     let open: Vec<i32> = Vec.new()
     for _ in 0..3 { open.push(std.os.into_raw(send_call(port, slow_text())?)) }
     pause(100)
@@ -371,7 +371,7 @@ fn hang_up(port: u16) -> str needs { std.sys.Net, std.sys.Clock, hagel.Sockets }
     pause(100)
     let between = ask(port, get("/metrics")) ?? ""
     // One closes, the other resets.
-    hagel.Sockets.setsockopt(open[0], std.os.SOL_SOCKET, hagel.SO_LINGER, hagel.Linger { on: 1, seconds: 0 }, 8) catch { std.os.Errno { .. } => 0 }
+    hagel.LingerOption.setsockopt(open[0], std.os.SOL_SOCKET, hagel.SO_LINGER, hagel.Linger { on: 1, seconds: 0 }, 8) catch { std.os.Errno { .. } => 0 }
     for raw in open { std.sys.Net.close_quiet(std.os.from_raw(raw)) }
     // On a busy machine one layer can take a while. A call worked to its end would count as 200.
     let after = ""
@@ -386,7 +386,7 @@ fn hang_up(port: u16) -> str needs { std.sys.Net, std.sys.Clock, hagel.Sockets }
 }
 
 test "work stops when the caller has hung up" {
-    provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
+    provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.PoolTasks } {
         let limits = LIMITS
         let started = std.sync.Channel.new<http.ServerHandle>(1)
         defer started.close_drain({ move handle => handle.release() })
@@ -428,7 +428,7 @@ fn leave_unread(port: u16) -> str needs { std.sys.Net, std.sys.Clock } fails { s
 }
 
 test "answers nobody reads are cut off, and lock nobody out" {
-    provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
+    provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.PoolTasks } {
         let limits = hagel.Limits { max_all_calls_bytes: 300_000, small_call_extra_bytes: 100_000, max_all_answers_bytes: 1_100_000, answer_stall_timeout_ns: 1_000_000_000, ..LIMITS }
         let started = std.sync.Channel.new<http.ServerHandle>(1)
         defer started.close_drain({ move handle => handle.release() })
@@ -454,7 +454,7 @@ fn read_slowly(port: u16) -> str needs { std.sys.Net, std.sys.Clock } fails { st
 }
 
 test "an answer read too slowly has an end" {
-    provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
+    provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.PoolTasks } {
         let limits = hagel.Limits { answer_read_timeout_ns: 2_000_000_000, ..LIMITS }
         let started = std.sync.Channel.new<http.ServerHandle>(1)
         defer started.close_drain({ move handle => handle.release() })
@@ -497,8 +497,8 @@ fn say_nothing(port: u16) -> str needs { std.sys.Net, std.sys.Clock } fails { st
 }
 
 test "connections that say nothing are closed, and a full house locks nobody out" {
-    provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
-        let limits = hagel.Limits { max_connections: 8, body_arrival_timeout_ms: 1_000, ..LIMITS }
+    provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.PoolTasks } {
+        let limits = hagel.Limits { max_connections: 8, call_arrival_timeout_ms: 1_000, ..LIMITS }
         let started = std.sync.Channel.new<http.ServerHandle>(1)
         defer started.close_drain({ move handle => handle.release() })
         scope {
@@ -542,7 +542,7 @@ fn stay_after(port: u16) -> str needs { std.sys.Net, std.sys.Clock, std.os.Libc 
 }
 
 test "a connection has its place until its caller has read all" {
-    provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
+    provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.PoolTasks } {
         let limits = hagel.Limits { max_connections: 7, ..LIMITS }
         let started = std.sync.Channel.new<http.ServerHandle>(1)
         defer started.close_drain({ move handle => handle.release() })
@@ -585,7 +585,7 @@ fn read_late(port: u16) -> str needs { std.sys.Net, std.sys.Clock, std.os.Libc }
 }
 
 test "an answer read late comes whole, also in a full house" {
-    provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
+    provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.PoolTasks } {
         let limits = hagel.Limits { max_connections: 8, ..LIMITS }
         let started = std.sync.Channel.new<http.ServerHandle>(1)
         defer started.close_drain({ move handle => handle.release() })
@@ -618,7 +618,7 @@ fn sit(port: u16) -> str needs { std.sys.Net, std.sys.Clock, std.os.Libc } fails
 }
 
 test "an answer that is made has no place in the queue" {
-    provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
+    provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.PoolTasks } {
         let limits = hagel.Limits { queue_places: 2, short_call_extra_places: 0, ..LIMITS }
         let started = std.sync.Channel.new<http.ServerHandle>(1)
         defer started.close_drain({ move handle => handle.release() })
@@ -652,7 +652,7 @@ fn come_slowly(port: u16) -> str needs { std.sys.Net, std.sys.Clock } fails { st
 }
 
 test "a call that still arrives does not give way to connections without one" {
-    provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
+    provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.PoolTasks } {
         let limits = hagel.Limits { max_connections: 16, ..LIMITS }
         let started = std.sync.Channel.new<http.ServerHandle>(1)
         defer started.close_drain({ move handle => handle.release() })
@@ -682,7 +682,7 @@ fn hold_bodies(port: u16) -> str needs { std.sys.Net, std.sys.Clock } fails { st
 }
 
 test "a full house of calls that never end locks out nobody" {
-    provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
+    provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.PoolTasks } {
         let limits = hagel.Limits { max_connections: 16, ..LIMITS }
         let started = std.sync.Channel.new<http.ServerHandle>(1)
         defer started.close_drain({ move handle => handle.release() })
@@ -760,13 +760,13 @@ test "by default an answer ends after 60 seconds, however it is read, and after 
         assert traffic.try_reserve_answer(conn(i), 1_000_000)
         traffic.replace_reservation_with_answer(conn(i), 1_000_000, 0)
     }
-    assert traffic.newly_slow_readers(10 * SECOND).len() == 0
+    assert traffic.mark_new_slow_readers(10 * SECOND).len() == 0
     for s in 1..60u64 { traffic.record_send_progress(0, 1_000_000 - s, s * SECOND) }
-    assert traffic.newly_slow_readers(11 * SECOND) == [1i32]
+    assert traffic.mark_new_slow_readers(11 * SECOND) == [1i32]
     traffic.record_send_progress(0, 100, 60 * SECOND)
-    assert traffic.newly_slow_readers(60 * SECOND).len() == 0
-    assert traffic.newly_slow_readers(60 * SECOND + 1) == [0i32]
-    assert traffic.newly_slow_readers(61 * SECOND).len() == 0
+    assert traffic.mark_new_slow_readers(60 * SECOND).len() == 0
+    assert traffic.mark_new_slow_readers(60 * SECOND + 1) == [0i32]
+    assert traffic.mark_new_slow_readers(61 * SECOND).len() == 0
 }
 
 test "by default a call waits 30 seconds, a long one 120, or 300 with media, and 64 have a place, and 16 more short ones" {
@@ -872,32 +872,32 @@ test "one without a call gives way first, then one with an answer, then one with
     traffic.record_activity(5, 10, true)
     traffic.record_activity(6, 9, true)
     let order: Vec<i32> = Vec.new()
-    while traffic.connection_to_evict(SECOND, { fd => fd == 4 }) is .Some(one) {
+    while traffic.fd_to_evict(SECOND, { fd => fd == 4 }) is .Some(one) {
         order.push(one)
         traffic.mark_cut_off(one)
-        assert !traffic.remove_if_left_to_hagel(one)
+        assert !traffic.remove_if_closed_by_http(one)
     }
     assert order == [7i32, 8, 2, 3, 4, 6, 5]
     // One that has just come is not the first, but goes before a call that has moved later.
     traffic.connections.push(hagel.Connection { fd: 20, last_activity_ns: SECOND })
     traffic.connections.push(hagel.Connection { fd: 21, last_activity_ns: SECOND + 1, call_arriving: true })
     traffic.connections.push(hagel.Connection { fd: 22, last_activity_ns: 2 * SECOND - hagel.RECENT_ACTIVITY_NS })
-    assert traffic.connection_to_evict(SECOND + hagel.RECENT_ACTIVITY_NS - 1, { _ => false }) == .Some(20)
+    assert traffic.fd_to_evict(SECOND + hagel.RECENT_ACTIVITY_NS - 1, { _ => false }) == .Some(20)
     traffic.connections.push(hagel.Connection { fd: 23, last_activity_ns: 5, call_arriving: true })
-    assert traffic.connection_to_evict(SECOND + hagel.RECENT_ACTIVITY_NS - 1, { _ => false }) == .Some(23)
-    assert traffic.connection_to_evict(SECOND + hagel.RECENT_ACTIVITY_NS, { _ => false }) == .Some(20)
+    assert traffic.fd_to_evict(SECOND + hagel.RECENT_ACTIVITY_NS - 1, { _ => false }) == .Some(23)
+    assert traffic.fd_to_evict(SECOND + hagel.RECENT_ACTIVITY_NS, { _ => false }) == .Some(20)
 }
 
 test "by default the last eighth of 256 places is kept free" {
     let traffic = hagel.Traffic { limits: LIMITS }
     for fd in 0..224i32 { traffic.connections.push(hagel.Connection { fd, last_activity_ns: 0 }) }
-    assert traffic.connection_to_evict(SECOND, { _ => false }) is .None
+    assert traffic.fd_to_evict(SECOND, { _ => false }) is .None
     traffic.connections.push(hagel.Connection { fd: 224, last_activity_ns: 0 })
-    assert traffic.connection_to_evict(SECOND, { _ => false }) is .Some(_)
+    assert traffic.fd_to_evict(SECOND, { _ => false }) is .Some(_)
 }
 
 /// The first line hagel logs when it is started as main starts it, with nothing in the environment but a port.
-fn started_line(media: bool) -> str needs { hagel.Decoder, LocalHost, hagel.LocalIO, hagel.MediaSource, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.Tasks } fails { hagel.UnsupportedTensor, std.sys.IoError, std.Malformed } {
+fn started_line(media: bool) -> str needs { hagel.Decoder, LocalHost, hagel.LocalIO, hagel.MediaSource, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.Tasks } fails { hagel.UnsupportedTensor, std.sys.IoError, std.Malformed } {
     let probe = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
     let port = std.sys.Net.local_port(probe) ?? 0
     std.sys.Net.close(move probe)?
@@ -929,7 +929,7 @@ test "the start log keeps its names for the limits" {
 }
 
 test "main starts the server with these limits" {
-    provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
+    provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.PoolTasks } {
         assert started_line(false)?.contains("\"limits\":${hagel.limits_json(about(false, LIMITS))},")
         assert started_line(true)?.contains("\"limits\":${hagel.limits_json(about(true, limits_for(true)))},")
     }
@@ -1010,12 +1010,12 @@ fn step_by_step(traffic_lock: std.sync.Mutex<hagel.Traffic>, listener: std.os.Fd
     if is_full(answer_on(caller)) { "" } else { "a refused caller cannot read why" }
 }
 
-fn through_the_layers(traffic_lock: std.sync.Mutex<hagel.Traffic>, meters: hagel.Meters, listener: std.os.Fd) -> str needs { std.sys.Host, std.os.Libc, hagel.Sockets } fails { std.sys.IoError } {
+fn through_the_layers(traffic_lock: std.sync.Mutex<hagel.Traffic>, meters: hagel.Meters, listener: std.os.Fd) -> str needs { std.sys.Host, std.os.Libc, hagel.LingerOption } fails { std.sys.IoError } {
     provide { hagel.ConnectionCloser(traffic_lock) } { provide { hagel.LimitedNet(traffic_lock, meters, [PATH]) } { step_by_step(traffic_lock, listener)? } }
 }
 
 test "each connection has small buffers, shows signs of life, and ends in time when the server is done with it" {
-    provide { std.sys.Host, std.os.Libc, hagel.Sockets } {
+    provide { std.sys.Host, std.os.Libc, hagel.LingerOption } {
         let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: hagel.Limits { max_all_calls_bytes: 10_000, small_call_extra_bytes: 0, answer_read_timeout_ns: 300_000_000, refused_caller_keep_open_ns: 300_000_000, ..LIMITS } })
         defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
         let meters = hagel.Meters.new(1, about(false, LIMITS))?
@@ -1035,10 +1035,10 @@ test "a worker may hand over the longest answer" {
 }
 
 test "a connection's bytes in the kernel are few" {
-    provide { std.sys.Host, std.os.Libc, hagel.Sockets } {
+    provide { std.sys.Host, std.os.Libc, hagel.LingerOption } {
         let fd = std.sys.Net.socket(.V4, .Stream)?
         defer std.sys.Net.close_quiet(move fd)
-        hagel.shrink_kernel_buffers(fd)
+        hagel.cap_kernel_buffers(fd)
         // The kernel doubles what it is asked for.
         assert std.os.get_option(fd, std.os.SOL_SOCKET, std.os.SO_SNDBUF)? == 131_072
         assert std.os.get_option(fd, std.os.SOL_SOCKET, std.os.SO_RCVBUF)? == 262_144
@@ -1121,7 +1121,7 @@ fn replay(port: u16) -> str needs { std.sys.Net } fails { std.sys.IoError } {
 }
 
 test "text, refusal, metrics and request log are as before the split" {
-    provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
+    provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.PoolTasks } {
         provide { std.sys.Stdio.Capture } {
             // Recorded from 8721eb1 over a real socket. Only the clock-dependent bytes are masked.
             let before = std.json.decode<Vec<str>>(std.sys.Fs.read_text("embeddinggemma-2/tests/server.json")?)?

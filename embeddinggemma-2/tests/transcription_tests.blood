@@ -9,7 +9,7 @@ const FILE_REFUSAL: (str, str) = (
 )
 const AUDIO_LIMITS: hagel.Limits = hagel.Limits {
     max_body_bytes: MAX_FILE + 65_536, max_all_calls_bytes: 32_000_000, small_call_extra_bytes: 0, max_all_answers_bytes: 4096,
-    body_stall_timeout_ms: 3000, body_arrival_timeout_ms: 8000, answer_read_timeout_ns: 2 * SECOND, answer_stall_timeout_ns: SECOND,
+    call_stall_timeout_ms: 3000, call_arrival_timeout_ms: 8000, answer_read_timeout_ns: 2 * SECOND, answer_stall_timeout_ns: SECOND,
     max_short_call_wait_ns: SECOND, max_long_call_wait_ns: 2 * SECOND, max_media_call_wait_ns: 3 * SECOND,
     queue_places: 4, short_call_extra_places: 0, max_connections: 16, refused_caller_keep_open_ns: SECOND
 }
@@ -19,7 +19,7 @@ fn transcription_about() -> hagel.ProgramFacts {
         model_name: "test-transcription", model_owner: "hagel", model_origin: "", model_file_name: "", model_format: "", model_sha256: "", model_license: "",
         program_version: "0", accepted_input: "file", call_paths: [TRANSCRIBE], limits: AUDIO_LIMITS, drain_ms: 1000, max_answer_bytes: 4096,
         counters: [("hagel_seconds_total", "Seconds worked"), ("hagel_files_total", "Files read")],
-        body_too_large_json: .Some(FILE_REFUSAL), queue_counts_only_waiting: true
+        body_too_large_json_halves: .Some(FILE_REFUSAL), queue_counts_only_waiting: true
     }
 }
 
@@ -140,7 +140,7 @@ fn upload_limit(port: u16, traffic_lock: std.sync.Mutex<hagel.Traffic>) needs { 
     std.sys.Net.send(file, bytes)?
     std.sys.Net.send(file, FORM_END)?
     assert has_queue(port, 0)?
-    let charged = traffic_lock.with({ mut traffic => traffic.total_bytes })
+    let charged = traffic_lock.with({ mut traffic => traffic.all_calls_bytes })
     assert charged >= full && charged < TRANSCRIPTION_CEILING
 
     let more = dial(port)?
@@ -148,7 +148,7 @@ fn upload_limit(port: u16, traffic_lock: std.sync.Mutex<hagel.Traffic>) needs { 
     begin_file(more, MAX_FILE)?
     std.sys.Net.send(more, bytes[0..7_000_000])?
     assert is_full(answer_on(more))
-    assert traffic_lock.with({ mut traffic => traffic.total_bytes }) < TRANSCRIPTION_CEILING
+    assert traffic_lock.with({ mut traffic => traffic.all_calls_bytes }) < TRANSCRIPTION_CEILING
 
     assert answer_on(file).ends_with("{\"length\":$MAX_FILE,\"sum\":${MAX_FILE * 7}}")
     assert std.sys.Clock.now() - start >= WORK_SECONDS * SECOND
@@ -212,7 +212,7 @@ fn transcription_client(handle: http.ServerHandle, traffic_lock: std.sync.Mutex<
 }
 
 test "model-free transcription uses the shared server over HTTP" {
-    provide { std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.PoolTasks } {
         provide { std.sys.Stdio.Capture, std.sys.Signals.Test, http.SseHub.None, http.PipeLane.None, Transcription, TranscriptionKinds } {
             let about = transcription_about()
             let pool = hagel.open_worker_pool(1, about)?
