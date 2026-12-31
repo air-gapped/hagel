@@ -294,6 +294,16 @@ priv fn decode_wav_or_flac(file: [u8], param: str) -> Vec<f32> fails { hagel.Ref
     hagel.read_sound(file, max_seconds, max_seconds) catch { hagel.SoundError { message } => fail hagel.Refusal.new(message, param) }
 }
 
+pub fn films_first(move pictures: Vec<Picture>) -> Vec<Picture> {
+    let ordered: Vec<Picture> = []
+    let still_pictures: Vec<Picture> = []
+    for picture in move pictures {
+        if picture.resized_frames.is_empty() { still_pictures.push(move picture) } else { ordered.push(move picture) }
+    }
+    ordered.append_move(move still_pictures)
+    ordered
+}
+
 pub fn embed_with_media_unless_stopped(model_file: [u8], model: hagel.Model, ids: [u32], move pictures: Vec<Picture>, move sound: Option<Sound>, should_stop: () -> bool) -> Option<Vec<f32>> needs { std.tasks.Tasks } fails { hagel.Refusal } {
     let decoded_sound: Option<Sound> = if move sound is .Some(encoded) {
         if should_stop() { return .None }
@@ -303,7 +313,8 @@ pub fn embed_with_media_unless_stopped(model_file: [u8], model: hagel.Model, ids
     } else { .None }
     let rows: Vec<f32> = Vec.with_capacity(ids.len() * HIDDEN_WIDTH)
     append_token_rows(model_file, model, ids, mut rows)
-    for picture in move pictures {
+    let pictures_in_working_order = films_first(move pictures)
+    for picture in move pictures_in_working_order {
         if should_stop() { return .None }
         if picture.resized_frames.is_empty() {
             let .Some(picture_rows) = decoded_picture_token_rows(model_file, model, picture, should_stop)? else { return .None }
