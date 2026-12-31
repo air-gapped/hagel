@@ -7,8 +7,8 @@ struct FrameList {
     packets: Vec<Packet> = [], shown_count: u64 = 0, last_pts: i64 = std.i64.MIN, last_duration: i64 = 0
 }
 
-fn FrameList.invalid(list: FrameList, reason: str, param: str) -> hagel.Wrong {
-    hagel.wrong(if list.native_reason == "" { reason } else { list.native_reason }, param)
+fn FrameList.invalid(list: FrameList, reason: str, param: str) -> hagel.Refusal {
+    hagel.Refusal.new(if list.native_reason == "" { reason } else { list.native_reason }, param)
 }
 
 priv fn frame_pair(text: [u8], separator: u8) -> (u64, u64) fails { std.Malformed, std.Overflow } {
@@ -65,31 +65,31 @@ priv fn FrameList.line(mut list: FrameList, line: [u8]) fails { std.Malformed, s
     }
 }
 
-fn FrameList.lines(mut list: FrameList, bytes: [u8], param: str) fails { hagel.Wrong } {
+fn FrameList.lines(mut list: FrameList, bytes: [u8], param: str) fails { hagel.Refusal } {
     let line_start = 0u64
     while line_start < bytes.len() {
         let line_end = std.bytes.find_byte(bytes, line_start, bytes.len(), '\n')
-        if line_end == bytes.len() || line_end - line_start > 1024 { fail hagel.wrong("incomplete or overlong ffmpeg frame list line", param) }
+        if line_end == bytes.len() || line_end - line_start > 1024 { fail hagel.Refusal.new("incomplete or overlong ffmpeg frame list line", param) }
         list.line(bytes[line_start..line_end]) catch { _ => fail list.invalid("invalid ffmpeg frame list or missing timestamp", param) }
-        if list.packets.len() > MAX_FILM_FRAMES { fail hagel.wrong("a video may hold at most $MAX_FILM_FRAMES frames", param) }
+        if list.packets.len() > MAX_FILM_FRAMES { fail hagel.Refusal.new("a video may hold at most $MAX_FILM_FRAMES frames", param) }
         line_start = line_end + 1
     }
 }
 
-fn FrameList.movie(mut list: FrameList, param: str) -> Movie fails { hagel.Wrong } {
+fn FrameList.movie(mut list: FrameList, param: str) -> Movie fails { hagel.Refusal } {
     let (width, height) = (list.width, list.height)
     if list.codec.len() == 0 || width == 0 || height == 0 || list.tick_numerator == 0 || list.tick_denominator == 0 || list.shown_count == 0 || list.last_duration <= 0 {
         fail list.invalid("ffmpeg could not determine the size or duration of the ${list.codec} video", param)
     }
     if width * height > MAX_VIDEO_PIXELS || width > MAX_SIDE.to_u64() || height > MAX_SIDE.to_u64() {
-        fail hagel.wrong("a video picture exceeds 4096 × 2304 pixels in area or $MAX_SIDE on a side", param)
+        fail hagel.Refusal.new("a video picture exceeds 4096 × 2304 pixels in area or $MAX_SIDE on a side", param)
     }
     list.packets.sort_by_key({ packet => packet.pts })
     let first_shown = 0u64
     while list.packets[first_shown].is_discarded { first_shown += 1 }
     let first_pts = list.packets[first_shown].pts
     let seconds = (list.last_pts - first_pts + list.last_duration).to_f64() * list.tick_numerator.to_f64() / list.tick_denominator.to_f64()
-    if seconds > MAX_FILM_SECONDS.to_f64() { fail hagel.wrong("a video may last at most $MAX_FILM_SECONDS seconds", param) }
+    if seconds > MAX_FILM_SECONDS.to_f64() { fail hagel.Refusal.new("a video may last at most $MAX_FILM_SECONDS seconds", param) }
     let rate = list.shown_count.to_f64() / seconds
     let picks = sample_frames(list.shown_count, rate, seconds)
     let seek_us: Vec<u64> = []

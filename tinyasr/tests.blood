@@ -76,7 +76,7 @@ fn clip(path: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } fails { std.sy
     std.sys.Fs.read(path)?
 }
 
-fn recordings(files: [(str,str)], missed: str = "") needs { hagel.Decoder, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, std.test.Asserts } fails { std.sys.IoError, tinyasr.onnx.Wrong, tinyasr.tensors.Wrong, hagel.Wrong, std.json.Bad } {
+fn recordings(files: [(str,str)], missed: str = "") needs { hagel.Decoder, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, std.test.Asserts } fails { std.sys.IoError, tinyasr.onnx.Wrong, tinyasr.tensors.Wrong, hagel.Refusal, std.json.Bad } {
     let file = std.sys.Fs.open("models/$MODEL_FILE", std.sys.OpenHow.Read)?
     defer std.sys.close_quiet(move file)
     let map = std.sys.Fs.mmap_ro_fd(file)?
@@ -121,17 +121,17 @@ fn recordings(files: [(str,str)], missed: str = "") needs { hagel.Decoder, std.s
             }
             form.push_bytes(b"\r\n--a--")
             if lang == "sv" && format == "json" {
-                traffic_lock.with({ mut traffic => traffic.admitted_calls.push(hagel.AdmittedCall { fd: 1, conn }); traffic.mark_hung_up(1) })
+                traffic_lock.with({ mut traffic => traffic.accepted_calls.push(hagel.AcceptedCall { fd: 1, conn }); traffic.mark_hung_up(1) })
                 assert answer(engine, model, vad, codes, width, call, "multipart/form-data; boundary=a", form, guess).response.status == 499
-                traffic_lock.with({ mut traffic => traffic.admitted_calls.clear() })
+                traffic_lock.with({ mut traffic => traffic.accepted_calls.clear() })
             }
             if first == "" {
-                traffic_lock.with({ mut traffic => traffic.admitted_calls.push(hagel.AdmittedCall { fd: 1, conn, past_work_deadline: true }) })
+                traffic_lock.with({ mut traffic => traffic.accepted_calls.push(hagel.AcceptedCall { fd: 1, conn, past_work_deadline: true }) })
                 let late = answer(engine, model, vad, codes, width, call, "multipart/form-data; boundary=a", form, guess)
                 let .Text(why) = late.response.body else { assert false; return }
                 assert late.response.status == 400 && late.logged_error != hagel.CALLER_HUNG_UP
                 for part in ["more than 300 seconds", "Split it", "language"] { assert why.contains(part) && late.logged_error.contains(part) }
-                traffic_lock.with({ mut traffic => { traffic.admitted_calls.clear(); traffic.answers.clear() } })
+                traffic_lock.with({ mut traffic => { traffic.accepted_calls.clear(); traffic.answers.clear() } })
             }
             let done = answer(engine, model, vad, codes, width, call, "multipart/form-data; boundary=a", form, guess)
             traffic_lock.with({ mut traffic => traffic.answers.clear() })
@@ -205,7 +205,7 @@ fn queued() -> hagel.Traffic {
     hagel.Traffic { limits: info.limits.clone(), queue_counts_only_waiting: info.queue_counts_only_waiting, short_calls_first: info.short_calls_first }
 }
 
-fn turn(mut traffic: hagel.Traffic, now: u64) -> u32 { if traffic.start_next_call(2, now) is .Some(one) { one.conn.slot } else { 0 } }
+fn turn(mut traffic: hagel.Traffic, now: u64) -> u32 { if traffic.take_next_call(2, now) is .Some(one) { one.conn.slot } else { 0 } }
 
 test "waiting short calls leave the long queue available" {
     let traffic = queued()
@@ -248,9 +248,9 @@ test "work on a call stops 300 seconds after it began, however long it waited" {
     let call = hagel.Call.new(traffic_lock, http.ConnId { slot: 1, gen: 1 }, 1)
     assert traffic_lock.with({ mut traffic => { traffic.mark_overdue_work(100 * SECOND); turn(mut traffic, 100 * SECOND) } }) == 1
     traffic_lock.with({ mut traffic => traffic.mark_overdue_work(400 * SECOND) })
-    assert !call.gone() && !call.late()
+    assert !call.should_stop() && !call.is_out_of_time()
     traffic_lock.with({ mut traffic => traffic.mark_overdue_work(400 * SECOND + 1) })
-    assert call.gone() && call.late() && stopped(call).response.status == 400
+    assert call.should_stop() && call.is_out_of_time() && stopped(call).response.status == 400
 }
 
 test "a sentence continues in the next cue and a late full stop makes a cut" {

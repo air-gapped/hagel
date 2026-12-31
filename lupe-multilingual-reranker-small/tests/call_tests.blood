@@ -1,6 +1,6 @@
 namespace lupe
 
-fn call(body: [u8]) -> hagel.Done needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, hagel.WrongTensor } {
+fn call(body: [u8]) -> hagel.CallResult needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, hagel.WrongTensor } {
     let b = std.sys.Fs.read("models/lupe-multilingual-reranker-small-Q8_0.gguf")?
     let m = hagel.open_model(b)?
     answer(b, m, open_tokens(b, m), "/v2/rerank", body, 1, { _ => true }, { => false })
@@ -174,9 +174,9 @@ test "all ceilings and the cached program fit in the container, however many CPU
     let limit = 1024u64 << 20
     provide { std.sys.Host } { assert std.sys.Fs.read_text("$NAME/deploy.yaml")?.contains("memory: ${limit >> 20}Mi }") }
     let l = memory_at_all_ceilings()
-    let r = l.room(limit, 165_000_000)
+    let r = l.work_memory_within(limit, 165_000_000)
     assert l.fixed_bytes + r.total_bytes + 165_000_000 + 100_000_000 == limit
-    assert r.most(4) == (4, 3)
-    let (calls, _) = r.most(64)
+    assert r.max_calls_at_once(4) == (4, 3)
+    let (calls, _) = r.max_calls_at_once(64)
     assert calls > 4 && calls * l.long_call_bytes <= r.total_bytes
 }

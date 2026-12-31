@@ -72,36 +72,36 @@ pub fn decoder_fields(c: Child) -> str {
 }
 
 /// Use the same sandbox for the startup check as for a request. Returns fields for the start line.
-pub fn probe_ffmpeg(path: str, server_bytes: u64 = 0) -> str needs { Decoder } fails { Wrong } {
+pub fn probe_ffmpeg(path: str, server_bytes: u64 = 0) -> str needs { Decoder } fails { Refusal } {
     let c = Child {}
     let code = Decoder.open(mut c, path, true)
     defer { if code == 0 { Decoder.stop(mut c) } }
     let need = server_bytes + 400_000_000
-    if c.limit < whole_pages(need) { fail wrong("cgroup memory limit is ${c.limit} bytes. This server with ffmpeg needs at least $need bytes", "") }
-    if code != 0 { fail wrong(decoder_fault(code.to_i64()), "") }
-    if Decoder.file(mut c, []) != 0 { fail wrong("cannot make a memory file for the video", "") }
-    if Decoder.start(mut c, -1) != 0 { fail wrong("cannot start a child process", "") }
+    if c.limit < round_down_to_page(need) { fail Refusal.new("cgroup memory limit is ${c.limit} bytes. This server with ffmpeg needs at least $need bytes", "") }
+    if code != 0 { fail Refusal.new(decoder_fault(code.to_i64()), "") }
+    if Decoder.file(mut c, []) != 0 { fail Refusal.new("cannot make a memory file for the video", "") }
+    if Decoder.start(mut c, -1) != 0 { fail Refusal.new("cannot start a child process", "") }
     let bytes = Vec.filled(65536, 0u8)
     let at = 0u64
     while at < bytes.len() {
         let n = Decoder.read(mut c, mut bytes[at..])
-        if n < -1 { fail wrong(decoder_fault(if n > -120 { 0 } else { n }), "") }
+        if n < -1 { fail Refusal.new(decoder_fault(if n > -120 { 0 } else { n }), "") }
         if n == 0 { break }
         if n > 0 { at += n.to_u64() }
     }
-    if !bytes[..].starts_with(b"ffmpeg version") { fail wrong(decoder_fault(0), "") }
+    if !bytes[..].starts_with(b"ffmpeg version") { fail Refusal.new(decoder_fault(0), "") }
     decoder_fields(c)
 }
 
 @derive(Copy) pub struct NoRoom {}
 
-pub fn open_decoder(mut c: Child, path: str, gone: || -> bool) needs { Decoder } fails { Wrong, NoRoom } {
+pub fn open_decoder(mut c: Child, path: str, gone: || -> bool) needs { Decoder } fails { Refusal, NoRoom } {
     loop {
-        if gone() { fail wrong(CALLER_HUNG_UP, "") }
+        if gone() { fail Refusal.new(CALLER_HUNG_UP, "") }
         let code = Decoder.open(mut c, path, false)
         if code == 0 { return }
         if code == -2 || code == -3 { fail NoRoom {} }
-        if code < 0 { fail wrong("cannot open ffmpeg for this video", "input") }
+        if code < 0 { fail Refusal.new("cannot open ffmpeg for this video", "input") }
     }
 }
 

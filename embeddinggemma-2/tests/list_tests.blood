@@ -22,7 +22,7 @@ test "film parts accept any video kind with ffmpeg" {
     }
 }
 
-fn frame_list(bytes: [u8], param: str) -> Movie fails { hagel.Wrong } {
+fn frame_list(bytes: [u8], param: str) -> Movie fails { hagel.Refusal } {
     let f = FrameList {}
     f.lines(bytes, param)?
     f.movie(param)?

@@ -249,7 +249,7 @@ pub fn decode_sound(file: [u8], path: str, most: u64, expand: u64, gone: || -> b
     // The film admission gate fails fast. Sound waits on the single child instead.
     let c = Child { wait_ms: std.num.max(1u64, wait_ms).to_i32() }
     open_decoder(mut c, path, gone) catch {
-        Wrong { message, .. } => fail WrongSound { say: if message == CALLER_HUNG_UP { CALLER_HUNG_UP } else { "Cannot open ffmpeg for this sound." } }
+        Refusal { message, .. } => fail WrongSound { say: if message == CALLER_HUNG_UP { CALLER_HUNG_UP } else { "Cannot open ffmpeg for this sound." } }
         _ => ?
     }
     defer Decoder.stop(mut c)

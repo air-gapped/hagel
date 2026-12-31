@@ -56,7 +56,7 @@ pub fn cut_off(traffic_lock: std.sync.Mutex<Traffic>, fd: i32) needs { std.sys.N
     std.os.Libc.shutdown(fd, SHUT_RDWR) catch { std.os.Errno { .. } => 0 }
     let server_has_closed_it = traffic_lock.with({ mut traffic =>
         traffic.mark_cut_off(fd)
-        traffic.remove_if_lingering(fd)
+        traffic.remove_if_kept_open(fd)
     })
     if server_has_closed_it { std.sys.Net.close_quiet(std.os.from_raw(fd)) }
 }
@@ -68,7 +68,7 @@ fn unsent_bytes_in_kernel(fd: i32) -> u64 needs { std.os.Libc } {
 }
 
 pub fn http_server_config(limits: Limits, addr: u32, port: u16, drain_ms: u64) -> http.ServerConfig {
-    // http would refuse a long body in its own words. Logged and LimitedNet do it in hagel's.
+    // http would refuse a long body in its own words. LogUnworkedCalls and LimitedNet do it in hagel's.
     let never_refused_by_http = std.u32.MAX.to_u64()
     http.ServerConfig { addr, port, config: http.Config { max_body: never_refused_by_http, idle_ms: limits.body_arrival_timeout_ms, read_progress_ms: limits.body_stall_timeout_ms, write_ms: limits.answer_read_timeout_ns / 1_000_000 }, max_conns: limits.max_connections, drain_ms, tick_ms: .Some(TICK_MS) }
 }
@@ -77,6 +77,7 @@ pub const HEAD_AND_NEXT_CALL_BYTES: u64 = 524_288
 pub const RECENT_ACTIVITY_NS: u64 = 20_000_000
 pub const SMALL_BODY_BYTES: u64 = 65_536
 pub const PAGE_BYTES: u64 = 4096
+const SMALLEST_CHARGE_BYTES: u64 = PAGE_BYTES
 const LONG_CALL_GOES_FIRST_AFTER_NS: u64 = 5_000_000_000
 
 pub struct Traffic {
@@ -93,9 +94,9 @@ pub struct Traffic {
     pub refusals_to_send: Vec<(http.ConnId, http.Response)> = []
     pub logged_pool_refusals: Vec<PoolRefusal> = []
     pub long_calls_at_work: u64 = 0
-    pub work_memory: WorkRoom = WorkRoom {}
+    pub work_memory: WorkMemory = WorkMemory {}
     pub booked_work_bytes: u64 = 0
-    pub admitted_calls: Vec<AdmittedCall> = []
+    pub accepted_calls: Vec<AcceptedCall> = []
     pub answers: Vec<Answer> = []
     pub connections: Vec<Connection> = []
 }
@@ -103,10 +104,10 @@ pub struct Traffic {
 @derive(Copy)
 pub struct Connection { pub fd: i32, pub last_activity_ns: u64, pub call_arriving: bool = false, pub is_cut_off: bool = false, pub keep_open_until_ns: u64 = 0 }
 
-fn Connection.is_lingering(connection: Connection) -> bool { connection.keep_open_until_ns > 0 }
+fn Connection.is_kept_open(connection: Connection) -> bool { connection.keep_open_until_ns > 0 }
 
 @derive(Copy)
-pub struct AdmittedCall { pub fd: i32, pub conn: http.ConnId, pub is_long: bool = false, pub hung_up: bool = false, pub work_deadline_ns: u64 = 0, pub past_work_deadline: bool = false }
+pub struct AcceptedCall { pub fd: i32, pub conn: http.ConnId, pub is_long: bool = false, pub hung_up: bool = false, pub work_deadline_ns: u64 = 0, pub past_work_deadline: bool = false }
 
 @derive(Copy)
 pub struct Answer { pub conn: http.ConnId, pub fd: i32, pub bytes: u64, pub is_ready: bool = false, pub read_deadline_ns: u64 = 0, pub last_progress_ns: u64 = 0 }
@@ -117,7 +118,7 @@ pub struct PoolRefusal { pub conn: http.ConnId, pub fd: i32 }
 @derive(Copy)
 pub enum CallKind { Short, Long, Media }
 
-fn CallKind.is_long(kind: CallKind) -> bool { !(kind is .Short) }
+fn CallKind.counts_as_long(kind: CallKind) -> bool { !(kind is .Short) }
 
 pub service CallClassifier { fn kind(req: http.Request, look_for_media: bool) -> CallKind; }
 
@@ -125,7 +126,7 @@ pub struct WaitingCall { pub conn: http.ConnId, pub meta: http.RequestMeta, pub 
 
 fn WaitingCall.waited_ns(call: WaitingCall, now: u64) -> u64 { std.u64.saturating_sub(now, call.meta.start_ns) }
 
-fn at_least_one_page(bytes: u64) -> u64 { if bytes > PAGE_BYTES { bytes } else { PAGE_BYTES } }
+fn charged_bytes(bytes: u64) -> u64 { if bytes > SMALLEST_CHARGE_BYTES { bytes } else { SMALLEST_CHARGE_BYTES } }
 
 pub fn Traffic.set_connection_bytes(mut traffic: Traffic, fd: i32, bytes: u64) {
     traffic.total_bytes = traffic.total_bytes - (traffic.bytes_by_fd.lookup(fd) ?? 0) + bytes
@@ -133,12 +134,12 @@ pub fn Traffic.set_connection_bytes(mut traffic: Traffic, fd: i32, bytes: u64) {
 }
 
 pub fn Traffic.try_hold_received_bytes(mut traffic: Traffic, fd: i32, bytes: u64) -> bool {
-    let held_bytes = at_least_one_page(bytes)
+    let held_bytes = charged_bytes(bytes)
     let ceiling = traffic.limits.max_all_calls_bytes + if held_bytes > traffic.limits.small_body_bytes { 0 } else { traffic.limits.small_call_extra_bytes }
     traffic.last_active_fd = fd
     traffic.set_connection_bytes(fd, held_bytes)
-    let is_one_page = held_bytes == PAGE_BYTES
-    if is_one_page || traffic.total_bytes <= ceiling { return true }
+    let is_smallest_charge = held_bytes == SMALLEST_CHARGE_BYTES
+    if is_smallest_charge || traffic.total_bytes <= ceiling { return true }
     traffic.set_connection_bytes(fd, 0)
     false
 }
@@ -153,67 +154,66 @@ pub fn Traffic.bind_to_last_active_fd(mut traffic: Traffic, conn: http.ConnId) -
 pub fn Traffic.enqueue(mut traffic: Traffic, move call: WaitingCall) {
     let bytes = call.request.rx.len()
     let fd = traffic.bind_to_last_active_fd(call.conn)
-    if (traffic.bytes_by_fd.lookup(fd) ?? 0) == at_least_one_page(bytes) { traffic.set_connection_bytes(fd, 0) }
-    traffic.admitted_calls.push(AdmittedCall { fd, conn: call.conn, is_long: call.kind.is_long() })
-    traffic.total_bytes += at_least_one_page(bytes)
-    if traffic.short_calls_first && !call.kind.is_long() && traffic.waiting_calls.find_index({ waiting => waiting.kind.is_long() }) is .Some(first_long) {
+    if (traffic.bytes_by_fd.lookup(fd) ?? 0) == charged_bytes(bytes) { traffic.set_connection_bytes(fd, 0) }
+    traffic.accepted_calls.push(AcceptedCall { fd, conn: call.conn, is_long: call.kind.counts_as_long() })
+    traffic.total_bytes += charged_bytes(bytes)
+    if traffic.short_calls_first && !call.kind.counts_as_long() && traffic.waiting_calls.find_index({ waiting => waiting.kind.counts_as_long() }) is .Some(first_long) {
         traffic.waiting_calls.insert(first_long, move call) ?? ()
     } else { traffic.waiting_calls.push(move call) }
 }
 
 fn Traffic.can_start(traffic: Traffic, call: WaitingCall, workers: u64, now: u64) -> bool {
-    let leaves_a_worker_for_short_calls = !call.kind.is_long() || traffic.long_calls_at_work == 0 || traffic.long_calls_at_work + 1 < workers
-    leaves_a_worker_for_short_calls && traffic.work_memory.fits(traffic.booked_work_bytes, traffic.long_calls_at_work, call.kind.is_long()) && !traffic.has_waited_too_long(call, now) && !traffic.has_hung_up(call.meta.conn_id)
+    let leaves_a_worker_for_short_calls = !call.kind.counts_as_long() || traffic.long_calls_at_work == 0 || traffic.long_calls_at_work + 1 < workers
+    leaves_a_worker_for_short_calls && traffic.work_memory.has_room_for_one_more(traffic.booked_work_bytes, traffic.long_calls_at_work, call.kind.counts_as_long()) && !traffic.has_waited_too_long(call, now) && !traffic.has_hung_up(call.meta.conn_id)
 }
 
 fn Traffic.next_to_start(traffic: Traffic, workers: u64, now: u64) -> Option<u64> {
-    let patient_long_call = traffic.waiting_calls.find_index({ call => traffic.short_calls_first && call.kind.is_long() && call.waited_ns(now) >= LONG_CALL_GOES_FIRST_AFTER_NS && traffic.can_start(call, workers, now) })
+    let patient_long_call = traffic.waiting_calls.find_index({ call => traffic.short_calls_first && call.kind.counts_as_long() && call.waited_ns(now) >= LONG_CALL_GOES_FIRST_AFTER_NS && traffic.can_start(call, workers, now) })
     if patient_long_call is .Some(_) { return patient_long_call }
     traffic.waiting_calls.find_index({ call => traffic.can_start(call, workers, now) })
 }
 
-pub fn Traffic.start_next_call(mut traffic: Traffic, workers: u64, now: u64) -> Option<WaitingCall> {
+pub fn Traffic.take_next_call(mut traffic: Traffic, workers: u64, now: u64) -> Option<WaitingCall> {
     let next = traffic.next_to_start(workers, now)?
-    traffic.begin_work(traffic.waiting_calls[next].kind.is_long())
+    traffic.begin_work(traffic.waiting_calls[next].kind.counts_as_long())
     if traffic.limits.max_work_ns != NO_WORK_LIMIT { traffic.set_work_deadline(traffic.waiting_calls[next].conn, now + traffic.limits.max_work_ns) }
     traffic.waiting_calls.try_remove(next)
 }
 
 fn Traffic.set_work_deadline(mut traffic: Traffic, conn: http.ConnId, deadline_ns: u64) {
-    for call in mut traffic.admitted_calls { if call.conn == conn { call.work_deadline_ns = deadline_ns } }
+    for call in mut traffic.accepted_calls { if call.conn == conn { call.work_deadline_ns = deadline_ns } }
 }
 
 pub fn Traffic.is_queue_full(traffic: Traffic, calls_at_work: u64, is_long: bool, workers: u64 = 1) -> bool {
     let short_calls_do_not_block_long = traffic.short_calls_first || workers > 1
-    let calls_ahead = if is_long && short_calls_do_not_block_long { traffic.waiting_calls.count({ call => call.kind.is_long() }) } else { traffic.waiting_calls.len() }
+    let calls_ahead = if is_long && short_calls_do_not_block_long { traffic.waiting_calls.count({ call => call.kind.counts_as_long() }) } else { traffic.waiting_calls.len() }
     let places_taken = calls_ahead + if traffic.queue_counts_only_waiting { 0 } else { calls_at_work }
     places_taken >= traffic.limits.queue_places + if is_long { 0 } else { traffic.limits.short_call_extra_places }
 }
 
-pub fn Limits.is_exceeded_by_wait(limits: Limits, waited_ns: u64, kind: CallKind) -> bool {
-    let max_wait_ns = match kind {
+pub fn Limits.max_wait_ns(limits: Limits, kind: CallKind) -> u64 {
+    match kind {
         .Short => limits.max_short_call_wait_ns
         .Long => limits.max_long_call_wait_ns
         .Media => limits.max_media_call_wait_ns
     }
-    waited_ns > max_wait_ns
 }
 
-pub fn Traffic.has_waited_too_long(traffic: Traffic, call: WaitingCall, now: u64) -> bool { traffic.limits.is_exceeded_by_wait(call.waited_ns(now), call.kind) }
+pub fn Traffic.has_waited_too_long(traffic: Traffic, call: WaitingCall, now: u64) -> bool { call.waited_ns(now) > traffic.limits.max_wait_ns(call.kind) }
 
-pub fn Traffic.remove_gone_or_expired_call(mut traffic: Traffic, now: u64) -> Option<WaitingCall> {
+pub fn Traffic.dequeue_gone_or_expired_call(mut traffic: Traffic, now: u64) -> Option<WaitingCall> {
     let position = traffic.waiting_calls.find_index({ call => traffic.has_hung_up(call.meta.conn_id) || traffic.has_waited_too_long(call, now) })?
     traffic.waiting_calls.try_remove(position)
 }
 
-pub fn Traffic.has_hung_up(traffic: Traffic, conn: http.ConnId) -> bool { traffic.admitted_calls.any({ call => call.conn == conn && call.hung_up }) }
+pub fn Traffic.has_hung_up(traffic: Traffic, conn: http.ConnId) -> bool { traffic.accepted_calls.any({ call => call.conn == conn && call.hung_up }) }
 
 pub fn Traffic.mark_overdue_work(mut traffic: Traffic, now: u64) {
-    for call in mut traffic.admitted_calls { if call.work_deadline_ns > 0 && now > call.work_deadline_ns { call.past_work_deadline = true } }
+    for call in mut traffic.accepted_calls { if call.work_deadline_ns > 0 && now > call.work_deadline_ns { call.past_work_deadline = true } }
 }
 
 pub fn Traffic.mark_hung_up(mut traffic: Traffic, fd: i32) {
-    for call in mut traffic.admitted_calls { if call.fd == fd { call.hung_up = true } }
+    for call in mut traffic.accepted_calls { if call.fd == fd { call.hung_up = true } }
 }
 
 fn Traffic.begin_work(mut traffic: Traffic, is_long: bool) {
@@ -226,13 +226,13 @@ pub fn Traffic.end_work(mut traffic: Traffic, is_long: bool) {
     traffic.booked_work_bytes -= if is_long { traffic.work_memory.long_call_bytes } else { traffic.work_memory.short_call_bytes }
 }
 
-pub fn Traffic.remove_admitted_call(mut traffic: Traffic, conn: http.ConnId, bytes: u64) {
-    traffic.total_bytes -= at_least_one_page(bytes)
-    traffic.admitted_calls.retain({ call => call.conn != conn })
+pub fn Traffic.remove_accepted_call(mut traffic: Traffic, conn: http.ConnId, bytes: u64) {
+    traffic.total_bytes -= charged_bytes(bytes)
+    traffic.accepted_calls.retain({ call => call.conn != conn })
 }
 
-pub fn Traffic.fd_of_admitted_call(traffic: Traffic, conn: http.ConnId) -> i32 {
-    match traffic.admitted_calls.find({ call => call.conn == conn }) {
+pub fn Traffic.fd_of_accepted_call(traffic: Traffic, conn: http.ConnId) -> i32 {
+    match traffic.accepted_calls.find({ call => call.conn == conn }) {
         .Some(call) => call.fd
         .None => -1
     }
@@ -242,25 +242,25 @@ pub fn Traffic.try_reserve_answer(mut traffic: Traffic, conn: http.ConnId, bytes
     let all_answers_bytes = bytes
     for answer in traffic.answers { all_answers_bytes += answer.bytes }
     if all_answers_bytes > traffic.limits.max_all_answers_bytes + if bytes > traffic.limits.small_body_bytes { 0 } else { traffic.limits.small_call_extra_bytes } { return false }
-    traffic.answers.push(Answer { conn, fd: traffic.fd_of_admitted_call(conn), bytes })
+    traffic.answers.push(Answer { conn, fd: traffic.fd_of_accepted_call(conn), bytes })
     true
 }
 
 pub fn Traffic.replace_reservation_with_answer(mut traffic: Traffic, conn: http.ConnId, bytes: u64, now: u64) {
-    let fd = traffic.fd_of_admitted_call(conn)
+    let fd = traffic.fd_of_accepted_call(conn)
     traffic.answers.retain({ answer => answer.conn != conn || answer.is_ready })
     if !traffic.has_hung_up(conn) { traffic.answers.push(Answer { conn, fd, bytes, is_ready: true, read_deadline_ns: now + traffic.limits.answer_read_timeout_ns, last_progress_ns: now }) }
 }
 
 pub fn Traffic.record_send_progress(mut traffic: Traffic, fd: i32, unsent_bytes: u64, now: u64) {
     let ready_answer = traffic.answers.find_index({ answer => answer.fd == fd && answer.is_ready })
-    let bytes_not_counted_as_answer = if ready_answer is .Some(_) { PAGE_BYTES } else { at_least_one_page(unsent_bytes) }
+    let bytes_not_counted_as_answer = if ready_answer is .Some(_) { SMALLEST_CHARGE_BYTES } else { charged_bytes(unsent_bytes) }
     traffic.set_connection_bytes(fd, bytes_not_counted_as_answer)
     let .Some(position) = ready_answer else { return }
     if unsent_bytes == 0 { let _ = traffic.answers.try_remove(position) } else { traffic.answers[position].last_progress_ns = now }
 }
 
-pub fn Traffic.take_newly_slow_readers(mut traffic: Traffic, now: u64) -> Vec<i32> {
+pub fn Traffic.newly_slow_readers(mut traffic: Traffic, now: u64) -> Vec<i32> {
     let slow_fds: Vec<i32> = Vec.new()
     for answer in mut traffic.answers {
         if answer.is_ready && (now > answer.read_deadline_ns || std.u64.saturating_sub(now, answer.last_progress_ns) > traffic.limits.answer_stall_timeout_ns) {
@@ -281,8 +281,8 @@ pub fn Traffic.record_activity(mut traffic: Traffic, fd: i32, now: u64, call_arr
     }
 }
 
-pub fn Traffic.linger_until(mut traffic: Traffic, fd: i32, until_ns: u64) {
-    for connection in mut traffic.connections { if connection.fd == fd && !connection.is_lingering() { connection.keep_open_until_ns = until_ns } }
+pub fn Traffic.keep_open_until(mut traffic: Traffic, fd: i32, until_ns: u64) {
+    for connection in mut traffic.connections { if connection.fd == fd && !connection.is_kept_open() { connection.keep_open_until_ns = until_ns } }
 }
 
 const EVICT_IDLE_FIRST: u64 = 0
@@ -300,7 +300,7 @@ pub fn Traffic.connection_to_evict(traffic: Traffic, now: u64, has_unsent_bytes:
     let first_to_go: Option<i32> = .None
     let lowest_rank = std.u64.MAX
     for connection in traffic.connections {
-        let has_admitted_call = traffic.admitted_calls.any({ call => call.fd == connection.fd })
+        let has_admitted_call = traffic.accepted_calls.any({ call => call.fd == connection.fd })
         if connection.is_cut_off || has_admitted_call { continue }
         let rank_then_last_activity = traffic.eviction_rank(connection, now, has_unsent_bytes) << BIT_ABOVE_ANY_TIME_NS | connection.last_activity_ns
         if rank_then_last_activity < lowest_rank {
@@ -321,8 +321,8 @@ pub fn Traffic.mark_cut_off(mut traffic: Traffic, fd: i32) {
     for connection in mut traffic.connections { if connection.fd == fd { connection.is_cut_off = true } }
 }
 
-pub fn Traffic.remove_if_lingering(mut traffic: Traffic, fd: i32) -> bool {
-    let .Some(position) = traffic.connections.find_index({ connection => connection.fd == fd && connection.is_lingering() }) else { return false }
+pub fn Traffic.remove_if_kept_open(mut traffic: Traffic, fd: i32) -> bool {
+    let .Some(position) = traffic.connections.find_index({ connection => connection.fd == fd && connection.is_kept_open() }) else { return false }
     traffic.connections.try_remove(position) is .Some(_)
 }
 
@@ -372,12 +372,12 @@ pub layer LimitedNet(traffic_lock: std.sync.Mutex<Traffic>, meters: Meters, call
             if body_too_large { traffic.set_connection_bytes(raw_fd, 0) }
             !body_too_large && traffic.try_hold_received_bytes(raw_fd, received.len())
         }) { return new_bytes }
-        traffic_lock.with({ mut traffic => traffic.linger_until(raw_fd, now + traffic.limits.refused_caller_keep_open_ns) })
+        traffic_lock.with({ mut traffic => traffic.keep_open_until(raw_fd, now + traffic.limits.refused_caller_keep_open_ns) })
         let status = if body_too_large { 413u16 } else { 503u16 }
-        let refusal = if body_too_large { traffic_lock.with({ mut traffic => traffic.too_large(received.len()) }) } else { overloaded(traffic_lock.with({ mut traffic => traffic.refusal_param.clone() })) }
-        std.sys.Net.send(fd, std.bytes.of_str(on_the_wire(refusal))) ?? ()
+        let refusal = if body_too_large { traffic_lock.with({ mut traffic => traffic.body_too_large_response(received.len()) }) } else { overloaded_response(traffic_lock.with({ mut traffic => traffic.refusal_param.clone() })) }
+        std.sys.Net.send(fd, std.bytes.of_str(raw_http_text(refusal))) ?? ()
         std.sys.Net.shutdown_write(fd) ?? ()
-        meters.count(path, status)
+        meters.count_response(path, status)
         log_request(http.RequestMeta { start_ns: now }, if path == OTHER_PATH { "" } else { "POST" }, path, status, .None, 0)
         fail std.sys.IoError { kind: .BrokenPipe, path: "" }
     }
@@ -399,18 +399,18 @@ pub layer LimitedNet(traffic_lock: std.sync.Mutex<Traffic>, meters: Meters, call
         let raw_fd = fd.borrow().raw_fd()
         let caller_has_more_to_read = unsent_bytes_in_kernel(raw_fd) > 0
         let now = std.sys.Clock.now()
-        let lingers = traffic_lock.with({ mut traffic =>
+        let stays_open = traffic_lock.with({ mut traffic =>
             traffic.mark_hung_up(raw_fd)
             traffic.set_connection_bytes(raw_fd, 0)
             traffic.logged_pool_refusals.retain({ refusal => refusal.fd != raw_fd })
             traffic.answers.retain({ answer => answer.fd != raw_fd || !answer.is_ready })
             traffic.unbind_fd(raw_fd)
-            if caller_has_more_to_read { traffic.linger_until(raw_fd, now + traffic.limits.answer_read_timeout_ns) }
-            let lingers = traffic.connections.any({ connection => connection.fd == raw_fd && connection.is_lingering() && !connection.is_cut_off })
-            if !lingers { traffic.connections.retain({ connection => connection.fd != raw_fd }) }
-            lingers
+            if caller_has_more_to_read { traffic.keep_open_until(raw_fd, now + traffic.limits.answer_read_timeout_ns) }
+            let stays_open = traffic.connections.any({ connection => connection.fd == raw_fd && connection.is_kept_open() && !connection.is_cut_off })
+            if !stays_open { traffic.connections.retain({ connection => connection.fd != raw_fd }) }
+            stays_open
         })
-        if lingers { let _ = std.os.into_raw(move fd) } else { std.sys.Net.close(move fd)? }
+        if stays_open { let _ = std.os.into_raw(move fd) } else { std.sys.Net.close(move fd)? }
     }
 
     // With a descriptor of its own the server would read past this layer with io_uring.
@@ -420,7 +420,7 @@ pub layer LimitedNet(traffic_lock: std.sync.Mutex<Traffic>, meters: Meters, call
 
 const DISCARD_BYTES_PER_TICK: u64 = 262_144
 
-fn discard_received(raw_fd: i32, mut discarded: std.bytes.Bytes) -> bool needs { std.sys.Net } {
+fn still_open_after_discard(raw_fd: i32, mut discarded: std.bytes.Bytes) -> bool needs { std.sys.Net } {
     let fd = std.os.from_raw(raw_fd)
     discarded.clear()
     let still_open = try { std.sys.Net.recv_upto(fd, mut discarded, DISCARD_BYTES_PER_TICK)? > 0 } catch { std.sys.IoError { kind, .. } => kind == .WouldBlock }
@@ -432,16 +432,16 @@ pub layer ConnectionCloser(traffic_lock: std.sync.Mutex<Traffic>): http.Ticker n
     fn on_tick(_now_ms: u64) -> http.TickAction {
         let now = std.sys.Clock.now()
         traffic_lock.with({ mut traffic => traffic.mark_overdue_work(now) })
-        for slow_fd in traffic_lock.with({ mut traffic => traffic.take_newly_slow_readers(now) }) {
+        for slow_fd in traffic_lock.with({ mut traffic => traffic.newly_slow_readers(now) }) {
             log_error("cut off a caller who reads the answer too slowly")
             cut_off(traffic_lock, slow_fd)
         }
-        let lingering = traffic_lock.with({ mut traffic => traffic.connections.clone() })
-        lingering.retain({ connection => connection.is_lingering() })
-        if lingering.len() == 0 { return .Continue }
+        let kept_open = traffic_lock.with({ mut traffic => traffic.connections.clone() })
+        kept_open.retain({ connection => connection.is_kept_open() })
+        if kept_open.len() == 0 { return .Continue }
         let discarded = std.bytes.Bytes.with_capacity(DISCARD_BYTES_PER_TICK)
-        for connection in lingering {
-            let still_open = discard_received(connection.fd, mut discarded)
+        for connection in kept_open {
+            let still_open = still_open_after_discard(connection.fd, mut discarded)
             if now >= connection.keep_open_until_ns || !still_open { cut_off(traffic_lock, connection.fd) }
         }
         .Continue
@@ -454,15 +454,15 @@ pub layer CallQueue(traffic_lock: std.sync.Mutex<Traffic>, workers: u64): http.W
         let calls_at_work = http.WorkerLane.in_flight()
         let kind = CallClassifier.kind(req, false)
         if traffic_lock.with({ mut traffic =>
-            if decoded_body_bytes <= traffic.limits.max_body_bytes && !traffic.is_queue_full(calls_at_work, kind.is_long(), workers) { return false }
+            if decoded_body_bytes <= traffic.limits.max_body_bytes && !traffic.is_queue_full(calls_at_work, kind.counts_as_long(), workers) { return false }
             traffic.set_connection_bytes(traffic.bind_to_last_active_fd(conn), 0)
-            let refusal = if decoded_body_bytes > traffic.limits.max_body_bytes { traffic.too_large(decoded_body_bytes) } else { overloaded(traffic.refusal_param) }
+            let refusal = if decoded_body_bytes > traffic.limits.max_body_bytes { traffic.body_too_large_response(decoded_body_bytes) } else { overloaded_response(traffic.refusal_param) }
             traffic.refusals_to_send.push((conn, move refusal))
             true
         }) { return .Ok(()) }
         let queued_meta = meta
         queued_meta.start_ns = std.sys.Clock.now()
-        if kind.is_long() { kind = CallClassifier.kind(req, true) }
+        if kind.counts_as_long() { kind = CallClassifier.kind(req, true) }
         let call = WaitingCall { conn, meta: queued_meta, request: move req, body: move body, kind }
         traffic_lock.with({ mut traffic => traffic.enqueue(move call) })
         start_waiting_calls(traffic_lock, workers, reactor_id, queued_meta.start_ns)
@@ -472,16 +472,16 @@ pub layer CallQueue(traffic_lock: std.sync.Mutex<Traffic>, workers: u64): http.W
     fn drain_into(reactor_id: u64, mut out: Vec<http.OffloadResult<http.Outcome>>) -> u64 {
         let finished = http.WorkerLane.drain_into(reactor_id, mut out)
         let now = std.sys.Clock.now()
-        while traffic_lock.with({ mut traffic => traffic.remove_gone_or_expired_call(now) }) is .Some(call) {
+        while traffic_lock.with({ mut traffic => traffic.dequeue_gone_or_expired_call(now) }) is .Some(call) {
             let conn = call.conn
             let bytes = call.request.rx.len()
             let caller_hung_up = traffic_lock.with({ mut traffic =>
                 let caller_hung_up = traffic.has_hung_up(conn)
                 traffic.replace_reservation_with_answer(conn, 0, now)
-                traffic.remove_admitted_call(conn, bytes)
+                traffic.remove_accepted_call(conn, bytes)
                 caller_hung_up
             })
-            out.push(http.OffloadResult { conn, value: if caller_hung_up { http.Outcome.Abort } else { http.Outcome.Reply(wait_expired(call.waited_ns(now), traffic_lock.with({ mut traffic => traffic.refusal_param.clone() }))) } })
+            out.push(http.OffloadResult { conn, value: if caller_hung_up { http.Outcome.Abort } else { http.Outcome.Reply(wait_expired_response(call.waited_ns(now), traffic_lock.with({ mut traffic => traffic.refusal_param.clone() }))) } })
             finished += 1
         }
         start_waiting_calls(traffic_lock, workers, reactor_id, now)
@@ -504,14 +504,14 @@ pub layer CallQueue(traffic_lock: std.sync.Mutex<Traffic>, workers: u64): http.W
 
 fn start_waiting_calls(traffic_lock: std.sync.Mutex<Traffic>, workers: u64, reactor_id: u64, now: u64) needs { http.WorkerLane } {
     while http.WorkerLane.in_flight() < workers {
-        let .Some(call) = traffic_lock.with({ mut traffic => traffic.start_next_call(workers, now) }) else { return }
+        let .Some(call) = traffic_lock.with({ mut traffic => traffic.take_next_call(workers, now) }) else { return }
         let WaitingCall { conn, meta, request, body, kind } = move call
         let bytes = request.rx.len()
         if http.WorkerLane.try_submit(reactor_id, conn, meta, move request, move body) is .Err(_) {
             traffic_lock.with({ mut traffic =>
-                traffic.end_work(kind.is_long())
-                if !traffic.has_hung_up(conn) { traffic.refusals_to_send.push((conn, overloaded(traffic.refusal_param))) }
-                traffic.remove_admitted_call(conn, bytes)
+                traffic.end_work(kind.counts_as_long())
+                if !traffic.has_hung_up(conn) { traffic.refusals_to_send.push((conn, overloaded_response(traffic.refusal_param))) }
+                traffic.remove_accepted_call(conn, bytes)
             })
         }
     }

@@ -6,14 +6,14 @@ fn host(limits: hagel.Limits, started: std.sync.Channel<http.ServerHandle>) need
     defer started.close()
     let fd = std.sys.Fs.open(MODEL, std.sys.OpenHow.Read)?
     defer std.sys.close_quiet(move fd)
-    let maps = hagel.open_maps(fd, 2)?
+    let maps = hagel.map_for_each_worker(fd, 2)?
     let size = maps[0].view_of().len()
     let m = hagel.open_model(model_bytes(maps[0])) catch { err => { hagel.close_maps(move maps); fail err } }
     let t = open_tokens(model_bytes(maps[0]), m)
     let free = std.sync.Mutex.new(move maps)
     defer hagel.close_maps(std.sync.Mutex.into_inner(move free))
     let info = about(false, limits)
-    let pool = hagel.open_pool(2, info)?
+    let pool = hagel.open_worker_pool(2, info)?
     defer pool.release()
     let meters = hagel.Meters.new(2, info)?
     defer hagel.Meters.close(move meters)
@@ -27,7 +27,7 @@ fn host(limits: hagel.Limits, started: std.sync.Channel<http.ServerHandle>) need
         .Err(.Full { item }) => item.release()
         .Err(.Closed { item }) => item.release()
     }
-    provide { http.SseHub.None, http.PipeLane.None, tls.Disabled, Embeddings(m, t, "", "", -1, hagel.FetchSettings {}), EmbeddingKinds(false) } { hagel.answer_calls(move server, signals, pool, free, 0, size, info, meters, traffic_lock, 2)? }
+    provide { http.SseHub.None, http.PipeLane.None, tls.Disabled, Embeddings(m, t, "", "", -1, hagel.FetchSettings {}), EmbeddingKinds(false) } { hagel.run_server(move server, signals, pool, free, 0, size, info, meters, traffic_lock, 2)? }
 }
 
 /// Runs the caller's part once the server stands, and stops the server after it.
@@ -81,7 +81,7 @@ fn refused(times: u64) -> str { "hagel_requests_total{path=\"/v1/embeddings\",st
 /// A refusal in OpenAI's form.
 fn is_json(answer: str, kind: str) -> bool {
     let at = answer.find("\r\n\r\n") ?? 0
-    let .Some(said) = (try std.json.decode<hagel.Problems>(answer[at + 4..])).ok() else { return false }
+    let .Some(said) = (try std.json.decode<hagel.OpenAiErrorBody>(answer[at + 4..])).ok() else { return false }
     answer.contains("\r\nContent-Type: application/json\r\n") && said.error.type == kind && said.error.message.len() > 0
 }
 
@@ -738,7 +738,7 @@ test "by default four of the longest answers fit, each until its last byte is re
     let traffic = hagel.Traffic { limits: LIMITS }
     let most = answer_size(MAX_TEXTS, 768, false)
     for i in 0..4u64 {
-        traffic.admitted_calls.push(hagel.AdmittedCall { fd: i.to_i32(), conn: conn(i) })
+        traffic.accepted_calls.push(hagel.AcceptedCall { fd: i.to_i32(), conn: conn(i) })
         assert traffic.try_reserve_answer(conn(i), most)
         traffic.replace_reservation_with_answer(conn(i), most, SECOND)
     }
@@ -756,25 +756,25 @@ test "by default four of the longest answers fit, each until its last byte is re
 test "by default an answer ends after 60 seconds, however it is read, and after 10 without a byte" {
     let traffic = hagel.Traffic { limits: LIMITS }
     for i in 0..2u64 {
-        traffic.admitted_calls.push(hagel.AdmittedCall { fd: i.to_i32(), conn: conn(i) })
+        traffic.accepted_calls.push(hagel.AcceptedCall { fd: i.to_i32(), conn: conn(i) })
         assert traffic.try_reserve_answer(conn(i), 1_000_000)
         traffic.replace_reservation_with_answer(conn(i), 1_000_000, 0)
     }
-    assert traffic.take_newly_slow_readers(10 * SECOND).len() == 0
+    assert traffic.newly_slow_readers(10 * SECOND).len() == 0
     for s in 1..60u64 { traffic.record_send_progress(0, 1_000_000 - s, s * SECOND) }
-    assert traffic.take_newly_slow_readers(11 * SECOND) == [1i32]
+    assert traffic.newly_slow_readers(11 * SECOND) == [1i32]
     traffic.record_send_progress(0, 100, 60 * SECOND)
-    assert traffic.take_newly_slow_readers(60 * SECOND).len() == 0
-    assert traffic.take_newly_slow_readers(60 * SECOND + 1) == [0i32]
-    assert traffic.take_newly_slow_readers(61 * SECOND).len() == 0
+    assert traffic.newly_slow_readers(60 * SECOND).len() == 0
+    assert traffic.newly_slow_readers(60 * SECOND + 1) == [0i32]
+    assert traffic.newly_slow_readers(61 * SECOND).len() == 0
 }
 
 test "by default a call waits 30 seconds, a long one 120, or 300 with media, and 64 have a place, and 16 more short ones" {
     let l = LIMITS
     for (limit, kind) in [(30 * SECOND, hagel.CallKind.Short), (120 * SECOND, hagel.CallKind.Long), (300 * SECOND, hagel.CallKind.Media)] {
-        assert !l.is_exceeded_by_wait(limit - 1, kind)
-        assert !l.is_exceeded_by_wait(limit, kind)
-        assert l.is_exceeded_by_wait(limit + 1, kind)
+        assert l.max_wait_ns(kind) >= limit - 1
+        assert l.max_wait_ns(kind) >= limit
+        assert l.max_wait_ns(kind) < limit + 1
     }
     let traffic = hagel.Traffic { limits: l }
     assert !traffic.is_queue_full(63, true) && traffic.is_queue_full(64, true)
@@ -848,7 +848,7 @@ fn check_media_queue(traffic_lock: std.sync.Mutex<hagel.Traffic>) needs { std.te
             assert r.status == 503
             let http.Body.Text(body) = r.body else { assert false; return }
             assert r.headers.contains("Retry-After: 1\r\n")
-            assert std.json.decode<hagel.Problems>(body)?.error.message.contains("301000 ms")
+            assert std.json.decode<hagel.OpenAiErrorBody>(body)?.error.message.contains("301000 ms")
         }
         assert traffic_lock.with({ mut traffic => traffic.try_hold_received_bytes(9, 70_000) })
     }
@@ -864,10 +864,10 @@ test "one without a call gives way first, then one with an answer, then one with
     let traffic = hagel.Traffic { limits: hagel.Limits { max_connections: 0, ..LIMITS } }
     for fd in 0..9i32 { traffic.connections.push(hagel.Connection { fd, last_activity_ns: 100 + fd.to_u64() }) }
     // 0 waits, 1 is worked on. 2 has an answer that is being sent, 3 a refusal, 4 an answer in the kernel. A call arrives on 5 and 6.
-    for i in 0..4u64 { traffic.admitted_calls.push(hagel.AdmittedCall { fd: i.to_i32(), conn: conn(i) }) }
+    for i in 0..4u64 { traffic.accepted_calls.push(hagel.AcceptedCall { fd: i.to_i32(), conn: conn(i) }) }
     for i in 1..3u64 { assert traffic.try_reserve_answer(conn(i), 100_000) }
     for i in 2..4u64 { traffic.replace_reservation_with_answer(conn(i), 100, 0) }
-    traffic.admitted_calls.retain({ c => c.fd < 2 })
+    traffic.accepted_calls.retain({ c => c.fd < 2 })
     traffic.record_send_progress(2, 1, 0)
     traffic.record_activity(5, 10, true)
     traffic.record_activity(6, 9, true)
@@ -875,7 +875,7 @@ test "one without a call gives way first, then one with an answer, then one with
     while traffic.connection_to_evict(SECOND, { fd => fd == 4 }) is .Some(one) {
         order.push(one)
         traffic.mark_cut_off(one)
-        assert !traffic.remove_if_lingering(one)
+        assert !traffic.remove_if_kept_open(one)
     }
     assert order == [7i32, 8, 2, 3, 4, 6, 5]
     // One that has just come is not the first, but goes before a call that has moved later.
@@ -903,7 +903,7 @@ fn started_line(media: bool) -> str needs { hagel.Decoder, LocalHost, hagel.Loca
     std.sys.Net.close(move probe)?
     let fd = std.sys.Fs.open(MODEL, std.sys.OpenHow.Read)?
     defer std.sys.close_quiet(move fd)
-    let maps = hagel.open_maps(fd, 1)?
+    let maps = hagel.map_for_each_worker(fd, 1)?
     let size = maps[0].view_of().len()
     let m = hagel.open_model(model_bytes(maps[0])) catch { err => { hagel.close_maps(move maps); fail err } }
     m.media = media
@@ -930,8 +930,8 @@ test "the start log keeps its names for the limits" {
 
 test "main starts the server with these limits" {
     provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
-        assert started_line(false)?.contains("\"limits\":${hagel.limits_text(about(false, LIMITS))},")
-        assert started_line(true)?.contains("\"limits\":${hagel.limits_text(about(true, limits_for(true)))},")
+        assert started_line(false)?.contains("\"limits\":${hagel.limits_json(about(false, LIMITS))},")
+        assert started_line(true)?.contains("\"limits\":${hagel.limits_json(about(true, limits_for(true)))},")
     }
 }
 
@@ -1028,7 +1028,7 @@ test "each connection has small buffers, shows signs of life, and ends in time w
 
 test "a worker may hand over the longest answer" {
     provide { std.tasks.PoolTasks } {
-        let pool = hagel.open_pool(1, about(false, LIMITS))?
+        let pool = hagel.open_worker_pool(1, about(false, LIMITS))?
         defer pool.release()
         provide { http.SseHub.None, http.WorkerLane.FromPool(pool) } { assert http.WorkerLane.max_response_bytes() >= answer_size(MAX_TEXTS, 768, false) }
     }
@@ -1056,21 +1056,21 @@ test "all ceilings and the cached program leave at least 100 MB in the container
     for media in [false, true] {
         let l = load(media, limits_for(media))
         // On 4 CPUs three long calls work, and one short one. More CPUs do not take more than the limit.
-        let r = l.room(limit, 867_000_000)
+        let r = l.work_memory_within(limit, 867_000_000)
         assert l.fixed_bytes + r.total_bytes + 867_000_000 + 100_000_000 == limit
         assert l.fixed_bytes + 3 * l.long_call_bytes + l.short_call_bytes <= 1_400_000_000
-        assert r.most(4) == (4, 3)
-        assert r.most(16) == (16, 3)
+        assert r.max_calls_at_once(4) == (4, 3)
+        assert r.max_calls_at_once(16) == (16, 3)
         // With ffmpeg the limit is 2700 MiB.
         let f = load(media, limits_for(media), true)
-        let r = f.room(2700 << 20, 867_000_000)
+        let r = f.work_memory_within(2700 << 20, 867_000_000)
         assert f.fixed_bytes == l.fixed_bytes + 400_000_000
-        assert r.most(1) == (1, 1)
+        assert r.max_calls_at_once(1) == (1, 1)
         // Three long calls and as many short ones as are let in, on any number of CPUs, and its 400 MB stay free.
         let work = 0u64
-        for n in 0..3u64 { assert r.fits(work, n, true); work += f.long_call_bytes }
-        assert !r.fits(work, 3, true) && r.fits(work, 3, false)
-        while r.fits(work, 3, false) { work += f.short_call_bytes }
+        for n in 0..3u64 { assert r.has_room_for_one_more(work, n, true); work += f.long_call_bytes }
+        assert !r.has_room_for_one_more(work, 3, true) && r.has_room_for_one_more(work, 3, false)
+        while r.has_room_for_one_more(work, 3, false) { work += f.short_call_bytes }
         assert work + l.fixed_bytes + 867_000_000 + 100_000_000 + 400_000_000 <= 2700 << 20
     }
 }

@@ -83,9 +83,9 @@ test "the small ffmpeg refuses AVI and names the unsupported MP4 codec" {
     }
 }
 
-fn test_film_index(mut c: hagel.Child, file: [u8]) -> Movie needs { hagel.Decoder } fails { hagel.Wrong } {
+fn test_film_index(mut c: hagel.Child, file: [u8]) -> Movie needs { hagel.Decoder } fails { hagel.Refusal } {
     film_index(mut c, file, "url", { => false }) catch {
-        hagel.NoMedia { message, param, .. } => fail hagel.wrong(message, param)
+        hagel.NoMedia { message, param, .. } => fail hagel.Refusal.new(message, param)
         _ => ?
     }
 }

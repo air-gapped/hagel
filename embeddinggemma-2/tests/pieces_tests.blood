@@ -58,7 +58,7 @@ test "sparse films give exactly the same frames, also with the index last" {
     }
 }
 
-fn sparse_cases(traffic_lock: std.sync.Mutex<hagel.Traffic>) needs { std.sys.Host, hagel.Decoder, LocalHost, hagel.LocalIO, hagel.Media, std.test.Asserts } fails { hagel.NoMedia, std.sys.IoError, hagel.Wrong } {
+fn sparse_cases(traffic_lock: std.sync.Mutex<hagel.Traffic>) needs { std.sys.Host, hagel.Decoder, LocalHost, hagel.LocalIO, hagel.Media, std.test.Asserts } fails { hagel.NoMedia, std.sys.IoError, hagel.Refusal } {
     let path = test_ffmpeg()
     if path.len() == 0 { std.sys.Stdio.eprintln("SKIP sparse films: no static ffmpeg"); return }
     let root = std.sys.Fs.resolve(".")?
@@ -143,7 +143,7 @@ test "sparse film fetches more once when ffmpeg complains" {
     }
 }
 
-fn retry_case(traffic_lock: std.sync.Mutex<hagel.Traffic>) needs { hagel.Decoder, LocalHost, hagel.LocalIO, hagel.Media, std.sys.Host, std.test.Asserts } fails { hagel.NoMedia, std.sys.IoError, hagel.Wrong } {
+fn retry_case(traffic_lock: std.sync.Mutex<hagel.Traffic>) needs { hagel.Decoder, LocalHost, hagel.LocalIO, hagel.Media, std.sys.Host, std.test.Asserts } fails { hagel.NoMedia, std.sys.IoError, hagel.Refusal } {
     let path = test_ffmpeg()
     if path.len() == 0 { std.sys.Stdio.eprintln("SKIP sparse retry: no static ffmpeg"); return }
     let root = std.sys.Fs.resolve("embeddinggemma-2/tests/video")?
@@ -196,7 +196,7 @@ fn offset_cases(traffic_lock: std.sync.Mutex<hagel.Traffic>) needs { hagel.Decod
             // Give the sparse reader a range source without a local decoder handle.
             let remote = hagel.Opened { id: one.id, size: one.size }
             let why = try { let _ = sparse_index(mut c, remote, "url", { => false })?; "" } catch {
-                hagel.Wrong { message, .. } => message
+                hagel.Refusal { message, .. } => message
                 _ => ?
             }
             LocalHost.close(c.input)
@@ -214,7 +214,7 @@ test "picture and sound by address keep the same slots as inline" {
     }
 }
 
-fn still_sound_case(traffic_lock: std.sync.Mutex<hagel.Traffic>) needs { LocalHost, hagel.LocalIO, hagel.Media, hagel.Decoder, std.sys.Host, std.tasks.Tasks, std.test.Asserts } fails { hagel.NoMedia, std.sys.IoError, hagel.Wrong, hagel.WrongTensor, std.json.Bad, hagel.NoRoom } {
+fn still_sound_case(traffic_lock: std.sync.Mutex<hagel.Traffic>) needs { LocalHost, hagel.LocalIO, hagel.Media, hagel.Decoder, std.sys.Host, std.tasks.Tasks, std.test.Asserts } fails { hagel.NoMedia, std.sys.IoError, hagel.Refusal, hagel.WrongTensor, std.json.Bad, hagel.NoRoom } {
     let root = std.sys.Fs.resolve("embeddinggemma-2/tests")?
     let folder = LocalHost.folder(root)
     defer LocalHost.close(folder)
@@ -277,7 +277,7 @@ test "folder films give the inline frames and refuse changes after listing" {
     }
 }
 
-fn folder_films(path: str, traffic_lock: std.sync.Mutex<hagel.Traffic>) needs { hagel.Decoder, LocalHost, hagel.LocalIO, hagel.Media, std.sys.Host, std.test.Asserts } fails { hagel.NoMedia, std.sys.IoError, hagel.Wrong } {
+fn folder_films(path: str, traffic_lock: std.sync.Mutex<hagel.Traffic>) needs { hagel.Decoder, LocalHost, hagel.LocalIO, hagel.Media, std.sys.Host, std.test.Asserts } fails { hagel.NoMedia, std.sys.IoError, hagel.Refusal } {
     let dir = std.r#test.TempDir.with_prefix("films")?
     defer std.r#test.TempDir.close_quiet(move dir)
     let name = dir.join("movie")?

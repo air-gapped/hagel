@@ -1,22 +1,20 @@
 namespace hagel
 
-/// What the caller did wrong, said the way OpenAI says it.
-pub struct Wrong { pub message: str, pub param: str }
+pub struct Refusal { pub message: str, pub param: str }
 
 @derive(std.Json)
-pub struct Problem { pub message: str, pub type: str, param: str, code: Option<str> }
+pub struct OpenAiError { pub message: str, pub type: str, param: str, code: Option<str> }
 
 @derive(std.Json)
-pub struct Problems { pub error: Problem }
+pub struct OpenAiErrorBody { pub error: OpenAiError }
 
-pub fn refuse(status: u16, refusal: Wrong) -> http.Response {
-    http.Response.json(status, Problems { error: Problem { message: refusal.message.clone(), type: if status < 500 { "invalid_request_error" } else { "server_error" }, param: refusal.param.clone(), code: .None } })
+pub fn error_response(status: u16, refusal: Refusal) -> http.Response {
+    http.Response.json(status, OpenAiErrorBody { error: OpenAiError { message: refusal.message.clone(), type: if status < 500 { "invalid_request_error" } else { "server_error" }, param: refusal.param.clone(), code: .None } })
 }
 
-pub fn wrong(message: str, param: str) -> Wrong { Wrong { message: message.clone(), param: param.clone() } }
+pub fn Refusal.new(message: str, param: str) -> Refusal { Refusal { message: message.clone(), param: param.clone() } }
 
-/// Facts about the one program, supplied before it listens.
-pub struct About {
+pub struct ProgramFacts {
     pub model_name: str
     pub model_origin: str
     pub model_owner: str
@@ -27,15 +25,12 @@ pub struct About {
     pub program_version: str
     pub accepted_input: str
     pub call_paths: Vec<str>
-    /// JSON before and after the rejected byte count.
     pub body_too_large_json: Option<(str, str)> = .None
     pub refusal_param: str = "input"
-    /// Count waiting calls separately from the workers.
     pub queue_counts_only_waiting: bool = false
     pub max_workers: u64 = std.u64.MAX
     pub short_calls_first: bool = false
-    /// With this, fewer calls are worked on at once where the container's memory limit has no room for more.
-    pub memory_needs: Option<Load> = .None
+    pub memory_needs: Option<MemoryNeeds> = .None
     pub counters: Vec<(str, str)> = []
     pub start_log_fields: str = ""
     pub limits_log_fields: str = ""
@@ -44,10 +39,8 @@ pub struct About {
     pub max_answer_bytes: u64
 }
 
-/// The worker's answer, counters in About's order, and fields for the request log.
-pub struct Done { pub response: http.Response, pub counter_increments: Vec<u64> = [], pub log_fields: str = "", pub logged_error: str = "" }
+pub struct CallResult { pub response: http.Response, pub counter_increments: Vec<u64> = [], pub log_fields: str = "", pub logged_error: str = "" }
 
-/// The caller can give up while work is running. Room for a large reply is set aside before making it.
 @derive(Copy)
 pub struct Call { priv traffic_lock: view std.sync.Mutex<Traffic>, priv conn: http.ConnId, pub request_id: u64, pub waited_ns: u64 = 0 }
 
@@ -56,21 +49,20 @@ pub fn Call.new(traffic_lock: std.sync.Mutex<Traffic>, conn: http.ConnId, reques
     Call { traffic_lock: lock, conn, request_id }
 }
 
-/// Stop working: the caller has left, or the call has had its time.
-pub fn Call.gone(call: Call) -> bool { call.traffic_lock.with({ mut traffic => traffic.admitted_calls.any({ admitted => admitted.conn == call.conn && (admitted.hung_up || admitted.past_work_deadline) }) }) }
+pub fn Call.should_stop(call: Call) -> bool { call.traffic_lock.with({ mut traffic => traffic.accepted_calls.any({ accepted => accepted.conn == call.conn && (accepted.hung_up || accepted.past_work_deadline) }) }) }
 
-pub fn Call.late(call: Call) -> bool { call.traffic_lock.with({ mut traffic => traffic.admitted_calls.any({ admitted => admitted.conn == call.conn && admitted.past_work_deadline }) }) }
+pub fn Call.is_out_of_time(call: Call) -> bool { call.traffic_lock.with({ mut traffic => traffic.accepted_calls.any({ accepted => accepted.conn == call.conn && accepted.past_work_deadline }) }) }
 
-pub fn Call.reserve(call: Call, bytes: u64) -> bool { call.traffic_lock.with({ mut traffic => traffic.try_reserve_answer(call.conn, bytes) }) }
+pub fn Call.try_reserve_answer(call: Call, bytes: u64) -> bool { call.traffic_lock.with({ mut traffic => traffic.try_reserve_answer(call.conn, bytes) }) }
 
-pub shareable service Work {
-    fn answer(model_file: [u8], path: str, request: http.Request, call: Call) -> Done;
+pub shareable service CallHandler {
+    fn answer(model_file: [u8], path: str, request: http.Request, call: Call) -> CallResult;
 }
 
 pub const CALLER_HUNG_UP: str = "the caller hung up"
 
-pub fn check_model(name: str, asked: str) fails { Wrong } {
-    if asked != name { fail wrong("this server has only the model $name", "model") }
+pub fn require_served_model(name: str, asked: str) fails { Refusal } {
+    if asked != name { fail Refusal.new("this server has only the model $name", "model") }
 }
 
 const MODELS_ROUTE: u32 = 1
@@ -78,7 +70,7 @@ const HEALTH_ROUTE: u32 = 3
 const METRICS_ROUTE: u32 = 4
 const FIRST_CALL_ROUTE: u32 = 5
 
-fn path_of(call_paths: Vec<str>, route_id: u32) -> str {
+fn path_of_route(call_paths: Vec<str>, route_id: u32) -> str {
     match route_id {
         MODELS_ROUTE => "/v1/models"
         HEALTH_ROUTE => "/health"
@@ -87,30 +79,29 @@ fn path_of(call_paths: Vec<str>, route_id: u32) -> str {
     }
 }
 
-pub fn overloaded(param: str = "input") -> http.Response { refuse(503, wrong("hagel has as much to do as it can hold: try again in a second", param)).with_header("Retry-After", "1") }
+pub fn overloaded_response(param: str = "input") -> http.Response { error_response(503, Refusal.new("hagel has as much to do as it can hold: try again in a second", param)).with_header("Retry-After", "1") }
 
-fn wait_expired(waited_ns: u64, param: str) -> http.Response {
-    refuse(503, wrong("the call waited ${waited_ns / 1_000_000} ms in the queue: try again in a second", param)).with_header("Retry-After", "1")
+fn wait_expired_response(waited_ns: u64, param: str) -> http.Response {
+    error_response(503, Refusal.new("the call waited ${waited_ns / 1_000_000} ms in the queue: try again in a second", param)).with_header("Retry-After", "1")
 }
 
-pub fn size_refusal(received_bytes: u64, json_around_bytes: (str, str)) -> http.Response {
+pub fn body_too_large_response(received_bytes: u64, json_around_bytes: (str, str)) -> http.Response {
     http.Response.text(413, "${json_around_bytes.0}$received_bytes${json_around_bytes.1}").with_content_type("application/json")
 }
 
-fn Traffic.too_large(traffic: Traffic, received_bytes: u64) -> http.Response {
-    if traffic.body_too_large_json is .Some(json_around_bytes) { return size_refusal(received_bytes, json_around_bytes) }
+fn Traffic.body_too_large_response(traffic: Traffic, received_bytes: u64) -> http.Response {
+    if traffic.body_too_large_json is .Some(json_around_bytes) { return body_too_large_response(received_bytes, json_around_bytes) }
     let max_body_bytes = traffic.limits.max_body_bytes
-    refuse(413, wrong("a call may hold $max_body_bytes bytes: send less in one call", traffic.refusal_param))
+    error_response(413, Refusal.new("a call may hold $max_body_bytes bytes: send less in one call", traffic.refusal_param))
 }
 
-/// The same answer, for a caller http has not heard to the end.
-fn on_the_wire(response: http.Response) -> str {
+fn raw_http_text(response: http.Response) -> str {
     let body_text = if response.body is .Text(body_text) { body_text.clone() } else { "" }
     let retry_header = if response.status == 503 { "Retry-After: 1\r\n" } else { "" }
     "${http.status_line(response.status)}Content-Type: application/json\r\nContent-Length: ${body_text.len()}\r\nConnection: close\r\n$retry_header\r\n$body_text"
 }
 
-pub fn answer_length(response: http.Response) -> u64 {
+pub fn response_body_bytes(response: http.Response) -> u64 {
     match response.body {
         .Text(text) => text.len()
         .Bytes(bytes) => bytes.len()
@@ -118,42 +109,41 @@ pub fn answer_length(response: http.Response) -> u64 {
     }
 }
 
-/// Work runs beside the loop that answers /health.
-layer OnWorker(free_maps: std.sync.Mutex<Vec<std.ReadMap>>, model_start: u64, model_end: u64, call_paths: Vec<str>, meters: Meters, traffic_lock: std.sync.Mutex<Traffic>): http.WorkerHandler needs { Work, std.sys.Clock, std.sys.Stdio } {
+fn is_logged_when_sent(status: u16) -> bool { status == 413 || status == 503 }
+
+layer AnswerOnWorker(free_maps: std.sync.Mutex<Vec<std.ReadMap>>, model_start: u64, model_end: u64, call_paths: Vec<str>, meters: Meters, traffic_lock: std.sync.Mutex<Traffic>): http.WorkerHandler needs { CallHandler, std.sys.Clock, std.sys.Stdio } {
     fn handle(meta: http.RequestMeta, mut request: http.Request, _body: http.CompletedBody) -> http.Outcome {
         let work_start_ns = std.sys.Clock.now()
         let request_bytes = request.rx.len()
-        let path = path_of(call_paths, request.route_id)
+        let path = path_of_route(call_paths, request.route_id)
         defer traffic_lock.with({ mut traffic =>
-            traffic.end_work(traffic.admitted_calls.any({ admitted => admitted.conn == meta.conn_id && admitted.is_long }))
-            traffic.remove_admitted_call(meta.conn_id, request_bytes)
+            traffic.end_work(traffic.accepted_calls.any({ accepted => accepted.conn == meta.conn_id && accepted.is_long }))
+            traffic.remove_accepted_call(meta.conn_id, request_bytes)
         })
         meters.working.inc()
         let call = Call.new(traffic_lock, meta.conn_id, meta.request_id)
         call.waited_ns = std.u64.saturating_sub(work_start_ns, meta.start_ns)
-        let result = if model_start == model_end { Work.answer([], path, request, call) } else {
-            lend(free_maps, { model_map => Work.answer(model_map.view_of()[model_start..model_end], path, request, call) }) ?? Done { response: overloaded(traffic_lock.with({ mut traffic => traffic.refusal_param.clone() })) }
+        let result = if model_start == model_end { CallHandler.answer([], path, request, call) } else {
+            with_free_map(free_maps, { model_map => CallHandler.answer(model_map.view_of()[model_start..model_end], path, request, call) }) ?? CallResult { response: overloaded_response(traffic_lock.with({ mut traffic => traffic.refusal_param.clone() })) }
         }
         meters.working.dec()
         let end_ns = std.sys.Clock.now()
-        traffic_lock.with({ mut traffic => traffic.replace_reservation_with_answer(meta.conn_id, answer_length(result.response), end_ns) })
-        // A 413 or 503 is logged and counted when it is sent, as for refusals before work.
-        if result.response.status != 413 && result.response.status != 503 {
-            meters.done(path, result.response.status, std.u64.saturating_sub(end_ns, meta.start_ns), end_ns - work_start_ns, result.counter_increments)
+        traffic_lock.with({ mut traffic => traffic.replace_reservation_with_answer(meta.conn_id, response_body_bytes(result.response), end_ns) })
+        if !is_logged_when_sent(result.response.status) {
+            meters.record_worked_call(path, result.response.status, std.u64.saturating_sub(end_ns, meta.start_ns), end_ns - work_start_ns, result.counter_increments)
             log_request(meta, "POST", path, result.response.status, .Some((result.log_fields, result.logged_error)), end_ns - work_start_ns)
         }
         .Reply(move result.response)
     }
 }
 
-/// Count a refusal even if its caller hangs up before the answer goes out.
 layer CountPoolRefusals(meters: Meters, call_paths: Vec<str>, traffic_lock: std.sync.Mutex<Traffic>): http.WorkerLane needs { http.WorkerLane, std.sys.Clock, std.sys.Stdio } {
     fn try_submit(reactor_id: u64, conn: http.ConnId, meta: http.RequestMeta, move request: http.Request, move body: http.CompletedBody) -> Result<(), (http.Overloaded, http.Request)> {
         let submitted = http.WorkerLane.try_submit(reactor_id, conn, meta, move request, move body)
         if submitted is .Err(_) {
-            traffic_lock.with({ mut traffic => if !traffic.has_hung_up(conn) { traffic.logged_pool_refusals.push(PoolRefusal { conn, fd: traffic.fd_of_admitted_call(conn) }) } })
-            let path = path_of(call_paths, meta.route_id)
-            meters.count(path, 503)
+            traffic_lock.with({ mut traffic => if !traffic.has_hung_up(conn) { traffic.logged_pool_refusals.push(PoolRefusal { conn, fd: traffic.fd_of_accepted_call(conn) }) } })
+            let path = path_of_route(call_paths, meta.route_id)
+            meters.count_response(path, 503)
             log_request(meta, "POST", path, 503, .None, 0)
         }
         move submitted
@@ -161,46 +151,43 @@ layer CountPoolRefusals(meters: Meters, call_paths: Vec<str>, traffic_lock: std.
     ..
 }
 
-/// Logs what the worker never saw: other calls, wrong paths, and requests turned away because the queue is full. /health and /metrics are left out.
-layer Logged(meters: Meters, max_body_bytes: u64, traffic_lock: std.sync.Mutex<Traffic>, call_paths: Vec<str>): http.Exchange needs { http.App, http.WorkerLane, std.sys.Clock, std.sys.Stdio } {
+layer LogUnworkedCalls(meters: Meters, max_body_bytes: u64, traffic_lock: std.sync.Mutex<Traffic>, call_paths: Vec<str>): http.Exchange needs { http.App, http.WorkerLane, std.sys.Clock, std.sys.Stdio } {
     fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } { http.App.routes(mut router)? }
 
-    /// Before the body comes. http would say no in its own words.
     fn check_head(meta: http.RequestMeta, request: http.Request) -> http.ExchangeHeadVerdict {
         let _ = traffic_lock.with({ mut traffic => traffic.bind_to_last_active_fd(meta.conn_id) })
         let body_bytes = request.head.content_length
-        if body_bytes > max_body_bytes { .Reply(traffic_lock.with({ mut traffic => traffic.too_large(body_bytes) })) } else { .Proceed }
+        if body_bytes > max_body_bytes { .Reply(traffic_lock.with({ mut traffic => traffic.body_too_large_response(body_bytes) })) } else { .Proceed }
     }
 
     fn on_send(meta: http.RequestMeta, mut head: http.ResponseHead) {
-        if meta.route_id >= FIRST_CALL_ROUTE && (meta.route_id - FIRST_CALL_ROUTE).to_u64() < call_paths.len() && (head.status == 503 || head.status == 413) {
+        if meta.route_id >= FIRST_CALL_ROUTE && (meta.route_id - FIRST_CALL_ROUTE).to_u64() < call_paths.len() && is_logged_when_sent(head.status) {
             if traffic_lock.with({ mut traffic =>
                 let .Some(position) = traffic.logged_pool_refusals.find_index({ refusal => refusal.conn == meta.conn_id }) else { return false }
                 traffic.logged_pool_refusals.try_remove(position) is .Some(_)
             }) { return }
-            let path = path_of(call_paths, meta.route_id)
-            meters.count(path, head.status)
+            let path = path_of_route(call_paths, meta.route_id)
+            meters.count_response(path, head.status)
             log_request(meta, "POST", path, head.status, .None, 0)
         }
     }
 
     fn handle(meta: http.RequestMeta, mut request: http.Request, _body: http.CompletedBody) -> http.Outcome {
         if request.route_id == METRICS_ROUTE && request.match_status == 200 {
-            return .Reply(http.Response.text(200, meters.show(http.WorkerLane.in_flight())).with_content_type(metrics.CONTENT_TYPE_PROMETHEUS))
+            return .Reply(http.Response.text(200, meters.prometheus_text(http.WorkerLane.in_flight())).with_content_type(metrics.CONTENT_TYPE_PROMETHEUS))
         }
         let reply = http.App.handle(mut request)
         if request.route_id != HEALTH_ROUTE || reply.status != 200 {
             // A wrong path is the caller's own words, so it is not written down.
-            let path = path_of(call_paths, request.route_id)
-            meters.count(path, reply.status)
+            let path = path_of_route(call_paths, request.route_id)
+            meters.count_response(path, reply.status)
             log_request(meta, http.method_name(request.head.method), path, reply.status, .None, 0)
         }
         .Reply(move reply)
     }
 }
 
-/// Answers calls until a signal or the server's handle says stop.
-pub fn answer_calls(move server: http.BoundServer, signals: std.sys.SignalWatcher, pool: http.WorkerPool, free_maps: std.sync.Mutex<Vec<std.ReadMap>>, model_start: u64, model_end: u64, facts: About, meters: Meters, traffic_lock: std.sync.Mutex<Traffic>, workers: u64) needs { std.sys.Host, std.os.Libc, http.SseHub, http.PipeLane, std.tasks.Tasks, Work, Sockets, CallClassifier } fails { std.sys.IoError, http.RouteConflict } {
+pub fn run_server(move server: http.BoundServer, signals: std.sys.SignalWatcher, pool: http.WorkerPool, free_maps: std.sync.Mutex<Vec<std.ReadMap>>, model_start: u64, model_end: u64, facts: ProgramFacts, meters: Meters, traffic_lock: std.sync.Mutex<Traffic>, workers: u64) needs { std.sys.Host, std.os.Libc, http.SseHub, http.PipeLane, std.tasks.Tasks, CallHandler, Sockets, CallClassifier } fails { std.sys.IoError, http.RouteConflict } {
     traffic_lock.with({ mut traffic =>
         traffic.body_too_large_json = facts.body_too_large_json.clone()
         traffic.refusal_param = facts.refusal_param.clone()
@@ -208,28 +195,28 @@ pub fn answer_calls(move server: http.BoundServer, signals: std.sys.SignalWatche
         traffic.short_calls_first = facts.short_calls_first
     })
     scope {
-        let running = fork { provide { OnWorker(free_maps, model_start, model_end, facts.call_paths, meters, traffic_lock) } { pool.run() } }
+        let running = fork { provide { AnswerOnWorker(free_maps, model_start, model_end, facts.call_paths, meters, traffic_lock) } { pool.run() } }
         defer std.tasks.Task.join_ok<()>(move running)
         defer pool.close()
-        provide { Doors(facts), http.WorkerLane.FromPool(pool), ConnectionCloser(traffic_lock) } {
+        provide { Routes(facts), http.WorkerLane.FromPool(pool), ConnectionCloser(traffic_lock) } {
             provide { CountPoolRefusals(meters, facts.call_paths, traffic_lock) } {
-                provide { LimitedNet(traffic_lock, meters, facts.call_paths), CallQueue(traffic_lock, workers) } { provide { Logged(meters, facts.limits.max_body_bytes, traffic_lock, facts.call_paths) } { server.run_on_signals(signals)? } }
+                provide { LimitedNet(traffic_lock, meters, facts.call_paths), CallQueue(traffic_lock, workers) } { provide { LogUnworkedCalls(meters, facts.limits.max_body_bytes, traffic_lock, facts.call_paths) } { server.run_on_signals(signals)? } }
             }
         }
     }
 }
 
-pub fn open_pool(workers: u64, facts: About) -> http.WorkerPool needs { std.tasks.Tasks } fails { http.WorkerLimitExceeded } {
-    // Both the usual and the extra short places can go to the pool.
-    // When only waiting calls count, the pool takes one per worker.
-    let max_calls_in_pool = if facts.queue_counts_only_waiting { workers } else { facts.limits.queue_places + facts.limits.short_call_extra_places }
-    // The pool counts serialized headers as well as the response body.
-    http.WorkerPool.new(http.WorkerConfig { offload: http.OffloadOptions { max_in_flight: max_calls_in_pool }, workers, max_response_bytes: facts.max_answer_bytes + 4096 })?
+const MAX_RESPONSE_HEAD_BYTES: u64 = 4096
+
+pub fn open_worker_pool(workers: u64, facts: ProgramFacts) -> http.WorkerPool needs { std.tasks.Tasks } fails { http.WorkerLimitExceeded } {
+    let one_call_per_worker = workers
+    let max_calls_in_pool = if facts.queue_counts_only_waiting { one_call_per_worker } else { facts.limits.queue_places + facts.limits.short_call_extra_places }
+    http.WorkerPool.new(http.WorkerConfig { offload: http.OffloadOptions { max_in_flight: max_calls_in_pool }, workers, max_response_bytes: facts.max_answer_bytes + MAX_RESPONSE_HEAD_BYTES })?
 }
 
-pub fn serve(free_maps: std.sync.Mutex<Vec<std.ReadMap>>, model_start: u64, model_end: u64, facts: About) -> u8 needs { std.sys.Host, std.os.Libc, http.SseHub, http.PipeLane, std.tasks.Tasks, Work, Sockets, CallClassifier } fails { std.sys.IoError, http.RouteConflict } {
+pub fn serve_until_stopped(free_maps: std.sync.Mutex<Vec<std.ReadMap>>, model_start: u64, model_end: u64, facts: ProgramFacts) -> u8 needs { std.sys.Host, std.os.Libc, http.SseHub, http.PipeLane, std.tasks.Tasks, CallHandler, Sockets, CallClassifier } fails { std.sys.IoError, http.RouteConflict } {
     // Not HAGEL_PORT: Kubernetes sets that itself, to tcp://…, when a Service is called hagel.
-    let settings = [setting("HAGEL_LISTEN", "127.0.0.1"), setting("HAGEL_LISTEN_PORT", "8080"), setting("BLOOD_THREADS", "")]
+    let settings = [read_setting("HAGEL_LISTEN", "127.0.0.1"), read_setting("HAGEL_LISTEN_PORT", "8080"), read_setting("BLOOD_THREADS", "")]
     let ip = std.sys.Ipv4Addr.parse(settings[0].value) catch {
         _ => {
             log_error("HAGEL_LISTEN needs one IPv4 address")
@@ -244,11 +231,11 @@ pub fn serve(free_maps: std.sync.Mutex<Vec<std.ReadMap>>, model_start: u64, mode
     let threads = std.tasks.Tasks.width()
     let limits = facts.limits
     let workers = std.num.min(facts.max_workers, std.num.min(threads, http.WorkerPool.max_workers()))
-    let memory_limit_bytes = memory_limit()
-    let work_memory = if facts.memory_needs is .Some(needs_memory) && memory_limit_bytes is .Some(limit) { needs_memory.room(limit, model_end - model_start) } else { WorkRoom {} }
-    let calls_at_once = work_memory.most(workers)
+    let memory_limit_bytes = lowest_cgroup_memory_limit()
+    let work_memory = if facts.memory_needs is .Some(needs_memory) && memory_limit_bytes is .Some(limit) { needs_memory.work_memory_within(limit, model_end - model_start) } else { WorkMemory {} }
+    let calls_at_once = work_memory.max_calls_at_once(workers)
     workers = calls_at_once.0
-    let pool = open_pool(workers, facts) catch {
+    let pool = open_worker_pool(workers, facts) catch {
         _ => {
             log_error("cannot start the worker")
             return 1
@@ -266,16 +253,16 @@ pub fn serve(free_maps: std.sync.Mutex<Vec<std.ReadMap>>, model_start: u64, mode
     defer signals.close() ?? ()
     let (server, handle) = http.BoundServer.bind(http_server_config(limits, ip.bits(), port.to_u16(), facts.drain_ms))?
     defer handle.release()
-    log_start(settings, threads, facts, calls_at_once, memory_limit_bytes)
+    log_server_start(settings, threads, facts, calls_at_once, memory_limit_bytes)
     let traffic_lock = std.sync.Mutex.new(Traffic { limits: limits.clone(), work_memory })
     defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
-    answer_calls(move server, signals, pool, free_maps, model_start, model_end, facts, meters, traffic_lock, workers)?
-    let stop_line = line("info", "stop")
+    run_server(move server, signals, pool, free_maps, model_start, model_end, facts, meters, traffic_lock, workers)?
+    let stop_line = start_log_line("info", "stop")
     stop_line.write()
     0
 }
 
-layer Doors(facts: About): http.App {
+layer Routes(facts: ProgramFacts): http.App {
     fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } {
         router.add(.Get, "/health", HEALTH_ROUTE)?
         router.add(.Get, "/metrics", METRICS_ROUTE)?
@@ -290,15 +277,15 @@ layer Doors(facts: About): http.App {
     }
 }
 
-layer QueueTestKinds: CallClassifier {
+layer EveryCallIsShort: CallClassifier {
     fn kind(_req: http.Request, _check_media: bool) -> CallKind { .Short }
 }
 
-layer QueueTestWork(gate: std.sync.Channel<u8>): Work {
-    fn answer(_model: [u8], _path: str, request: http.Request, _call: Call) -> Done {
+layer WaitAtGate(gate: std.sync.Channel<u8>): CallHandler {
+    fn answer(_model: [u8], _path: str, request: http.Request, _call: Call) -> CallResult {
         if request.body_bytes() == b"x" { let _ = gate.recv() ?? 0 }
-        if request.body_bytes() == b"y" { return Done { response: http.Response.text(200, "a".repeat(4096)) } }
-        Done { response: http.Response.text(200, "ok\n") }
+        if request.body_bytes() == b"y" { return CallResult { response: http.Response.text(200, "a".repeat(4096)) } }
+        CallResult { response: http.Response.text(200, "ok\n") }
     }
 }
 
@@ -324,7 +311,7 @@ fn queue_test_client(handle: http.ServerHandle, traffic_lock: std.sync.Mutex<Tra
     defer std.sys.Net.close_quiet(move first_caller)
     std.sys.Net.send(first_caller, std.bytes.of_str("${head}x"))?
     for _ in 0..100 {
-        if traffic_lock.with({ mut traffic => traffic.admitted_calls.len() == 1 }) { break }
+        if traffic_lock.with({ mut traffic => traffic.accepted_calls.len() == 1 }) { break }
         queue_test_pause()
     }
     let second_caller = std.sys.Net.connect(address, .None)?
@@ -339,15 +326,15 @@ fn queue_test_client(handle: http.ServerHandle, traffic_lock: std.sync.Mutex<Tra
     (queue_test_read(first_caller)?, second_answer, too_large_answer)
 }
 
-fn queue_test_about(limits: Limits) -> About {
-    About {
+fn queue_test_about(limits: Limits) -> ProgramFacts {
+    ProgramFacts {
         model_name: "test", model_owner: "", model_origin: "", model_file_name: "", model_format: "", model_sha256: "", model_license: "",
         program_version: "", accepted_input: "", call_paths: ["/call"], refusal_param: "documents", limits: limits.clone(), drain_ms: 250, max_answer_bytes: 4096
     }
 }
 
 fn check_short_queue(refuse: bool) needs { std.sys.Host, std.os.Libc, Sockets, std.tasks.Tasks, std.test.Asserts } fails { http.WorkerLimitExceeded, metrics.Error, std.sys.IoError, std.Malformed } {
-    provide { std.sys.Stdio.Capture, std.sys.Signals.Test, http.SseHub.None, http.PipeLane.None, QueueTestKinds } {
+    provide { std.sys.Stdio.Capture, std.sys.Signals.Test, http.SseHub.None, http.PipeLane.None, EveryCallIsShort } {
         let second = 1_000_000_000u64
         let limits = Limits {
             max_body_bytes: 1, max_all_calls_bytes: 64_000, small_call_extra_bytes: 0, max_all_answers_bytes: 4096,
@@ -357,9 +344,8 @@ fn check_short_queue(refuse: bool) needs { std.sys.Host, std.os.Libc, Sockets, s
         }
         let about = queue_test_about(limits)
         let pool = if refuse {
-            // Make the pool refuse a call that the queue has taken.
             http.WorkerPool.new(http.WorkerConfig { offload: http.OffloadOptions { max_in_flight: 1 }, workers: 2, max_response_bytes: about.max_answer_bytes })?
-        } else { open_pool(2, about)? }
+        } else { open_worker_pool(2, about)? }
         defer pool.release()
         let meters = Meters.new(2, about)?
         defer Meters.close(move meters)
@@ -375,20 +361,20 @@ fn check_short_queue(refuse: bool) needs { std.sys.Host, std.os.Libc, Sockets, s
         defer handle.release()
         scope {
             let caller = fork { try queue_test_client(handle, traffic_lock, gate) }
-            let served = provide { QueueTestWork(gate) } {
-                try { answer_calls(move server, signals, pool, free, 0, 0, about, meters, traffic_lock, 2)?; true } catch {
+            let served = provide { WaitAtGate(gate) } {
+                try { run_server(move server, signals, pool, free, 0, 0, about, meters, traffic_lock, 2)?; true } catch {
                     _ => { std.sys.Stdio.eprintln("the queue test server failed"); false }
                 }
             }
             let (one, two, big) = std.tasks.Task.join_ok(move caller)?
             assert served
             assert one.starts_with("HTTP/1.1 200 ")
-            assert traffic_lock.with({ mut traffic => traffic.total_bytes == 0 && traffic.admitted_calls.len() == 0 && traffic.waiting_calls.len() == 0 })
+            assert traffic_lock.with({ mut traffic => traffic.total_bytes == 0 && traffic.accepted_calls.len() == 0 && traffic.waiting_calls.len() == 0 })
             if refuse {
                 assert two.starts_with("HTTP/1.1 503 ") && two.contains("\r\nRetry-After: 1\r\n")
-                let http.Body.Text(body) = overloaded("documents").body else { assert false; return }
+                let http.Body.Text(body) = overloaded_response("documents").body else { assert false; return }
                 assert two.ends_with("\r\n\r\n$body")
-                assert meters.show(0).contains("hagel_requests_total{path=\"/call\",status=\"503\"} 1\n")
+                assert meters.prometheus_text(0).contains("hagel_requests_total{path=\"/call\",status=\"503\"} 1\n")
                 let log = std.sys.Stdio.Capture.stdout_text()?
                 assert std.text.split(log, "\"path\":\"/call\",\"status\":503,").len() == 2
             } else {
@@ -407,19 +393,17 @@ test "a program can name its request field when the pool refuses a call" {
     provide { std.sys.Host, std.os.Libc, Sockets, std.tasks.PoolTasks } { check_short_queue(true)? }
 }
 
-layer PairTestWork(fds: std.sync.Channel<i32>): Work {
-    fn answer(_model: [u8], _path: str, _request: http.Request, call: Call) -> Done {
-        let _ = fds.send(call.traffic_lock.with({ mut traffic => traffic.fd_of_admitted_call(call.conn) }))
-        Done { response: http.Response.text(200, "ok\n") }
+layer ReportFdOfEachCall(fds: std.sync.Channel<i32>): CallHandler {
+    fn answer(_model: [u8], _path: str, _request: http.Request, call: Call) -> CallResult {
+        let _ = fds.send(call.traffic_lock.with({ mut traffic => traffic.fd_of_accepted_call(call.conn) }))
+        CallResult { response: http.Response.text(200, "ok\n") }
     }
 }
 
 const CALL_PAIRS: u64 = 200
-/// So many new connections send their first call at the same time.
 const NEW_CONNECTIONS: u64 = 50
 
-/// All connect first, and then send the first piece of the head, and then the rest, with /health calls between.
-fn new_test_client(port: u16) -> bool needs { std.sys.Net } fails { std.sys.IoError } {
+fn many_new_callers_all_get_an_answer(port: u16) -> bool needs { std.sys.Net } fails { std.sys.IoError } {
     let address = std.sys.SocketAddr.localhost(port)
     let busy = std.sys.Net.connect(address, .None)?
     defer std.sys.Net.close_quiet(move busy)
@@ -429,8 +413,8 @@ fn new_test_client(port: u16) -> bool needs { std.sys.Net } fails { std.sys.IoEr
     for head_part in ["POST /call HTTP/1.1\r\nHost: lo", "cal\r\nContent-Length: 1\r\n\r\nx"] {
         for i in 0..NEW_CONNECTIONS {
             let fd = std.os.from_raw(raw_fds[i])
-            // Every other one sends its head whole.
-            let part_to_send = if i % 2 == 0 { head_part } else if head_part.starts_with("POST") { "" } else { "POST /call HTTP/1.1\r\nHost: local\r\nContent-Length: 1\r\n\r\nx" }
+            let sends_head_in_two_parts = i % 2 == 0
+            let part_to_send = if sends_head_in_two_parts { head_part } else if head_part.starts_with("POST") { "" } else { "POST /call HTTP/1.1\r\nHost: local\r\nContent-Length: 1\r\n\r\nx" }
             if part_to_send != "" { std.sys.Net.send(fd, std.bytes.of_str(part_to_send)) ?? () }
             let _ = std.os.into_raw(move fd)
             std.sys.Net.send(busy, b"GET /health HTTP/1.1\r\nHost: local\r\n\r\n")?
@@ -449,8 +433,7 @@ fn new_test_client(port: u16) -> bool needs { std.sys.Net } fails { std.sys.IoEr
     all_answered
 }
 
-/// Two calls in one packet from one caller, again and again, while another caller is read from and written to all the time.
-fn pair_test_client(handle: http.ServerHandle) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+fn send_call_pairs_beside_a_busy_caller(handle: http.ServerHandle) -> str needs { std.sys.Net } fails { std.sys.IoError } {
     defer handle.shutdown()
     let address = std.sys.SocketAddr.localhost(handle.port())
     let pairs = std.sys.Net.connect(address, .None)?
@@ -473,11 +456,11 @@ fn pair_test_client(handle: http.ServerHandle) -> str needs { std.sys.Net } fail
             if std.text.split(answers.to_str() ?? "", "\r\n\r\nok\n").len() == 2 * pair + 3 { break }
         }
     }
-    if new_test_client(handle.port())? { answers.to_str() ?? "" } else { "a new caller got no answer" }
+    if many_new_callers_all_get_an_answer(handle.port())? { answers.to_str() ?? "" } else { "a new caller got no answer" }
 }
 
 test "each call is booked on its own connection, also the second in a packet and the first of many at once" {
-    provide { std.sys.Host, std.os.Libc, Sockets, std.tasks.PoolTasks } { provide { std.sys.Stdio.Capture, std.sys.Signals.Test, http.SseHub.None, http.PipeLane.None, QueueTestKinds } {
+    provide { std.sys.Host, std.os.Libc, Sockets, std.tasks.PoolTasks } { provide { std.sys.Stdio.Capture, std.sys.Signals.Test, http.SseHub.None, http.PipeLane.None, EveryCallIsShort } {
         let second = 1_000_000_000u64
         let limits = Limits {
             max_body_bytes: 1, max_all_calls_bytes: 640_000, small_call_extra_bytes: 0, max_all_answers_bytes: 64_000,
@@ -486,7 +469,7 @@ test "each call is booked on its own connection, also the second in a packet and
             queue_places: 64, short_call_extra_places: 4, max_connections: 128, refused_caller_keep_open_ns: second
         }
         let about = queue_test_about(limits)
-        let pool = open_pool(2, about)?
+        let pool = open_worker_pool(2, about)?
         defer pool.release()
         let meters = Meters.new(2, about)?
         defer Meters.close(move meters)
@@ -501,9 +484,9 @@ test "each call is booked on its own connection, also the second in a packet and
         let (server, handle) = http.BoundServer.bind(http_server_config(limits, http.LOOPBACK, 0, about.drain_ms))?
         defer handle.release()
         scope {
-            let caller = fork { try pair_test_client(handle) }
-            let served = provide { PairTestWork(fds) } {
-                try { answer_calls(move server, signals, pool, free, 0, 0, about, meters, traffic_lock, 2)?; true } catch {
+            let caller = fork { try send_call_pairs_beside_a_busy_caller(handle) }
+            let served = provide { ReportFdOfEachCall(fds) } {
+                try { run_server(move server, signals, pool, free, 0, 0, about, meters, traffic_lock, 2)?; true } catch {
                     _ => { std.sys.Stdio.eprintln("the server failed"); false }
                 }
             }
@@ -517,9 +500,8 @@ test "each call is booked on its own connection, also the second in a packet and
         for _ in 1..2 * CALL_PAIRS { if (fds.recv() ?? -1) != first { wrong += 1 } }
         assert first >= 0
         assert wrong == 0
-        // All these were open at the same time.
-        let new: Set<i32> = Set.new()
-        for _ in 0..NEW_CONNECTIONS { new.insert(fds.recv() ?? -1) }
-        assert !new.contains(-1) && new.len() == NEW_CONNECTIONS
+        let fds_open_at_once: Set<i32> = Set.new()
+        for _ in 0..NEW_CONNECTIONS { fds_open_at_once.insert(fds.recv() ?? -1) }
+        assert !fds_open_at_once.contains(-1) && fds_open_at_once.len() == NEW_CONNECTIONS
     } }
 }

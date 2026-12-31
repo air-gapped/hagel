@@ -1,7 +1,7 @@
 namespace embeddinggemma_2
 
-fn mp4(file: [u8], param: str) -> Movie fails { hagel.Wrong } {
-    native_index(file, param) catch { NeedList { reason, .. } => fail hagel.wrong(reason, param), _ => ? }
+fn mp4(file: [u8], param: str) -> Movie fails { hagel.Refusal } {
+    native_index(file, param) catch { NeedList { reason, .. } => fail hagel.Refusal.new(reason, param), _ => ? }
 }
 
 test "MP4 is off by default and tells how to turn it on" {
@@ -36,17 +36,17 @@ test "MP4 caps the seconds before looking up frame numbers and can repeat frames
     assert sample_frames(3, 10.0, 0.3) == [0u64]
 }
 
-fn read_frames(path: str, file: [u8], v: Movie, param: str, gone: || -> bool, keep: |move Vec<u8>| -> Vec<u8>) -> Vec<Vec<u8>> needs { hagel.Decoder, LocalHost, hagel.Media } fails { hagel.Wrong } {
+fn read_frames(path: str, file: [u8], v: Movie, param: str, gone: || -> bool, keep: |move Vec<u8>| -> Vec<u8>) -> Vec<Vec<u8>> needs { hagel.Decoder, LocalHost, hagel.Media } fails { hagel.Refusal } {
     let c = hagel.Child {}
-    if hagel.Decoder.open(mut c, path, false) != 0 { fail hagel.wrong("cannot open decoder", param) }
+    if hagel.Decoder.open(mut c, path, false) != 0 { fail hagel.Refusal.new("cannot open decoder", param) }
     defer hagel.Decoder.stop(mut c)
-    if hagel.Decoder.file(mut c, file) != 0 { fail hagel.wrong("cannot open the film", param) }
+    if hagel.Decoder.file(mut c, file) != 0 { fail hagel.Refusal.new("cannot open the film", param) }
     let work = v.check_work(param)?
-    let (_, frames) = collect_frames(mut c, v, param, gone, mut work, { move rgb, _, _ => keep(move rgb) }) catch { hagel.NoMedia { message, param: field, .. } => fail hagel.wrong(message, field), _ => ? }
+    let (_, frames) = collect_frames(mut c, v, param, gone, mut work, { move rgb, _, _ => keep(move rgb) }) catch { hagel.NoMedia { message, param: field, .. } => fail hagel.Refusal.new(message, field), _ => ? }
     frames
 }
 
-fn decode_mp4(path: str, file: [u8], v: Movie, param: str, gone: || -> bool) -> Vec<Vec<u8>> needs { hagel.Decoder, LocalHost, hagel.Media } fails { hagel.Wrong } {
+fn decode_mp4(path: str, file: [u8], v: Movie, param: str, gone: || -> bool) -> Vec<Vec<u8>> needs { hagel.Decoder, LocalHost, hagel.Media } fails { hagel.Refusal } {
     read_frames(path, file, v, param, gone, { move rgb => move rgb })?
 }
 
@@ -517,7 +517,7 @@ test "camera regression clean aperture in H264 MP4" {
     }
 }
 
-fn full_picture(path: str, name: str, w: u32, h: u32) needs { hagel.Decoder, LocalHost, hagel.Media, std.sys.Fs, std.test.Asserts } fails { hagel.Wrong, hagel.NoMedia, std.sys.IoError } {
+fn full_picture(path: str, name: str, w: u32, h: u32) needs { hagel.Decoder, LocalHost, hagel.Media, std.sys.Fs, std.test.Asserts } fails { hagel.Refusal, hagel.NoMedia, std.sys.IoError } {
     let c = hagel.Child {}
     assert open_when_free(mut c, path) == 0
     defer hagel.Decoder.stop(mut c)

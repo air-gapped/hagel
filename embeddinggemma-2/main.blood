@@ -14,7 +14,7 @@ fn find_models(whole: [u8]) -> Place {
     if whole.len() < 8 { return none }
     let end = whole.len() - 8
     if whole[end..] != std.bytes.of_str(MEDIA_MARK) {
-        let (from, to) = hagel.model_range(whole)
+        let (from, to) = hagel.last_model_range(whole)
         return Place { from, to, media_at: 0 }
     }
     if end < 16 { return none }
@@ -27,7 +27,7 @@ fn find_models(whole: [u8]) -> Place {
 /// A bare model file, as in the tests, is taken whole.
 fn model_bytes(map: std.ReadMap) -> [u8] from { map } {
     let whole = map.view_of()
-    if hagel.has_model(whole) { return whole }
+    if hagel.starts_as_gguf(whole) { return whole }
     let place = find_models(whole)
     whole[place.from..place.to]
 }
@@ -53,10 +53,10 @@ pub fn main() fails { std.sys.IoError } {
     provide { VideoDecoder, std.sys.Host, tls.awslc.Sys, tls.awslc.Live, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks, http.SseHub.None, http.PipeLane.None } {
         let fd = std.sys.Fs.open("/proc/self/exe", std.sys.OpenHow.Read)?
         defer std.sys.close_quiet(move fd)
-        let maps = hagel.open_maps(fd, std.tasks.Tasks.width())?
+        let maps = hagel.map_for_each_worker(fd, std.tasks.Tasks.width())?
         let place = find_models(maps[0].view_of())
         let media_at = place.media_at
-        if !hagel.has_model(model_bytes(maps[0])) || !hagel.has_model(model_bytes(maps[0])[media_at..]) {
+        if !hagel.starts_as_gguf(model_bytes(maps[0])) || !hagel.starts_as_gguf(model_bytes(maps[0])[media_at..]) {
             hagel.log_error("no model in this file; build with ./build.sh")
             std.sys.Process.exit(2)
         }

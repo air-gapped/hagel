@@ -29,10 +29,10 @@ fn parameter(s: str, kind: str, key: str) -> str {
     ""
 }
 
-pub fn read_form(kind: str, body: [u8]) -> Form fails { Wrong } {
+pub fn read_form(kind: str, body: [u8]) -> Form fails { Refusal } {
     let boundary = parameter(kind, "multipart/form-data", "boundary")
     if boundary.len() == 0 || boundary.len() > 70 || !std.bytes.starts_with(body, "--$boundary\r\n") {
-        fail wrong("send multipart/form-data with a boundary and the recording in the field \"file\"", "file")
+        fail Refusal.new("send multipart/form-data with a boundary and the recording in the field \"file\"", "file")
     }
     let marker = "\r\n--$boundary"
     let pos = marker.len()
@@ -42,29 +42,29 @@ pub fn read_form(kind: str, body: [u8]) -> Form fails { Wrong } {
     loop {
         let limit = std.num.min(pos + 8192, body.len())
         let head = std.bytes.find(body, pos, limit, b"\r\n\r\n")
-        if head == limit { fail wrong("missing or oversized multipart headers (8192 bytes at most)", "file") }
+        if head == limit { fail Refusal.new("missing or oversized multipart headers (8192 bytes at most)", "file") }
         let lines = std.bytes.Span { off: pos.to_u32(), len: (head + 2 - pos).to_u32() }
-        let span = http.header_in(body, lines, "content-disposition") ?? fail wrong("missing Content-Disposition", "file")
+        let span = http.header_in(body, lines, "content-disposition") ?? fail Refusal.new("missing Content-Disposition", "file")
         let off = span.off.to_u64()
         let value = std.text.from_utf8_slice(body[off..off + span.len.to_u64()]) ?? ""
         let name = parameter(value, "form-data", "name")
-        if name == "" { fail wrong("missing multipart field name", "file") }
+        if name == "" { fail Refusal.new("missing multipart field name", "file") }
         let start = head + 4
         let end = start
         loop {
             end = std.bytes.find(body, end, body.len(), marker)
-            if end == body.len() { fail wrong("the multipart body is cut short", "file") }
+            if end == body.len() { fail Refusal.new("the multipart body is cut short", "file") }
             let rest = body[end + marker.len()..]
             if std.bytes.starts_with(rest, b"\r\n") || rest == b"--" || std.bytes.starts_with(rest, b"--\r\n") { break }
             end += 1
         }
         if name == "file" {
-            if form.end > 0 { fail wrong("send only one file", "file") }
-            if end == start { fail wrong("the file is empty", "file") }
+            if form.end > 0 { fail Refusal.new("send only one file", "file") }
+            if end == start { fail Refusal.new("the file is empty", "file") }
             form.start = start
             form.end = end
         } else {
-            if form.fields.len() >= 64 { fail wrong("send at most 64 fields of at most 8192 bytes each", "body") }
+            if form.fields.len() >= 64 { fail Refusal.new("send at most 64 fields of at most 8192 bytes each", "body") }
             if end - start > 8192 { unfit = "send at most 64 fields of at most 8192 bytes each" }
             else if (try std.text.from_utf8_slice(body[start..end])) is .Ok(text) { form.fields.push((name, text)) }
             else if unfit == "" { unfit = "send text fields as UTF-8" }
@@ -72,8 +72,8 @@ pub fn read_form(kind: str, body: [u8]) -> Form fails { Wrong } {
         pos = end + marker.len() + 2
         if body[pos - 2..pos] == b"--" { break }
     }
-    if form.end == 0 { fail wrong("send the recording in the field \"file\"", "file") }
-    if unfit != "" { fail wrong(unfit, "body") }
+    if form.end == 0 { fail Refusal.new("send the recording in the field \"file\"", "file") }
+    if unfit != "" { fail Refusal.new(unfit, "body") }
     form
 }
 

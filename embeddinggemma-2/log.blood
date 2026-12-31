@@ -4,15 +4,15 @@ const VERSION: str = "0.1.0" // the same as in embeddinggemma-2/package.blood
 
 const PATH: str = "/v1/embeddings"
 
-fn about(media: bool, limits: hagel.Limits, ffmpeg: str = "") -> hagel.About {
+fn about(media: bool, limits: hagel.Limits, ffmpeg: str = "") -> hagel.ProgramFacts {
     let pictures = if media { embeddinggemma_2.parts.MAX_PICTURES } else { 0 }
-    let extra = hagel.Line { json: "" }
+    let extra = hagel.LogLine { json: "" }
     if media {
-        extra.text("media_file", MEDIA_FILE)
-        extra.text("media_sha256", MEDIA_SHA256)
+        extra.add_text("media_file", MEDIA_FILE)
+        extra.add_text("media_sha256", MEDIA_SHA256)
         extra.json.push(",\"mp4\":${ffmpeg.len() > 0}")
     }
-    hagel.About {
+    hagel.ProgramFacts {
         model_name: NAME, model_origin: MODEL_ORIGIN, model_owner: "google", model_file_name: MODEL_FILE, model_format: MODEL_FORMAT,
         model_sha256: MODEL_SHA256, model_license: MODEL_LICENSE, program_version: VERSION, call_paths: [PATH],
         accepted_input: if media { "text, pictures, sound and video" } else { "text" },
@@ -27,15 +27,15 @@ struct Facts { texts: u64 = 0, pictures: u64 = 0, sounds: u64 = 0, frames: u64 =
 
 fn Facts.fields(f: Facts) -> str {
     if f.wrong.len() > 0 { return f.unknown.clone() }
-    let l = hagel.Line { json: "" }
-    l.number("texts", f.texts)
-    if f.pictures > 0 { l.number("pictures", f.pictures) }
-    if f.sounds > 0 { l.number("sounds", f.sounds) }
-    if f.frames > 0 { l.number("frames", f.frames) }
-    l.number("tokens", f.tokens)
-    l.number("longest", f.longest)
-    l.number("dimensions", f.size)
-    l.text("encoding", if f.base64 { "base64" } else { "float" })
+    let l = hagel.LogLine { json: "" }
+    l.add_number("texts", f.texts)
+    if f.pictures > 0 { l.add_number("pictures", f.pictures) }
+    if f.sounds > 0 { l.add_number("sounds", f.sounds) }
+    if f.frames > 0 { l.add_number("frames", f.frames) }
+    l.add_number("tokens", f.tokens)
+    l.add_number("longest", f.longest)
+    l.add_number("dimensions", f.size)
+    l.add_text("encoding", if f.base64 { "base64" } else { "float" })
     l.json.push(f.unknown)
     l.json
 }

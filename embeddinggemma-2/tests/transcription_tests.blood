@@ -14,8 +14,8 @@ const AUDIO_LIMITS: hagel.Limits = hagel.Limits {
     queue_places: 4, short_call_extra_places: 0, max_connections: 16, refused_caller_keep_open_ns: SECOND
 }
 
-fn transcription_about() -> hagel.About {
-    hagel.About {
+fn transcription_about() -> hagel.ProgramFacts {
+    hagel.ProgramFacts {
         model_name: "test-transcription", model_owner: "hagel", model_origin: "", model_file_name: "", model_format: "", model_sha256: "", model_license: "",
         program_version: "0", accepted_input: "file", call_paths: [TRANSCRIBE], limits: AUDIO_LIMITS, drain_ms: 1000, max_answer_bytes: 4096,
         counters: [("hagel_seconds_total", "Seconds worked"), ("hagel_files_total", "Files read")],
@@ -68,21 +68,21 @@ fn file_bounds(req: http.Request) -> Option<(u64, u64)> {
     .None
 }
 
-layer Transcription: hagel.Work needs { std.sys.Clock } {
-    fn answer(_model: [u8], _path: str, req: http.Request, call: hagel.Call) -> hagel.Done {
+layer Transcription: hagel.CallHandler needs { std.sys.Clock } {
+    fn answer(_model: [u8], _path: str, req: http.Request, call: hagel.Call) -> hagel.CallResult {
         let .Some((start, end)) = file_bounds(req) else {
-            return hagel.Done { response: hagel.refuse(400, hagel.wrong("expected a multipart file", "file")) }
+            return hagel.CallResult { response: hagel.error_response(400, hagel.Refusal.new("expected a multipart file", "file")) }
         }
         let length = end - start
-        if length > MAX_FILE { return hagel.Done { response: hagel.size_refusal(length, FILE_REFUSAL) } }
-        if !call.reserve(128) { return hagel.Done { response: hagel.overloaded() } }
+        if length > MAX_FILE { return hagel.CallResult { response: hagel.body_too_large_response(length, FILE_REFUSAL) } }
+        if !call.try_reserve_answer(128) { return hagel.CallResult { response: hagel.overloaded_response() } }
         for _ in 0..WORK_SECONDS * 20 {
-            if call.gone() { return hagel.Done { response: http.Response.status(499), logged_error: hagel.CALLER_HUNG_UP } }
+            if call.should_stop() { return hagel.CallResult { response: http.Response.status(499), logged_error: hagel.CALLER_HUNG_UP } }
             pause(50)
         }
         let sum = 0u64
         for byte in req.body_bytes()[start..end] { sum += byte.to_u64() }
-        hagel.Done {
+        hagel.CallResult {
             response: http.Response.text(200, "{\"length\":$length,\"sum\":$sum}").with_content_type("application/json"),
             counter_increments: [WORK_SECONDS, 1], log_fields: ",\"seconds\":$WORK_SECONDS,\"files\":1"
         }
@@ -215,7 +215,7 @@ test "model-free transcription uses the shared server over HTTP" {
     provide { std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks } {
         provide { std.sys.Stdio.Capture, std.sys.Signals.Test, http.SseHub.None, http.PipeLane.None, Transcription, TranscriptionKinds } {
             let about = transcription_about()
-            let pool = hagel.open_pool(1, about)?
+            let pool = hagel.open_worker_pool(1, about)?
             defer pool.release()
             let meters = hagel.Meters.new(1, about)?
             defer hagel.Meters.close(move meters)
@@ -229,7 +229,7 @@ test "model-free transcription uses the shared server over HTTP" {
             defer handle.release()
             scope {
                 let caller = fork { try transcription_client(handle, traffic_lock) }
-                let served = try { hagel.answer_calls(move server, signals, pool, free, 0, 0, about, meters, traffic_lock, 1)?; true } catch {
+                let served = try { hagel.run_server(move server, signals, pool, free, 0, 0, about, meters, traffic_lock, 1)?; true } catch {
                     _ => { std.sys.Stdio.eprintln("the transcription server failed"); false }
                 }
                 std.tasks.Task.join_ok(move caller)?

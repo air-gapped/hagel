@@ -59,7 +59,7 @@ test "an answer never takes more room than was set aside" {
         let facts = Facts {}
         let aside = 0u64
         let r = answer(b, m, t, std.bytes.of_str("{\"input\":[\"a\",\"b\",\"c\",\"d\",\"e\"]}"), mut facts, { bytes => { aside = bytes; true } }, { => false })
-        assert r.status == 200 && hagel.answer_length(r) <= aside
+        assert r.status == 200 && hagel.response_body_bytes(r) <= aside
         assert facts.room >= aside && facts.room < aside + hagel.PAGE_BYTES
     }
 }
@@ -418,9 +418,9 @@ test "a cut or changed picture never stops the program" {
             let seen = try {
                 let one = read_picture(url, 1)?
                 assert one.tokens >= 1 && one.tokens <= 280 && one.way >= 1 && one.way <= 8
-                let read = image.decode(one.file, picture_caps()) catch { _ => fail hagel.wrong(NO_PICTURE, "input") }
+                let read = image.decode(one.file, picture_caps()) catch { _ => fail hagel.Refusal.new(NO_PICTURE, "input") }
                 upright(move read, one.way).len()
-            } catch { hagel.Wrong { .. } => 0u64 }
+            } catch { hagel.Refusal { .. } => 0u64 }
             if seen > 0 { whole = whole + 1 } else { refused = refused + 1 }
         }
     }
@@ -456,7 +456,7 @@ test "the program finds the models at its end, and never takes a text-only file 
         bad.push_bytes(std.bytes.of_str(MEDIA_MARK))
         assert find_models(bad) == nothing
     }
-    assert !hagel.has_model(b"") && !hagel.has_model(b"GGUF")
+    assert !hagel.starts_as_gguf(b"") && !hagel.starts_as_gguf(b"GGUF")
 }
 
 test "another model's name is refused, and no name is fine" {
@@ -479,8 +479,8 @@ test "the metrics show the queue under hagel's names and llm-d's" {
     let m = hagel.Meters.new(2, about(false, LIMITS))?
     defer hagel.Meters.close(move m)
     m.working.inc()
-    m.done(PATH, 200, 500_000_000, 100_000_000, [8, 2, 3])
-    let out = m.show(4)
+    m.record_worked_call(PATH, 200, 500_000_000, 100_000_000, [8, 2, 3])
+    let out = m.prometheus_text(4)
     for line in ["hagel_requests_waiting 3\n", "hagel_requests_running 1\n", "vllm:num_requests_waiting{engine=\"0\",model_name=\"embeddinggemma-2\"} 3\n", "vllm:num_requests_running{engine=\"0\",model_name=\"embeddinggemma-2\"} 1\n", "hagel_tokens_total 8\n", "hagel_pictures_total 3\n", "hagel_queue_seconds_sum 0.4\n", "hagel_requests_total{path=\"/v1/embeddings\",status=\"200\"} 1\n"] {
         assert out.contains(line)
     }
@@ -516,11 +516,11 @@ test "the token numbers are counted while they are made, and a caller who is gon
         let list: Vec<u32> = Vec.filled(MAX_TOKENS, 5u32)
         list[0] = FIRST_TOKEN
         list[MAX_TOKENS - 1] = LAST_TOKEN
-        o.add(move list, { => false }) catch { hagel.Wrong { .. } => break }
+        o.add(move list, { => false }) catch { hagel.Refusal { .. } => break }
         most += MAX_TOKENS
     }
     assert o.ids.len() == 36 && most == 294_912
-    let said = try { o.add([FIRST_TOKEN, 5u32, LAST_TOKEN], { => true })?; "" } catch { hagel.Wrong { message, .. } => message }
+    let said = try { o.add([FIRST_TOKEN, 5u32, LAST_TOKEN], { => true })?; "" } catch { hagel.Refusal { message, .. } => message }
     assert said == hagel.CALLER_HUNG_UP
 }
 

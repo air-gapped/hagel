@@ -25,71 +25,71 @@ struct Order {
 const UNSUPPORTED: [str; 10] = ["instruction", "image", "image_url", "images", "max_chunks_per_doc", "max_doc_length",
     "max_tokens_per_query", "truncate_prompt_tokens", "relevant_spans", "return_embeddings"]
 
-fn text_field(c: std.json.Cursor, path: str) -> std.json.Cursor fails { hagel.Wrong, std.json.Bad } {
+fn text_field(c: std.json.Cursor, path: str) -> std.json.Cursor fails { hagel.Refusal, std.json.Bad } {
     if c.kind()? is .Object {
         for name in ["image", "image_url", "images"] {
-            if c.opt_field(name)? is .Some(_) { fail hagel.wrong("only text is supported", "$path.$name") }
+            if c.opt_field(name)? is .Some(_) { fail hagel.Refusal.new("only text is supported", "$path.$name") }
         }
         if c.opt_field("text")? is .Some(text) && text.kind()? is .Str { return text }
     }
     if c.kind()? is .Str { return c }
-    fail hagel.wrong("$path must be text", path)
+    fail hagel.Refusal.new("$path must be text", path)
 }
 
-fn check_picture(text: str, path: str) fails { hagel.Wrong } {
+fn check_picture(text: str, path: str) fails { hagel.Refusal } {
     let raw: [u8] = text
     let image = "data:image/"
     if raw.len() >= image.len() && std.bytes.eq_ignore_ascii_case(raw, 0, image.len(), image) {
-        fail hagel.wrong("$path must be text", path)
+        fail hagel.Refusal.new("$path must be text", path)
     }
 }
 
-fn check_options(c: std.json.Cursor) fails { hagel.Wrong, std.json.Bad } {
+fn check_options(c: std.json.Cursor) fails { hagel.Refusal, std.json.Bad } {
     let scan = c
     while scan.next_field()? is .Some(f) {
         for name in UNSUPPORTED {
             if !f.key_eq(name) || f.value.kind()? is .Null { continue }
             if name == "return_embeddings" && (try f.value.as_bool()).ok() == .Some(false) { continue }
-            fail hagel.wrong("$name is not supported", name)
+            fail hagel.Refusal.new("$name is not supported", name)
         }
         if !f.key_eq("rank_fields") || f.value.kind()? is .Null { continue }
         let rank = f.value
         if !(rank.kind()? is .Array) || !(rank.next_elem()? is .Some(first) && first.kind()? is .Str && first.as_str()? == "text") || rank.next_elem()? is .Some(_) {
-            fail hagel.wrong("rank_fields must be [\"text\"] or omitted", "rank_fields")
+            fail hagel.Refusal.new("rank_fields must be [\"text\"] or omitted", "rank_fields")
         }
     }
-    if !scan.at_end() { fail hagel.wrong("the body must be one JSON object", "body") }
+    if !scan.at_end() { fail hagel.Refusal.new("the body must be one JSON object", "body") }
 }
 
-fn long_query() -> hagel.Wrong { hagel.wrong("query is longer than $MAX_QUERY tokens. Shorten the query and try again.", "query") }
+fn long_query() -> hagel.Refusal { hagel.Refusal.new("query is longer than $MAX_QUERY tokens. Shorten the query and try again.", "query") }
 
-fn read_order(b: [u8], m: hagel.Model, t: Tokens, body: [u8], gone: || -> bool) -> Order fails { hagel.Wrong, std.json.Bad } {
+fn read_order(b: [u8], m: hagel.Model, t: Tokens, body: [u8], gone: || -> bool) -> Order fails { hagel.Refusal, std.json.Bad } {
     let c = std.json.Cursor.new(body)
-    if !(c.kind()? is .Object) { fail hagel.wrong("the body must be a JSON object", "body") }
-    hagel.check_model(NAME, c.str_or("model", NAME)?)?
+    if !(c.kind()? is .Object) { fail hagel.Refusal.new("the body must be a JSON object", "body") }
+    hagel.require_served_model(NAME, c.str_or("model", NAME)?)?
     check_options(c)?
-    let top = c.u64_or("top_n", 0) ?? fail hagel.wrong("top_n must be a nonnegative integer", "top_n")
-    let echo = c.bool_or("return_documents", false) ?? fail hagel.wrong("return_documents must be true or false", "return_documents")
+    let top = c.u64_or("top_n", 0) ?? fail hagel.Refusal.new("top_n must be a nonnegative integer", "top_n")
+    let echo = c.bool_or("return_documents", false) ?? fail hagel.Refusal.new("return_documents must be true or false", "return_documents")
     let cap = c.u64_or("max_tokens_per_doc", MAX_PAIR) ?? 0
-    if cap == 0 { fail hagel.wrong("max_tokens_per_doc must be a positive integer", "max_tokens_per_doc") }
-    let .Some(q) = c.opt_field("query")? else { fail hagel.wrong("query is missing", "query") }
+    if cap == 0 { fail hagel.Refusal.new("max_tokens_per_doc must be a positive integer", "max_tokens_per_doc") }
+    let .Some(q) = c.opt_field("query")? else { fail hagel.Refusal.new("query is missing", "query") }
     if q.kind()? is .Object { let _ = text_field(q, "query")? }
-    if !(q.kind()? is .Str) { fail hagel.wrong("query must be text", "query") }
+    if !(q.kind()? is .Str) { fail hagel.Refusal.new("query must be text", "query") }
     let question = q.as_str()?
-    if question.len() == 0 { fail hagel.wrong("query is empty", "query") }
+    if question.len() == 0 { fail hagel.Refusal.new("query is empty", "query") }
     check_picture(question, "query")?
-    if gone() { fail hagel.wrong(hagel.CALLER_HUNG_UP, "") }
+    if gone() { fail hagel.Refusal.new(hagel.CALLER_HUNG_UP, "") }
     if question.len() > MAX_QUERY * t.longest { fail long_query() }
     let query = numbers(b, t, m, std.bytes.of_str(question), MAX_QUERY)
     if query.len() > MAX_QUERY { fail long_query() }
-    let .Some(docs) = c.opt_field("documents")? else { fail hagel.wrong("documents is missing", "documents") }
-    if !(docs.kind()? is .Array) { fail hagel.wrong("documents must be a list of texts", "documents") }
+    let .Some(docs) = c.opt_field("documents")? else { fail hagel.Refusal.new("documents is missing", "documents") }
+    if !(docs.kind()? is .Array) { fail hagel.Refusal.new("documents must be a list of texts", "documents") }
     let limit = std.num.min(MAX_PAIR - query.len() - MARKS, cap)
     let o = Order { pairs: [], top, echo, passage_limit: limit }
     while docs.next_elem()? is .Some(doc) {
-        if gone() { fail hagel.wrong(hagel.CALLER_HUNG_UP, "") }
+        if gone() { fail hagel.Refusal.new(hagel.CALLER_HUNG_UP, "") }
         if o.pairs.len() == MAX_DOCUMENTS {
-            fail hagel.wrong("a call may hold 1,000 documents. Split documents across several calls.", "documents")
+            fail hagel.Refusal.new("a call may hold 1,000 documents. Split documents across several calls.", "documents")
         }
         let path = "documents[${o.pairs.len()}]"
         let field = text_field(doc, path)?
@@ -99,17 +99,17 @@ fn read_order(b: [u8], m: hagel.Model, t: Tokens, body: [u8], gone: || -> bool) 
         let ids = pair(query, passage, query.len() + MARKS + limit)
         o.tokens += ids.len()
         if o.tokens > MAX_CALL_TOKENS {
-            fail hagel.wrong("a call may hold 131,072 tokens in its pairs. Use fewer documents or a smaller max_tokens_per_doc.", "documents")
+            fail hagel.Refusal.new("a call may hold 131,072 tokens in its pairs. Use fewer documents or a smaller max_tokens_per_doc.", "documents")
         }
         o.longest = std.num.max(o.longest, ids.len())
         if passage.len() > limit { o.cut += 1 }
         o.pairs.push(move ids)
         if echo {
             let raw = field.raw()?
-            o.texts.push(std.text.from_utf8_slice(raw) ?? fail hagel.wrong("document text must be UTF-8", path))
+            o.texts.push(std.text.from_utf8_slice(raw) ?? fail hagel.Refusal.new("document text must be UTF-8", path))
         }
     }
-    if o.pairs.len() == 0 { fail hagel.wrong("documents is empty", "documents") }
+    if o.pairs.len() == 0 { fail hagel.Refusal.new("documents is empty", "documents") }
     o.top = if top == 0 { o.pairs.len() } else { std.num.min(top, o.pairs.len()) }
     if echo {
         let sizes = [text.len() for text: str in o.texts]
@@ -135,25 +135,25 @@ fn ranked(logits: [f32]) -> Vec<(u64, f64)> {
     rows
 }
 
-fn answer(b: [u8], m: hagel.Model, t: Tokens, path: str, body: [u8], id: u64, room: |u64| -> bool, gone: || -> bool) -> hagel.Done needs { std.tasks.Tasks } {
-    let unknown = hagel.unknown_fields(body, { f => known_field(f) })
+fn answer(b: [u8], m: hagel.Model, t: Tokens, path: str, body: [u8], id: u64, room: |u64| -> bool, gone: || -> bool) -> hagel.CallResult needs { std.tasks.Tasks } {
+    let unknown = hagel.unknown_fields_for_log(body, { f => known_field(f) })
     let o = try { read_order(b, m, t, body, gone)? } catch {
-        hagel.Wrong { message, param } => {
+        hagel.Refusal { message, param } => {
             let status = if param == "model" { 404u16 } else if param == "" { 499u16 } else { 400u16 }
-            let reply = hagel.refuse(status, hagel.wrong(message, if param == "" { "documents" } else { param }))
-            return hagel.Done { response: move reply, log_fields: move unknown, logged_error: move message }
+            let reply = hagel.error_response(status, hagel.Refusal.new(message, if param == "" { "documents" } else { param }))
+            return hagel.CallResult { response: move reply, log_fields: move unknown, logged_error: move message }
         }
         std.json.Bad { .. } => {
             let message = "the body is not the JSON this call takes"
-            return hagel.Done { response: hagel.refuse(400, hagel.wrong(message, "body")), log_fields: move unknown, logged_error: move message }
+            return hagel.CallResult { response: hagel.error_response(400, hagel.Refusal.new(message, "body")), log_fields: move unknown, logged_error: move message }
         }
     }
     let bytes = 512 + o.top * 128 + o.bytes
-    if !room(bytes) { return hagel.Done { response: hagel.overloaded("documents") } }
+    if !room(bytes) { return hagel.CallResult { response: hagel.overloaded_response("documents") } }
     let logits = score(b, m, o.pairs, gone)
     let docs = o.pairs.len()
     if gone() || logits.len() != docs {
-        return hagel.Done { response: hagel.refuse(499, hagel.wrong(hagel.CALLER_HUNG_UP, "documents")), log_fields: move unknown, logged_error: hagel.CALLER_HUNG_UP }
+        return hagel.CallResult { response: hagel.error_response(499, hagel.Refusal.new(hagel.CALLER_HUNG_UP, "documents")), log_fields: move unknown, logged_error: hagel.CALLER_HUNG_UP }
     }
     let rows = ranked(logits)
     let out = std.text.Builder.with_capacity(bytes)
@@ -173,20 +173,20 @@ fn answer(b: [u8], m: hagel.Model, t: Tokens, path: str, body: [u8], id: u64, ro
     out.push_str("],\"usage\":{\"prompt_tokens\":${o.tokens},\"total_tokens\":${o.tokens}},\"meta\":{\"api_version\":{\"version\":\"$version\"},\"billed_units\":{\"search_units\":1}}")
     if o.cut > 0 { out.push_str(",\"truncation\":{\"documents\":${o.cut},\"max_tokens_per_doc\":${o.passage_limit},\"max_pair_tokens\":$MAX_PAIR}") }
     out.push_str("}")
-    let fields = hagel.Line { json: "" }
-    fields.number("documents", docs)
-    fields.number("tokens", o.tokens)
-    fields.number("longest", o.longest)
+    let fields = hagel.LogLine { json: "" }
+    fields.add_number("documents", docs)
+    fields.add_number("tokens", o.tokens)
+    fields.add_number("longest", o.longest)
     if o.cut > 0 {
-        fields.number("truncated_documents", o.cut)
-        fields.number("max_tokens_per_doc", o.passage_limit)
+        fields.add_number("truncated_documents", o.cut)
+        fields.add_number("max_tokens_per_doc", o.passage_limit)
     }
     fields.json.push(unknown)
-    hagel.Done { response: http.Response.text(200, out.finish()).with_content_type("application/json"), counter_increments: [docs, o.tokens], log_fields: move fields.json }
+    hagel.CallResult { response: http.Response.text(200, out.finish()).with_content_type("application/json"), counter_increments: [docs, o.tokens], log_fields: move fields.json }
 }
 
-layer Rerank(m: hagel.Model, t: Tokens): hagel.Work needs { std.tasks.Tasks } {
-    fn answer(b: [u8], path: str, req: http.Request, call: hagel.Call) -> hagel.Done {
-        lupe.answer(b, m, t, path, req.body_bytes(), call.request_id, { bytes => call.reserve(bytes) }, { => call.gone() })
+layer Rerank(m: hagel.Model, t: Tokens): hagel.CallHandler needs { std.tasks.Tasks } {
+    fn answer(b: [u8], path: str, req: http.Request, call: hagel.Call) -> hagel.CallResult {
+        lupe.answer(b, m, t, path, req.body_bytes(), call.request_id, { bytes => call.try_reserve_answer(bytes) }, { => call.should_stop() })
     }
 }

@@ -5,11 +5,11 @@ pub fn main() fails { std.sys.IoError } {
         let fd = std.sys.Fs.open("/proc/self/exe", std.sys.OpenHow.Read)?
         defer std.sys.close_quiet(move fd)
         let threads = std.tasks.Tasks.width()
-        let maps = hagel.open_maps(fd, std.num.min(threads, 2))?
+        let maps = hagel.map_for_each_worker(fd, std.num.min(threads, 2))?
         let whole = maps[0].view_of()
-        let (from, to) = hagel.model_range(whole)
-        let (start, end) = hagel.model_range(whole[..from])
-        let (first, last) = hagel.model_range(whole[..start])
+        let (from, to) = hagel.last_model_range(whole)
+        let (start, end) = hagel.last_model_range(whole[..from])
+        let (first, last) = hagel.last_model_range(whole[..start])
         if first < 64 || first == last || start == end || from == to {
             hagel.log_error("missing language finder, voice detector or model. Build with ./build.sh tinyasr")
             hagel.close_maps(move maps)
@@ -57,7 +57,7 @@ pub fn main() fails { std.sys.IoError } {
         }
         let free = std.sync.Mutex.new(move maps)
         let code = try {
-            provide { Transcriptions(engine, vad, codes, width, guess, program ?? ""), SoundKinds } { hagel.serve(free, from, to, info)? }
+            provide { Transcriptions(engine, vad, codes, width, guess, program ?? ""), SoundKinds } { hagel.serve_until_stopped(free, from, to, info)? }
         } catch {
             std.sys.IoError { kind, path } => {
                 hagel.log_error("cannot serve. ${std.sys.IoError { kind, path: path.clone() }}")

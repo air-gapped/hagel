@@ -45,7 +45,7 @@ fn chances_of_stretch(vad: tinyasr.vad.Vad, samples: [f32], first: u64, end: u64
     let chances: Vec<f32> = []
     let at = if first > WARM_UP_CHUNKS { first - WARM_UP_CHUNKS } else { 0 }
     while at < end {
-        if call.gone() { break }
+        if call.should_stop() { break }
         let next = std.num.min(at + CHUNKS_AT_ONCE, end)
         let some = vad.chunks(mut state, samples[at * tinyasr.vad.CHUNK..next * tinyasr.vad.CHUNK])
         for chunk in at..next { if chunk >= first { chances.push(some[chunk - at]) } }
@@ -166,9 +166,9 @@ fn enough_voice(speech: [bool]) -> bool {
 }
 
 fn words_owned_by(engine: Engine, model: [u8], samples: [f32], speech: [bool], code: str, start: u64, end: u64, from: u64, to: u64, call: hagel.Call) -> Vec<Word> needs { std.tasks.Tasks } {
-    if call.gone() { return [] }
+    if call.should_stop() { return [] }
     let sound = samples[from * FRAME_SAMPLES..std.num.min(to * FRAME_SAMPLES, samples.len())]
-    let words = hear(engine, model, sound, speech[from..to], code, { => call.gone() })
+    let words = hear(engine, model, sound, speech[from..to], code, { => call.should_stop() })
     let offset = from.to_f64() / 25.0
     for i in 0..words.len() {
         words[i].start += offset
@@ -227,7 +227,7 @@ fn transcribe(engine: Engine, model: [u8], vad: tinyasr.vad.Vad, samples: [f32],
     let cuts = cut_at_pauses(speech, 0, speech.len())
     let next = 0u64
     while next < cuts.len() {
-        if call.gone() { return speech }
+        if call.should_stop() { return speech }
         let batch_end = std.num.min(next + width, cuts.len())
         let batch = std.tasks.par_map_dynamic(cuts[next..batch_end], 1) { cut => words_with_retries(engine, model, vad, samples, speech, code, cut.0, cut.1, call) }
         for words in batch {

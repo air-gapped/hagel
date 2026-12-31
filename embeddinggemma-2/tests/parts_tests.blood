@@ -1,8 +1,8 @@
 namespace embeddinggemma_2
 
-fn parts_of(text: str) -> Vec<embeddinggemma_2.parts.Part> fails { hagel.Wrong } { embeddinggemma_2.parts.read_parts(std.json.Cursor.new(text))? }
+fn parts_of(text: str) -> Vec<embeddinggemma_2.parts.Part> fails { hagel.Refusal } { embeddinggemma_2.parts.read_parts(std.json.Cursor.new(text))? }
 
-fn read_picture(url: [u8], at: u64) -> Picture fails { hagel.Wrong } {
+fn read_picture(url: [u8], at: u64) -> Picture fails { hagel.Refusal } {
     picture_file(embeddinggemma_2.parts.picture_bytes(url, "input")?, at)?
 }
 
@@ -15,7 +15,7 @@ fn refused_part(text: str, at: str, advice: str) needs { std.test.Asserts } {
     assert w.param == at
     assert w.message.contains(advice)
     assert !w.message.contains("caller-secret")
-    let reply = hagel.refuse(400, w)
+    let reply = hagel.error_response(400, w)
     assert reply.status == 400
     assert reply.body is .Text(body) && body.contains("invalid_request_error") && !body.contains("caller-secret")
 }
@@ -150,14 +150,14 @@ fn media_test_host(started: std.sync.Channel<http.ServerHandle>, origin: str, ff
     let fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
     defer std.sys.close_quiet(move fd)
     let workers = if ffmpeg != "" { 4u64 } else if origin == "" { 1u64 } else { 2u64 }
-    let maps = hagel.open_maps(fd, workers)?
+    let maps = hagel.map_for_each_worker(fd, workers)?
     let size = maps[0].view_of().len()
     let t = open_tokens(model_bytes(maps[0]), m)
     let free = std.sync.Mutex.new(move maps)
     defer hagel.close_maps(std.sync.Mutex.into_inner(move free))
     let limits = limits_for(true)
     let info = about(true, limits)
-    let pool = hagel.open_pool(workers, info)?
+    let pool = hagel.open_worker_pool(workers, info)?
     defer pool.release()
     let meters = hagel.Meters.new(workers, info)?
     defer hagel.Meters.close(move meters)
@@ -171,7 +171,7 @@ fn media_test_host(started: std.sync.Channel<http.ServerHandle>, origin: str, ff
         .Err(.Full { item }) => item.release()
         .Err(.Closed { item }) => item.release()
     }
-    provide { http.SseHub.None, http.PipeLane.None, tls.Disabled, Embeddings(m, t, ffmpeg, "", -1, hagel.FetchSettings { hosts: origin.clone(), places: fetch_places(workers) }), EmbeddingKinds(true) } { hagel.answer_calls(move server, signals, pool, free, 0, size, info, meters, traffic_lock, workers)? }
+    provide { http.SseHub.None, http.PipeLane.None, tls.Disabled, Embeddings(m, t, ffmpeg, "", -1, hagel.FetchSettings { hosts: origin.clone(), places: fetch_places(workers) }), EmbeddingKinds(true) } { hagel.run_server(move server, signals, pool, free, 0, size, info, meters, traffic_lock, workers)? }
 }
 
 fn media_call(call: |u16| -> str, origin: str = "", ffmpeg: str = "") -> str needs { hagel.Decoder, LocalHost, hagel.LocalIO, hagel.Media, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.Tasks, std.test.Asserts } {
@@ -300,7 +300,7 @@ test "sound with a bad sample is refused before a bad picture is decoded" {
         let sound = Sound { file: move file, samples: [], at: 1, tokens: 0, param: "sound" }
         let picture = Picture { file: [], at: 1, tokens: 0, way: 1, size: (1, 1), budget: PICTURE_BUDGET, param: "picture" }
         let param = try { let _ = embed_mixed(b, m, [FIRST_TOKEN, LAST_TOKEN], [move picture], .Some(move sound), { => false })?; "" } catch {
-            hagel.Wrong { param, .. } => param
+            hagel.Refusal { param, .. } => param
         }
         assert param == "sound"
     }
@@ -379,7 +379,7 @@ test "sound slots match Google's row before the model runs" {
         let refusal = try { let _ = read_order(b, m, t, label, { => false }, "", { _ => true })?; "" } catch {
             hagel.NoRoom {} => "no room"
             hagel.NoMedia { message, .. } => message
-            hagel.Wrong { message, .. } => message
+            hagel.Refusal { message, .. } => message
             std.json.Bad { .. } => "bad JSON"
         }
         assert refusal.contains("longer than 8192 tokens")

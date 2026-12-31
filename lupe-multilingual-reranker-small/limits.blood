@@ -40,14 +40,14 @@ const LIMITS: hagel.Limits = hagel.Limits {
     queue_places: 32, short_call_extra_places: 16, max_connections: 256, refused_caller_keep_open_ns: 3_000_000_000
 }
 
-fn memory_at_all_ceilings() -> hagel.Load {
+fn memory_at_all_ceilings() -> hagel.MemoryNeeds {
     let token_lists_while_growing = 2 * TOKEN_ID_BYTES * MAX_CALL_TOKENS
     let one_call = scoring_bytes(MAX_PAIR) + token_lists_while_growing
-    hagel.Load { fixed_bytes: IDLE_PROGRAM_BYTES + LIMITS.most_bytes(MAX_ANSWER_BYTES) + LIMITS.max_all_calls_bytes, short_call_bytes: one_call, long_call_bytes: one_call }
+    hagel.MemoryNeeds { fixed_bytes: IDLE_PROGRAM_BYTES + LIMITS.max_server_bytes(MAX_ANSWER_BYTES) + LIMITS.max_all_calls_bytes, short_call_bytes: one_call, long_call_bytes: one_call }
 }
 
-fn about() -> hagel.About {
-    hagel.About {
+fn about() -> hagel.ProgramFacts {
+    hagel.ProgramFacts {
         model_name: NAME, model_origin: "syntriq/lupe-multilingual-reranker-small", model_owner: "syntriq", model_file_name: MODEL_FILE,
         model_sha256: MODEL_SHA256, model_format: "GGUF Q8_0", model_license: "Apache-2.0", program_version: "0.1.0",
         accepted_input: "query and documents (text)", call_paths: ["/v1/rerank", "/rerank", "/v2/rerank"],

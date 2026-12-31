@@ -4,40 +4,40 @@ const NAME: str = "tinyasr"
 
 struct Options { lang: str = "", format: str = "json", words: bool = false, unknown: Vec<str> = [] }
 
-fn requested_language(asked: str, codes: Vec<str>) -> str fails { hagel.Wrong } {
+fn requested_language(asked: str, codes: Vec<str>) -> str fails { hagel.Refusal } {
     for c in codes { if c.eq_ignore_ascii_case(asked) { return language(c) } }
     let parts = std.text.split(asked, "-")
     let code = std.text.ascii_lower_str(parts[0])
     if codes.any({ c => c == code }) { return code }
-    fail hagel.wrong("unknown language. Choose one of ${std.text.join(codes, ", ")}", "language")
+    fail hagel.Refusal.new("unknown language. Choose one of ${std.text.join(codes, ", ")}", "language")
 }
 
-fn options(fields: [(str, str)], codes: Vec<str>) -> Options fails { hagel.Wrong } {
+fn options(fields: [(str, str)], codes: Vec<str>) -> Options fails { hagel.Refusal } {
     let o = Options {}
     let times = false
     for (name, value) in fields {
         match name {
-            "model" => hagel.check_model(NAME, value)?
+            "model" => hagel.require_served_model(NAME, value)?
             "language" => o.lang = value.clone()
-            "prompt" => if value != "" { fail hagel.wrong("prompt is not supported", name) }
-            "temperature" => if (std.num.parse_f64(value) ?? -1.0) != 0.0 { fail hagel.wrong("only temperature 0 is supported", name) }
-            "stream" => if !value.eq_ignore_ascii_case("false") && value != "0" { fail hagel.wrong("stream is not supported", name) }
+            "prompt" => if value != "" { fail hagel.Refusal.new("prompt is not supported", name) }
+            "temperature" => if (std.num.parse_f64(value) ?? -1.0) != 0.0 { fail hagel.Refusal.new("only temperature 0 is supported", name) }
+            "stream" => if !value.eq_ignore_ascii_case("false") && value != "0" { fail hagel.Refusal.new("stream is not supported", name) }
             "response_format" => {
                 if !["json","text","srt","vtt","verbose_json"].any({ f => f == value }) {
-                    fail hagel.wrong("response_format must be json, text, srt, vtt or verbose_json", name)
+                    fail hagel.Refusal.new("response_format must be json, text, srt, vtt or verbose_json", name)
                 }
                 o.format = value.clone()
             }
             "timestamp_granularities[]" => {
                 times = true
                 if value == "word" { o.words = true } else if value != "segment" {
-                    fail hagel.wrong("timestamp_granularities[] takes word or segment", name)
+                    fail hagel.Refusal.new("timestamp_granularities[] takes word or segment", name)
                 }
             }
             _ => if o.unknown.len() < 3 { o.unknown.push(name[0..name.floor_char_boundary(64)].clone()) }
         }
     }
-    if times && o.format != "verbose_json" { fail hagel.wrong("timestamp_granularities[] requires verbose_json", "timestamp_granularities[]") }
+    if times && o.format != "verbose_json" { fail hagel.Refusal.new("timestamp_granularities[] requires verbose_json", "timestamp_granularities[]") }
     if o.lang != "" { o.lang = requested_language(o.lang, codes)? }
     o
 }
@@ -62,8 +62,8 @@ pub fn parallelism(threads: u64) -> u64 {
     std.num.min(threads, (ENGINE_ROOM - short) / std.num.max(1, long))
 }
 
-pub fn about(sum: str, width: u64, codes: Vec<str>, threads: u64 = 1) -> hagel.About {
-    hagel.About {
+pub fn about(sum: str, width: u64, codes: Vec<str>, threads: u64 = 1) -> hagel.ProgramFacts {
+    hagel.ProgramFacts {
         model_name: NAME, model_origin: "TelegramMessenger/TinyASR", model_owner: "TelegramMessenger", model_file_name: MODEL_FILE,
         model_sha256: sum.clone(), model_format: "GGUF", model_license: "Apache-2.0", program_version: "0.1.0",
         accepted_input: "WAV or FLAC", call_paths: ["/v1/audio/transcriptions"],
@@ -94,34 +94,34 @@ pub layer SoundKinds: hagel.CallClassifier {
     }
 }
 
-fn rejected(w: hagel.Wrong) -> hagel.Done {
-    hagel.Done { response: hagel.refuse(400, w), logged_error: w.message.clone() }
+fn rejected(w: hagel.Refusal) -> hagel.CallResult {
+    hagel.CallResult { response: hagel.error_response(400, w), logged_error: w.message.clone() }
 }
 
 // 400 for one that is late: clients send a call again by themselves after a 5xx.
-fn stopped(call: hagel.Call) -> hagel.Done {
-    if call.late() { return rejected(hagel.wrong("the recording took more than $CALL_SECONDS seconds to transcribe here. Split it, or check that the language is the one spoken.", "file")) }
-    hagel.Done { response: http.Response.status(499), logged_error: hagel.CALLER_HUNG_UP }
+fn stopped(call: hagel.Call) -> hagel.CallResult {
+    if call.is_out_of_time() { return rejected(hagel.Refusal.new("the recording took more than $CALL_SECONDS seconds to transcribe here. Split it, or check that the language is the one spoken.", "file")) }
+    hagel.CallResult { response: http.Response.status(499), logged_error: hagel.CALLER_HUNG_UP }
 }
 
-pub layer Transcriptions(e: Engine, vad: tinyasr.vad.Vad, codes: Vec<str>, width: u64, guess: Guess, ffmpeg: str): hagel.Work needs { std.tasks.Tasks, hagel.Decoder } {
-    fn answer(b: [u8], _path: str, req: http.Request, call: hagel.Call) -> hagel.Done {
+pub layer Transcriptions(e: Engine, vad: tinyasr.vad.Vad, codes: Vec<str>, width: u64, guess: Guess, ffmpeg: str): hagel.CallHandler needs { std.tasks.Tasks, hagel.Decoder } {
+    fn answer(b: [u8], _path: str, req: http.Request, call: hagel.Call) -> hagel.CallResult {
         tinyasr.answer(e, b, vad, codes, width, call, req.header("content-type") ?? "", req.body_bytes(), guess, ffmpeg)
     }
 }
 
-fn answer(e: Engine, b: [u8], vad: tinyasr.vad.Vad, codes: Vec<str>, width: u64, call: hagel.Call, kind: str, body: [u8], guess: Guess, ffmpeg: str = "") -> hagel.Done needs { std.tasks.Tasks, hagel.Decoder } {
+fn answer(e: Engine, b: [u8], vad: tinyasr.vad.Vad, codes: Vec<str>, width: u64, call: hagel.Call, kind: str, body: [u8], guess: Guess, ffmpeg: str = "") -> hagel.CallResult needs { std.tasks.Tasks, hagel.Decoder } {
     let f = hagel.read_form(kind, body) catch { w => return rejected(w) }
     let o = options(f.fields, codes) catch { w => return rejected(w) }
-    if !call.reserve(ANSWER) { return hagel.Done { response: hagel.overloaded("file") } }
-    if call.gone() { return stopped(call) }
+    if !call.try_reserve_answer(ANSWER) { return hagel.CallResult { response: hagel.overloaded_response("file") } }
+    if call.should_stop() { return stopped(call) }
     let wait_ms = std.u64.saturating_sub(LONG_WAIT_NS, call.waited_ns) / 1_000_000
-    let x = hagel.decode_sound(body[f.start..f.end], ffmpeg, MAX_SECONDS, EXPAND, { => call.gone() }, wait_ms) catch {
-        hagel.NoRoom {} => return hagel.Done { response: hagel.overloaded("file") }
-        hagel.WrongSound { say } => return rejected(hagel.wrong(say, "file"))
+    let x = hagel.decode_sound(body[f.start..f.end], ffmpeg, MAX_SECONDS, EXPAND, { => call.should_stop() }, wait_ms) catch {
+        hagel.NoRoom {} => return hagel.CallResult { response: hagel.overloaded_response("file") }
+        hagel.WrongSound { say } => return rejected(hagel.Refusal.new(say, "file"))
     }
     let ps = probabilities(vad, x, call)
-    if call.gone() { return stopped(call) }
+    if call.should_stop() { return stopped(call) }
     let source = if o.lang != "" { "named" } else if guess.choices.len() == 1 { "configured" } else { "guessed" }
     if o.lang == "" { o.lang = guess.choose(x, ps) }
     let words: Vec<Word> = []
@@ -131,26 +131,26 @@ fn answer(e: Engine, b: [u8], vad: tinyasr.vad.Vad, codes: Vec<str>, width: u64,
         for w in ws { words.push(w.clone()) }
         if ws.len() > 0 && (n == 0 || tinyasr.text.is_end(words[n - 1].text, l)) { words[n].text = tinyasr.text.cap(words[n].text) }
     }
-    if call.gone() { return stopped(call) }
+    if call.should_stop() { return stopped(call) }
     let seconds = x.len().to_f64() / 16000.0
     let gaps = unheard(words, speech, seconds)
     let reply = render(words, o, seconds, l, gaps)
-    if hagel.answer_length(reply) > ANSWER {
-        return hagel.Done { response: hagel.refuse(413, hagel.wrong("the answer exceeds $ANSWER bytes. Split the recording.", "file")) }
+    if hagel.response_body_bytes(reply) > ANSWER {
+        return hagel.CallResult { response: hagel.error_response(413, hagel.Refusal.new("the answer exceeds $ANSWER bytes. Split the recording.", "file")) }
     }
     let fields = ",\"seconds\":$seconds,\"language\":\"${o.lang}\",\"language_source\":\"$source\""
     let lost = 0.0f64
     for (start, end) in gaps { lost += end - start }
     if lost > 0.0 { fields.push(",\"unheard_seconds\":${shown(lost)}") }
     if o.unknown.len() > 0 { fields.push(",\"unknown_fields\":${std.json.encode(o.unknown.clone())}") }
-    hagel.Done { response: move reply, counter_increments: [1, (x.len() + 15999) / 16000], log_fields: fields }
+    hagel.CallResult { response: move reply, counter_increments: [1, (x.len() + 15999) / 16000], log_fields: fields }
 }
 
-fn candidates(setting: str, codes: Vec<str>) -> Vec<str> fails { hagel.Wrong } {
+fn candidates(setting: str, codes: Vec<str>) -> Vec<str> fails { hagel.Refusal } {
     let list: Vec<str> = []
     if setting == "" { return list }
     for part in std.text.split(setting, ",") {
-        let code = requested_language(part.trim(), codes) catch { w => fail hagel.wrong(w.message, "HAGEL_LANGUAGES") }
+        let code = requested_language(part.trim(), codes) catch { w => fail hagel.Refusal.new(w.message, "HAGEL_LANGUAGES") }
         if !list.any({ c => c == code }) { list.push(code) }
     }
     list
@@ -158,13 +158,13 @@ fn candidates(setting: str, codes: Vec<str>) -> Vec<str> fails { hagel.Wrong } {
 
 pub struct Guess { choices: Vec<str>, fallback: str, finder: Option<Finder> }
 
-pub fn Guess.new(e: Engine, setting: str, b: [u8]) -> Guess fails { hagel.Wrong } {
+pub fn Guess.new(e: Engine, setting: str, b: [u8]) -> Guess fails { hagel.Refusal } {
     let choices = candidates(setting, languages(e, true))?
     let fallback = if choices.len() == 0 { "en" } else { choices[0].clone() }
     if choices.len() == 0 { choices = languages(e) }
     let finder: Option<Finder> = .None
     if choices.len() > 1 {
-        let lid = Finder.load(b) catch { err => fail hagel.wrong(err.why, "tinylid.bin") }
+        let lid = Finder.load(b) catch { err => fail hagel.Refusal.new(err.why, "tinylid.bin") }
         finder = .Some(move lid)
     }
     Guess { choices, fallback, finder }

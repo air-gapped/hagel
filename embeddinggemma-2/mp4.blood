@@ -181,14 +181,14 @@ struct NeedList { reason: str = "ffmpeg could not find a readable video track. A
 
 fn unsupported(reason: str) -> NeedList { NeedList { reason: reason.clone(), native: true } }
 
-fn read_index(file: [u8], param: str, mut plan: Plan) -> Movie fails { hagel.Wrong, NeedList } {
+fn read_index(file: [u8], param: str, mut plan: Plan) -> Movie fails { hagel.Refusal, NeedList } {
     index_movie(file, param, mut plan) catch {
         std.Malformed { .. } => fail unsupported("the MP4 index is broken or cut short")
         _ => ?
     }
 }
 
-priv fn index_movie(file: [u8], param: str, mut plan: Plan) -> Movie fails { std.Malformed, hagel.Wrong, NeedList } {
+priv fn index_movie(file: [u8], param: str, mut plan: Plan) -> Movie fails { std.Malformed, hagel.Refusal, NeedList } {
     let movie_box = child_box(file, b"moov")?
     let movie_scale = scale(child_box(movie_box, b"mvhd")?)?
     let cursor = 0u64
@@ -213,7 +213,7 @@ priv fn index_movie(file: [u8], param: str, mut plan: Plan) -> Movie fails { std
         for i in 0..edit_count {
             let edit_at = 8 + i * edit_stride
             let span_seconds = be(edits, edit_at, edit_width)?.to_f64() / movie_scale.to_f64()
-            if span_seconds > MAX_FILM_SECONDS.to_f64() { fail hagel.wrong(too_long, param) }
+            if span_seconds > MAX_FILM_SECONDS.to_f64() { fail hagel.Refusal.new(too_long, param) }
             let raw_media_time = be(edits, edit_at + edit_width, edit_width)?
             let media_time = if edit_width == 4 { raw_media_time.to_i32().to_i64() } else { raw_media_time.to_i64() }
             if media_time == -1 { continue }
@@ -235,15 +235,15 @@ priv fn index_movie(file: [u8], param: str, mut plan: Plan) -> Movie fails { std
             }
         }
         if stored_width == 0 || stored_height == 0 { fail std.Malformed { at: 40 } }
-        if stored_width * stored_height > MAX_VIDEO_PIXELS { fail hagel.wrong("an MP4 picture exceeds 4096 × 2304 pixels in area ($MAX_VIDEO_PIXELS pixels)", param) }
+        if stored_width * stored_height > MAX_VIDEO_PIXELS { fail hagel.Refusal.new("an MP4 picture exceeds 4096 × 2304 pixels in area ($MAX_VIDEO_PIXELS pixels)", param) }
         let turn = rotation(track_box)?
         let size = if turn == 90 || turn == 270 { (stored_height.to_u32(), stored_width.to_u32()) } else { (stored_width.to_u32(), stored_height.to_u32()) }
         let sample_count = be(child_box(sample_table, b"stsz")?, 8)?
         if sample_count == 0 { fail std.Malformed { at: 8 } }
-        if sample_count > MAX_FILM_FRAMES { fail hagel.wrong("an MP4 may hold at most $MAX_FILM_FRAMES frames", param) }
+        if sample_count > MAX_FILM_FRAMES { fail hagel.Refusal.new("an MP4 may hold at most $MAX_FILM_FRAMES frames", param) }
         check_samples(sample_table, file, sample_count, mut plan)?
         let (shown_times, key_times, duration) = timeline(sample_table, sample_count, mut plan)?
-        if duration > (MAX_FILM_SECONDS * ticks_per_second).to_i64() { fail hagel.wrong(too_long, param) }
+        if duration > (MAX_FILM_SECONDS * ticks_per_second).to_i64() { fail hagel.Refusal.new(too_long, param) }
         let first_shown = 0u64
         let frames = sample_count
         let seconds = duration.to_f64() / ticks_per_second.to_f64()
@@ -290,7 +290,7 @@ priv fn index_movie(file: [u8], param: str, mut plan: Plan) -> Movie fails { std
 
 /// The native index needs a complete movie box and an AVC or HEVC sample table.
 /// Never use the caller's MIME type to choose a reader.
-fn native_index(file: [u8], param: str) -> Movie fails { hagel.Wrong, NeedList } {
+fn native_index(file: [u8], param: str) -> Movie fails { hagel.Refusal, NeedList } {
     if file.len() < 8 || (file[4..8] != b"ftyp" && (child_box(file, b"moov") ?? file[..0]).len() == 0) {
         fail NeedList {}
     }
@@ -299,11 +299,11 @@ fn native_index(file: [u8], param: str) -> Movie fails { hagel.Wrong, NeedList }
 }
 
 /// Each seek decodes from the preceding key frame through the selected frame.
-fn Movie.check_work(movie: Movie, param: str, prior_pixels: u64 = 0) -> u64 fails { hagel.Wrong } {
+fn Movie.check_work(movie: Movie, param: str, prior_pixels: u64 = 0) -> u64 fails { hagel.Refusal } {
     let (width, height) = movie.size
     let total_pixels = prior_pixels + width.to_u64() * height.to_u64() * movie.frames_to_decode
     if total_pixels > MAX_DECODE_PIXELS {
-        fail hagel.wrong("too few key frames or too much video. Decoding this call would read more than $MAX_DECODE_PIXELS pixels. Send fewer or shorter videos, or JPEG frames.", param)
+        fail hagel.Refusal.new("too few key frames or too much video. Decoding this call would read more than $MAX_DECODE_PIXELS pixels. Send fewer or shorter videos, or JPEG frames.", param)
     }
     total_pixels
 }

@@ -4,11 +4,11 @@ pub fn main() fails { std.sys.IoError } {
     provide { std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks, http.SseHub.None, http.PipeLane.None } {
         let fd = std.sys.Fs.open("/proc/self/exe", std.sys.OpenHow.Read)?
         defer std.sys.close_quiet(move fd)
-        let maps = hagel.open_maps(fd, std.tasks.Tasks.width())?
+        let maps = hagel.map_for_each_worker(fd, std.tasks.Tasks.width())?
         let whole = maps[0].view_of()
-        let (from, to) = hagel.model_range(whole)
+        let (from, to) = hagel.last_model_range(whole)
         let b = whole[from..to]
-        if !hagel.has_model(b) {
+        if !hagel.starts_as_gguf(b) {
             hagel.log_error("no model in this file. See $NAME/README.md and build with ./build.sh $NAME")
             hagel.close_maps(move maps)
             return std.sys.Process.exit(2)
@@ -23,7 +23,7 @@ pub fn main() fails { std.sys.IoError } {
         let tokens = open_tokens(b, model)
         let free = std.sync.Mutex.new(move maps)
         let code = try {
-            provide { Rerank(model, tokens), RerankKinds } { hagel.serve(free, from, to, about())? }
+            provide { Rerank(model, tokens), RerankKinds } { hagel.serve_until_stopped(free, from, to, about())? }
         } catch {
             std.sys.IoError { kind, path } => {
                 hagel.log_error("cannot serve. ${std.sys.IoError { kind, path: path.clone() }}")

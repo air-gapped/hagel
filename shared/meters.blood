@@ -2,8 +2,7 @@ namespace hagel
 
 const SECONDS_BUCKETS: [f64; 9] = [0.01, 0.03, 0.1, 0.3, 1.0, 3.0, 10.0, 30.0, 100.0]
 
-/// What /metrics shows. The names that start with vllm: carry the queue under the names llm-d reads, so that it can
-/// route to hagel as it does to vLLM. There is no KV cache here, so that one is always 0.
+// llm-d reads the names that start with vllm: to route calls.
 pub struct Meters {
     registry: metrics.Registry
     requests: metrics.CounterVec
@@ -15,7 +14,7 @@ pub struct Meters {
     waiting: metrics.Gauge
 }
 
-pub fn Meters.new(threads: u64, facts: About) -> Meters fails { metrics.Error } {
+pub fn Meters.new(threads: u64, facts: ProgramFacts) -> Meters fails { metrics.Error } {
     let registry = metrics.Registry.new()
     errdefer metrics.Registry.close(move registry)
     let model_info = registry.gauge_vec("hagel_info", "The model and the version", ["model", "model_file", "version"])?
@@ -53,8 +52,7 @@ pub fn Meters.close(move meters: Meters) {
     metrics.Registry.close(move registry)
 }
 
-/// All of it as Prometheus reads it. in_flight counts the request being worked on too.
-pub fn Meters.show(meters: Meters, calls_in_flight: u64) -> str {
+pub fn Meters.prometheus_text(meters: Meters, calls_in_flight: u64) -> str {
     let running = meters.working.get()
     let waiting = if calls_in_flight.to_i64() > running { calls_in_flight.to_i64() - running } else { 0 }
     meters.waiting.set(waiting)
@@ -65,14 +63,13 @@ pub fn Meters.show(meters: Meters, calls_in_flight: u64) -> str {
     text
 }
 
-fn seconds(ns: u64) -> f64 { ns.to_f64() / 1.0e9 }
+fn seconds_from_ns(ns: u64) -> f64 { ns.to_f64() / 1.0e9 }
 
-pub fn Meters.count(meters: Meters, path: str, status: u16) { meters.requests.inc([path.clone(), "$status"]) ?? () }
+pub fn Meters.count_response(meters: Meters, path: str, status: u16) { meters.requests.inc([path.clone(), "$status"]) ?? () }
 
-/// A request the worker has answered.
-pub fn Meters.done(meters: Meters, path: str, status: u16, answer_ns: u64, work_ns: u64, counter_increments: [u64]) {
-    meters.count(path, status)
-    meters.answer_seconds.observe(seconds(answer_ns))
-    meters.queue_seconds.observe(seconds(std.u64.saturating_sub(answer_ns, work_ns)))
+pub fn Meters.record_worked_call(meters: Meters, path: str, status: u16, answer_ns: u64, work_ns: u64, counter_increments: [u64]) {
+    meters.count_response(path, status)
+    meters.answer_seconds.observe(seconds_from_ns(answer_ns))
+    meters.queue_seconds.observe(seconds_from_ns(std.u64.saturating_sub(answer_ns, work_ns)))
     for i in 0..counter_increments.len() { meters.counters[i].add(counter_increments[i]) }
 }
