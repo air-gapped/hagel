@@ -93,8 +93,8 @@ fn fit_rgb(move rgb: Vec<u8>, width: u64, height: u64, token_budget: u64) -> Vec
 
 fn embed_patches(model_file: [u8], model: hagel.Model, rgb: [u8], patches_across: u64, patches_down: u64) -> Vec<f32> needs { std.tasks.Tasks } {
     let hidden: Vec<f32> = Vec.filled(patches_across * patches_down * VISION_WIDTH, 0.0f32)
-    let patch_filters = read_floats(model_file, model.tensors[model.find("v.patch_embd.weight")].at, VISION_WIDTH * PATCH_VALUES)
-    let column_positions = model.tensors[model.find("v.position_embd.weight")].at
+    let patch_filters = read_floats(model_file, model.tensors[model.find("v.patch_embd.weight")].offset, VISION_WIDTH * PATCH_VALUES)
+    let column_positions = model.tensors[model.find("v.position_embd.weight")].offset
     let row_positions = column_positions + MAX_PATCHES_PER_AXIS * VISION_WIDTH * 4
     std.tasks.par_for_chunks_mut(mut hidden, patches_across * VISION_WIDTH) { patch_row, mut row_out =>
         let patch: Vec<f32> = Vec.filled(PATCH_VALUES, 0.0f32)

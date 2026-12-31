@@ -10,12 +10,12 @@ test "audio clipping changes the input to the product and then its output" {
                 bytes.push_u32_le(w.to_bits())
             }
         }
-        let m = hagel.Model { tensors: Vec.new(), pieces: Vec.new(), merges: Vec.new(), media: true }
-        m.tensors.push(hagel.Tensor { name: "test_audio.weight", at: 0, kind: 0, k: 32, m: 16 })
+        let m = hagel.Model { tensors: Vec.new(), piece_offsets: Vec.new(), merge_offsets: Vec.new(), has_media: true }
+        m.tensors.push(hagel.Tensor { name: "test_audio.weight", offset: 0, type_id: 0, columns: 32, rows: 16 })
         let names = ["input_min", "input_max", "output_min", "output_max"]
         let bounds = [-2.0f32, 3.0f32, -4.0f32, 5.0f32]
         for i in 0..4u64 {
-            m.tensors.push(hagel.Tensor { name: "test_audio.${names[i]}", at: bytes.len(), kind: 0, k: 1, m: 1 })
+            m.tensors.push(hagel.Tensor { name: "test_audio.${names[i]}", offset: bytes.len(), type_id: 0, columns: 1, rows: 1 })
             bytes.push_u32_le(bounds[i].to_bits())
         }
         let x: Vec<f32> = Vec.filled(64, 0.0f32)
@@ -92,7 +92,7 @@ test "first, middle and last sound tokens match Google with the same weights" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let b = std.sys.Fs.read(AUDIO_FILE)?
         let m = hagel.open_model(b)?
-        m.media = true
+        m.has_media = true
         let answers = sound_answers()?
         let least = 1.0f32
         for (file, want) in [("first.wav", answers.first_tokens), ("noise.flac", answers.noise_tokens)] {
@@ -118,7 +118,7 @@ test "listen emits one token for one frame and stops when the caller hangs up" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let b = std.sys.Fs.read(AUDIO_FILE)?
         let m = hagel.open_model(b)?
-        m.media = true
+        m.has_media = true
         let one: Vec<f32> = Vec.filled(128, -1.0f32)
         let asked = 0u64
         let result = listen(b, m, one, { => { asked = asked + 1; false } })

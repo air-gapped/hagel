@@ -906,7 +906,7 @@ fn started_line(media: bool) -> str needs { hagel.Decoder, LocalHost, hagel.Loca
     let maps = hagel.map_for_each_worker(fd, 1)?
     let size = maps[0].view_of().len()
     let m = hagel.open_model(model_bytes(maps[0])) catch { err => { hagel.close_maps(move maps); fail err } }
-    m.media = media
+    m.has_media = media
     let t = open_tokens(model_bytes(maps[0]), m)
     let free = std.sync.Mutex.new(move maps)
     defer hagel.close_maps(std.sync.Mutex.into_inner(move free))

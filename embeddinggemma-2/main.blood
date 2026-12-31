@@ -61,8 +61,8 @@ pub fn main() fails { std.sys.IoError } {
             std.sys.Process.exit(2)
         }
         let model = hagel.open_model(model_bytes(maps[0]), media_at) catch {
-            hagel.WrongTensor { name, kind } => {
-                hagel.log_error("cannot open the model: tensor $name uses unsupported GGUF number kind $kind")
+            hagel.WrongTensor { name, type_id } => {
+                hagel.log_error("cannot open the model: tensor $name uses unsupported GGUF number kind $type_id")
                 hagel.close_maps(move maps)
                 return std.sys.Process.exit(2)
             }

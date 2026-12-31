@@ -30,7 +30,7 @@ fn join_slowly(b: [u8], t: Tokens, m: hagel.Model, text: [u8], mut out: Vec<u32>
         if where_ < ranks.len() { ranks[where_] = pair(b, t, m, text, parts[where_], parts[where_ + 1]) }
     }
     for p in parts {
-        let id = t.word_table[place(b, t.word_table, m.pieces, text[p.from..p.from + p.len])]
+        let id = t.word_table[place(b, t.word_table, m.piece_offsets, text[p.from..p.from + p.len])]
         if id != FREE { out.push(id) } else { for j in p.from..p.from + p.len { out.push(t.byte_ids[text[j].to_u64()]) } }
     }
 }

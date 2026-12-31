@@ -537,5 +537,5 @@ test "opening a GGUF refuses an unsupported kind of number" {
     b.push_u32_le(2u32)
     b.push_u64_le(0u64)
     let opened = try hagel.open_model(b)
-    assert opened is .Err(hagel.WrongTensor { name, kind }) && name == "weight" && kind == 2
+    assert opened is .Err(hagel.WrongTensor { name, type_id }) && name == "weight" && type_id == 2
 }

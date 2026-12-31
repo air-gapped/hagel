@@ -1,7 +1,7 @@
 namespace embeddinggemma_2
 
 struct Tokens { word_table: Vec<u32>, merge_table: Vec<u32>, byte_ids: Vec<u32> }
-const FREE: u32 = hagel.FREE
+const FREE: u32 = hagel.EMPTY_SLOT
 const FIRST_TOKEN: u32 = 2
 const LAST_TOKEN: u32 = 1
 
@@ -36,7 +36,7 @@ fn add_text(model_file: [u8], tokens: Tokens, model: hagel.Model, raw: [u8], mut
         let is_newline_run = text[word_start] == '\n'
         let word_end = word_start + 1
         while word_end < text.len() && (text[word_end] == '\n') == is_newline_run && !starts_word_no_piece_crosses(text, word_end) { word_end = word_end + 1 }
-        let newline_run_id = if is_newline_run { tokens.word_table[place(model_file, tokens.word_table, model.pieces, text[word_start..word_end])] } else { FREE }
+        let newline_run_id = if is_newline_run { tokens.word_table[place(model_file, tokens.word_table, model.piece_offsets, text[word_start..word_end])] } else { FREE }
         if newline_run_id != FREE { ids.push(newline_run_id) } else { join_word(model_file, tokens, model, text[word_start..word_end], mut ids) }
         word_start = word_end
     }

@@ -7,7 +7,7 @@ struct Route { code: str, model: u64, weights_at: u64, language: u64, voice_on: 
 pub struct Engine { fbank: tinyasr.fbank.Fbank, models: Vec<tinyasr.model.Model>, routes: Vec<Route>, model_bytes: u64 }
 
 fn bank_bytes(file: [u8], tensor: hagel.Tensor) -> [u8] from { file } {
-    file[tensor.at..tensor.at + if tensor.kind == 0 { 4 * tensor.k } else { tensor.k }]
+    file[tensor.offset..tensor.offset + if tensor.type_id == 0 { 4 * tensor.columns } else { tensor.columns }]
 }
 
 fn recognizer_tensors(file: [u8], banks: [hagel.Tensor], first: u64) -> tinyasr.tensors.Tensors from { file } fails { tinyasr.tensors.Wrong } {
@@ -22,7 +22,7 @@ pub fn open_engine(file: [u8]) -> Engine fails { tinyasr.tensors.Wrong } {
     for recognizer in 0..38u64 {
         let first = recognizer * 3
         let index = bank_bytes(file, banks[first])
-        if banks[first].kind != 24 || banks[first + 1].kind != 0 || banks[first + 2].kind != 24 || index.len() < 4 || std.hash.crc32(index[..index.len() - 4]) != std.bytes.load_u32_le(index, index.len() - 4) {
+        if banks[first].type_id != 24 || banks[first + 1].type_id != 0 || banks[first + 2].type_id != 24 || index.len() < 4 || std.hash.crc32(index[..index.len() - 4]) != std.bytes.load_u32_le(index, index.len() - 4) {
             fail tinyasr.tensors.Wrong { why: "bad TinyASR index ${banks[first].name}" }
         }
         let tensors = recognizer_tensors(file, banks, first)?
@@ -35,7 +35,7 @@ pub fn open_engine(file: [u8]) -> Engine fails { tinyasr.tensors.Wrong } {
             if code == "bn" && banks[first].name != "gu-bn-pa-si-or-as.index" { continue }
             let seen = false
             for route in routes { if route.code == code { seen = true } }
-            if !seen { routes.push(Route { code, weights_at: banks[first + 1].at, model: recognizer, language: language_index, voice_on, voice_off }) }
+            if !seen { routes.push(Route { code, weights_at: banks[first + 1].offset, model: recognizer, language: language_index, voice_on, voice_off }) }
         }
         models.push(model)
     }

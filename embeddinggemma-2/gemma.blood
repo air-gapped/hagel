@@ -54,7 +54,7 @@ fn embed_rows(model_file: [u8], model: hagel.Model, move hidden: Vec<f32>, shoul
         }
         add_feed_forward(model_file, model, layer_index, mut hidden, mut scratch)
         add_per_layer_input(model_file, model, layer_index, input_embeddings, per_layer_norm, mut hidden, mut scratch)
-        let scale = hagel.real(model_file, layer_tensor(model, layer_index, "layer_output_scale").at)
+        let scale = hagel.real(model_file, layer_tensor(model, layer_index, "layer_output_scale").offset)
         for i in 0..hidden.len() { hidden[i] = hidden[i] * scale }
     }
     hagel.norm(mut hidden, HIDDEN_WIDTH, hagel.numbers(model_file, model.tensors[model.find("output_norm.weight")]))
@@ -106,7 +106,7 @@ fn add_feed_forward(model_file: [u8], model: hagel.Model, layer_index: u64, mut 
 }
 
 fn gelu_gate_in_parallel(mut gate: [f32], up: [f32]) needs { std.tasks.Tasks } {
-    let chunk_values = hagel.SHARE / 4
+    let chunk_values = hagel.MIN_NUMBERS_TO_SHARE_OUT / 4
     std.tasks.par_for_chunks_mut(mut gate, chunk_values) { chunk_index, mut chunk =>
         hagel.gelu_times(mut chunk, up[chunk_index * chunk_values..chunk_index * chunk_values + chunk.len()])
     }
