@@ -242,13 +242,13 @@ test "resampling stops when the caller leaves" {
 }
 
 /// Only the bytes select the reader. A damaged native file never gets a second decoder.
-pub fn decode_sound(file: [u8], path: str, most: u64, expand: u64, gone: || -> bool, wait_ms: u64 = 90000, max_workers: u64 = std.u64.MAX) -> Vec<f32> needs { Decoder, std.tasks.Tasks } fails { WrongSound, NoRoom } {
+pub fn decode_sound(file: [u8], path: str, most: u64, expand: u64, gone: || -> bool, wait_ms: u64 = 90000) -> Vec<f32> needs { Decoder } fails { WrongSound, NoRoom } {
     if path == "" || is_wav(file) || sound_magic(file, b"fLaC") {
         return read_sound_for(file, most, most, expand, gone)?
     }
     // The film admission gate fails fast. Sound waits on the single child instead.
     let c = Child { wait_ms: std.num.max(1u64, wait_ms).to_i32() }
-    open_decoder(mut c, path, gone, max_workers) catch {
+    open_decoder(mut c, path, gone) catch {
         Wrong { say, .. } => fail WrongSound { say: if say == HUNG_UP { HUNG_UP } else { "Cannot open ffmpeg for this sound." } }
         _ => ?
     }

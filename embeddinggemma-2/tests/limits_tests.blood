@@ -1057,7 +1057,16 @@ test "all ceilings and the cached program leave at least 100 MB in the container
         assert r.most(4) == (4, 3)
         assert r.most(16) == (16, 3)
         // With ffmpeg the limit is 2700 MiB.
-        assert load(media, limits_for(media), true).room(2700 << 20, 867_000_000).most(4) == (4, 3)
+        let f = load(media, limits_for(media), true)
+        let r = f.room(2700 << 20, 867_000_000)
+        assert f.rest == l.rest + 400_000_000
+        assert r.most(1) == (1, 1)
+        // Three long calls and as many short ones as are let in, on any number of CPUs, and its 400 MB stay free.
+        let work = 0u64
+        for n in 0..3u64 { assert r.fits(work, n, true); work += f.long }
+        assert !r.fits(work, 3, true) && r.fits(work, 3, false)
+        while r.fits(work, 3, false) { work += f.short }
+        assert work + l.rest + 867_000_000 + 100_000_000 + 400_000_000 <= 2700 << 20
     }
 }
 

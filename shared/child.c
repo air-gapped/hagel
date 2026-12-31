@@ -55,9 +55,10 @@ uint64_t hagel_video_left(uint64_t max, uint64_t used, uint64_t file, uint64_t s
     return used < max ? max - used : 0;
 }
 
-// Leave room for incoming frames and hagel's own work. UINT64_MAX says that no
-// cgroup v2 limit can be read. The child's own ceiling is then all there is.
-static uint64_t allowance(uint64_t workers, uint64_t *limit) {
+// What is free under the tightest cgroup v2 limit, others in the group counted. UINT64_MAX says that
+// no limit can be read. The child's own ceiling is then all there is. Nothing is set aside here for
+// hagel's own work: it starts only with room for the child, and memory.blood keeps that room.
+static uint64_t allowance(uint64_t *limit) {
     *limit = UINT64_MAX;
     uint64_t room = UINT64_MAX;
     char group[4096] = {0}, path[8192];
@@ -85,9 +86,7 @@ static uint64_t allowance(uint64_t workers, uint64_t *limit) {
         if (!slash) break;
         *slash = 0;
     }
-    if (room == UINT64_MAX) return room;
-    uint64_t reserve = workers * (160UL << 20);
-    return room > reserve ? room - reserve : 0;
+    return room;
 }
 
 static void ceiling(int resource, uint64_t n) {
@@ -180,16 +179,16 @@ void hagel_video_begin(struct child *c) { c->end = now_ms() + 90000; }
 
 // Hold one place for the whole call. Return to Blood while waiting so it
 // can notice a hangup. The same sealed file serves all seeks.
-int hagel_video_open(struct child *c, const char *path, size_t len, uint64_t workers) {
+int hagel_video_open(struct child *c, const char *path, size_t len, _Bool probe) {
     char program[4096];
     if (!len || *path != '/' || len >= sizeof program) return -1;
-    if (!c->end) c->end = now_ms() + (c->wait_ms ? c->wait_ms : workers ? 90000 : 5000);
+    if (!c->end) c->end = now_ms() + (c->wait_ms ? c->wait_ms : probe ? 5000 : 90000);
     if (now_ms() >= c->end) return -3;
     if (atomic_flag_test_and_set(&busy)) { poll(NULL, 0, 20); return 1; }
     if (c->wait_ms) c->end = now_ms() + 30000; // Sound has its own decoding time after waiting.
     memcpy(program, path, len);
     program[len] = 0;
-    uint64_t room = allowance(workers, &c->limit);
+    uint64_t room = allowance(&c->limit);
 
     // Ask for the ABI version. Any other error than a missing Landlock stops the child, by name.
     c->landlock = syscall(444, NULL, 0, 1) >= 0 || (errno != ENOSYS && errno != EOPNOTSUPP);

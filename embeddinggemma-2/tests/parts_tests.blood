@@ -450,7 +450,7 @@ fn film_queue(port: u16, path: str, origin: str, silent: std.os.Fd, picture: str
     say(left, "${head_of(slow.len())}$slow")
     pause(150)
     let probe = hagel.Child {}
-    let free = hagel.Decoder.open(mut probe, path, 4) == 0
+    let free = hagel.Decoder.open(mut probe, path, false) == 0
     if free { hagel.Decoder.stop(mut probe) }
     std.sys.Net.close_quiet(move left)
     let pending = std.sys.Net.accept_nonblocking(silent)?

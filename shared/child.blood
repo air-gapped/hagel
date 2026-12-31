@@ -6,7 +6,7 @@ pub struct Child { pub pid: i32 = 0, pub pipe: i32 = -1, pub input: i32 = -1, pu
 pub shareable extern service DecoderHost {
     fn begin(mut child: Child) = "hagel_video_begin"
     fn close(fd: i32) = "hagel_video_close"
-    fn open(mut child: Child, path: [u8], threads: u64) -> i32 = "hagel_video_open"
+    fn open(mut child: Child, path: [u8], probe: bool) -> i32 = "hagel_video_open"
     fn file(mut child: Child, bytes: [u8]) -> i32 = "hagel_video_file"
     fn left(limit: u64, used: u64, file: u64, shmem: u64) -> u64 = "hagel_video_left"
     fn start(mut child: Child, timestamp: i64) -> i32 = "hagel_video_start"
@@ -18,7 +18,7 @@ pub shareable service Decoder {
     fn enter(mut c: Child, workers: u64) -> bool;
     fn leave();
     fn close(fd: i32);
-    fn open(mut child: Child, path: [u8], threads: u64) -> i32;
+    fn open(mut child: Child, path: [u8], probe: bool) -> i32;
     fn file(mut child: Child, bytes: [u8]) -> i32;
     fn start(mut child: Child, timestamp: i64) -> i32;
     fn read(mut child: Child, mut bytes: [u8]) -> i64;
@@ -41,7 +41,7 @@ pub layer Ffmpeg: Decoder needs { DecoderHost } {
     }
     fn leave() { calls.with({ mut n => n -= 1 }) }
     fn close(fd: i32) { DecoderHost.close(fd) }
-    fn open(mut c: Child, path: [u8], threads: u64) -> i32 { DecoderHost.open(mut c, path, threads) }
+    fn open(mut c: Child, path: [u8], probe: bool) -> i32 { DecoderHost.open(mut c, path, probe) }
     fn file(mut c: Child, bytes: [u8]) -> i32 { DecoderHost.file(mut c, bytes) }
     fn start(mut c: Child, timestamp: i64) -> i32 { DecoderHost.start(mut c, timestamp) }
     fn read(mut c: Child, mut bytes: [u8]) -> i64 { DecoderHost.read(mut c, mut bytes) }
@@ -74,7 +74,7 @@ pub fn decoder_fields(c: Child) -> str {
 /// Use the same sandbox for the startup check as for a request. Returns fields for the start line.
 pub fn probe_ffmpeg(path: str, server_bytes: u64 = 0) -> str needs { Decoder } fails { Wrong } {
     let c = Child {}
-    let code = Decoder.open(mut c, path, 0)
+    let code = Decoder.open(mut c, path, true)
     defer { if code == 0 { Decoder.stop(mut c) } }
     let need = server_bytes + 400_000_000
     if c.limit < whole_pages(need) { fail wrong("cgroup memory limit is ${c.limit} bytes. This server with ffmpeg needs at least $need bytes", "") }
@@ -95,10 +95,10 @@ pub fn probe_ffmpeg(path: str, server_bytes: u64 = 0) -> str needs { Decoder } f
 
 @derive(Copy) pub struct NoRoom {}
 
-pub fn open_decoder(mut c: Child, path: str, gone: || -> bool, max_workers: u64 = std.u64.MAX) needs { Decoder, std.tasks.Tasks } fails { Wrong, NoRoom } {
+pub fn open_decoder(mut c: Child, path: str, gone: || -> bool) needs { Decoder } fails { Wrong, NoRoom } {
     loop {
         if gone() { fail wrong(HUNG_UP, "") }
-        let code = Decoder.open(mut c, path, std.num.min(max_workers, std.tasks.Tasks.width()))
+        let code = Decoder.open(mut c, path, false)
         if code == 0 { return }
         if code == -2 || code == -3 { fail NoRoom {} }
         if code < 0 { fail wrong("cannot open ffmpeg for this video", "input") }

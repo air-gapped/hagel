@@ -36,9 +36,9 @@ test "MP4 caps the seconds before looking up frame numbers and can repeat frames
     assert sample_frames(3, 10.0, 0.3) == [0u64]
 }
 
-fn read_frames(path: str, file: [u8], v: Movie, param: str, gone: || -> bool, keep: |move Vec<u8>| -> Vec<u8>) -> Vec<Vec<u8>> needs { hagel.Decoder, LocalHost, hagel.Media, std.tasks.Tasks } fails { hagel.Wrong } {
+fn read_frames(path: str, file: [u8], v: Movie, param: str, gone: || -> bool, keep: |move Vec<u8>| -> Vec<u8>) -> Vec<Vec<u8>> needs { hagel.Decoder, LocalHost, hagel.Media } fails { hagel.Wrong } {
     let c = hagel.Child {}
-    if hagel.Decoder.open(mut c, path, std.tasks.Tasks.width()) != 0 { fail hagel.wrong("cannot open decoder", param) }
+    if hagel.Decoder.open(mut c, path, false) != 0 { fail hagel.wrong("cannot open decoder", param) }
     defer hagel.Decoder.stop(mut c)
     if hagel.Decoder.file(mut c, file) != 0 { fail hagel.wrong("cannot open the film", param) }
     let work = v.check_work(param)?
@@ -46,7 +46,7 @@ fn read_frames(path: str, file: [u8], v: Movie, param: str, gone: || -> bool, ke
     frames
 }
 
-fn decode_mp4(path: str, file: [u8], v: Movie, param: str, gone: || -> bool) -> Vec<Vec<u8>> needs { hagel.Decoder, LocalHost, hagel.Media, std.tasks.Tasks } fails { hagel.Wrong } {
+fn decode_mp4(path: str, file: [u8], v: Movie, param: str, gone: || -> bool) -> Vec<Vec<u8>> needs { hagel.Decoder, LocalHost, hagel.Media } fails { hagel.Wrong } {
     read_frames(path, file, v, param, gone, { move rgb => move rgb })?
 }
 
@@ -251,7 +251,7 @@ layer FailedDecoder(starts: std.sync.Mutex<u64>, code: i32): hagel.Decoder {
     fn enter(mut _c: hagel.Child, _workers: u64) -> bool { true }
     fn leave() {}
     fn close(_fd: i32) {}
-    fn open(mut _c: hagel.Child, _path: [u8], _threads: u64) -> i32 { code }
+    fn open(mut _c: hagel.Child, _path: [u8], _probe: bool) -> i32 { code }
     fn file(mut _c: hagel.Child, _bytes: [u8]) -> i32 { 0 }
     fn start(mut c: hagel.Child, _timestamp: i64) -> i32 {
         c.pid = starts.with({ mut n => { n += 1; n.to_i32() } })
@@ -309,7 +309,7 @@ fn write_program(path: str, program: [u8]) needs { std.sys.Fs } fails { std.sys.
 
 fn open_when_free(mut c: hagel.Child, path: str) -> i32 needs { hagel.Decoder } {
     loop {
-        let code = hagel.Decoder.open(mut c, path, 1)
+        let code = hagel.Decoder.open(mut c, path, false)
         if code != 1 { return code }
     }
 }
@@ -388,7 +388,7 @@ layer EndedDecoder(code: i64): hagel.Decoder {
     fn enter(mut _c: hagel.Child, _workers: u64) -> bool { true }
     fn leave() {}
     fn close(_fd: i32) {}
-    fn open(mut _c: hagel.Child, _path: [u8], _threads: u64) -> i32 { if code == -4 && _threads == 0 { -4 } else { _c.limit = 1_399_996_416; 0 } }
+    fn open(mut _c: hagel.Child, _path: [u8], _probe: bool) -> i32 { if code == -4 && _probe { -4 } else { _c.limit = 1_399_996_416; 0 } }
     fn file(mut _c: hagel.Child, _bytes: [u8]) -> i32 { 0 }
     fn start(mut _c: hagel.Child, _timestamp: i64) -> i32 { 0 }
     fn read(mut _c: hagel.Child, mut _bytes: [u8]) -> i64 { code }
