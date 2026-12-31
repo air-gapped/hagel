@@ -1,7 +1,7 @@
 // Changed from blood-stt, ears/tensors.blood (Apache-2.0).
 namespace tinyasr.tensors
 
-pub struct Wrong { pub why: str }
+pub struct ModelFileError { pub why: str }
 
 pub struct Tensors {
     values: [u8],
@@ -34,15 +34,15 @@ const FLOAT_PANELS: u64 = 32
 const ONE_SCALE_PER_OUTPUT: u64 = 0
 const TOKEN_ROWS: u64 = 1
 
-pub fn wrong_shape() -> Wrong { Wrong { why: WRONG_SHAPE } }
+pub fn wrong_shape() -> ModelFileError { ModelFileError { why: WRONG_SHAPE } }
 
 @derive(Copy)
 pub struct Reader {
     pub at: u64
 }
 
-pub fn Reader.take(mut reader: Reader, bytes: [u8], count: u64) -> u64 fails { Wrong } {
-    if count > bytes.len() - reader.at { fail Wrong { why: TRUNCATED } }
+pub fn Reader.take(mut reader: Reader, bytes: [u8], count: u64) -> u64 fails { ModelFileError } {
+    if count > bytes.len() - reader.at { fail ModelFileError { why: TRUNCATED } }
     let start = reader.at
     reader.at += count
     start
@@ -53,27 +53,27 @@ pub fn Reader.align(mut reader: Reader, bytes: [u8]) {
     reader.at = if aligned < bytes.len() { aligned } else { bytes.len() }
 }
 
-pub fn Reader.byte(mut reader: Reader, bytes: [u8]) -> u64 fails { Wrong } { bytes[reader.take(bytes, 1)?].to_u64() }
+pub fn Reader.byte(mut reader: Reader, bytes: [u8]) -> u64 fails { ModelFileError } { bytes[reader.take(bytes, 1)?].to_u64() }
 
-pub fn Reader.word(mut reader: Reader, bytes: [u8]) -> u64 fails { Wrong } { std.bytes.load_u32_le(bytes, reader.take(bytes, 4)?).to_u64() }
+pub fn Reader.word(mut reader: Reader, bytes: [u8]) -> u64 fails { ModelFileError } { std.bytes.load_u32_le(bytes, reader.take(bytes, 4)?).to_u64() }
 
-pub fn Reader.text(mut reader: Reader, bytes: [u8]) -> str fails { Wrong } {
+pub fn Reader.text(mut reader: Reader, bytes: [u8]) -> str fails { ModelFileError } {
     let length_at = reader.take(bytes, 2)?
     let length = bytes[length_at].to_u64() | (bytes[length_at + 1].to_u64() << 8)
     let start = reader.take(bytes, length)?
-    std.text.from_utf8_slice(bytes[start..start + length]) catch { _ => fail Wrong { why: "model file: bad utf-8" } }
+    std.text.from_utf8_slice(bytes[start..start + length]) catch { _ => fail ModelFileError { why: "model file: bad utf-8" } }
 }
 
 pub fn Tensors.from_settings(move integers: Map<str, i32>, move texts: Map<str, str>) -> Tensors {
     Tensors { integers, texts, records: Map.new(), pieces: [], output_ids: [], values: b"" }
 }
 
-pub fn Tensors.parse(index: [u8], panels: [u8], values: [u8]) -> Tensors fails { Wrong } {
+pub fn Tensors.parse(index: [u8], panels: [u8], values: [u8]) -> Tensors fails { ModelFileError } {
     let reader = Reader { at: 0 }
     let magic_at = reader.take(index, 4)?
     let version = index[magic_at + 3]
     if !(index[magic_at] == 'T' && index[magic_at + 1] == 'Z' && index[magic_at + 2] == 'F' && version >= '1' && version <= '7') {
-        fail Wrong { why: "not a tinyasr model file (TZF1/TZF2/TZF3/TZF4/TZF5/TZF6/TZF7)" }
+        fail ModelFileError { why: "not a tinyasr model file (TZF1/TZF2/TZF3/TZF4/TZF5/TZF6/TZF7)" }
     }
     let integers = Map.new<str, i32>()
     for _ in 0..reader.word(index)? {
@@ -111,9 +111,9 @@ pub fn Tensors.parse(index: [u8], panels: [u8], values: [u8]) -> Tensors fails {
     Tensors { integers, texts, records, pieces, output_ids, values }
 }
 
-pub fn Tensors.setting(tensors: Tensors, name: str, lowest: u64, highest: u64) -> u64 fails { Wrong } {
+pub fn Tensors.setting(tensors: Tensors, name: str, lowest: u64, highest: u64) -> u64 fails { ModelFileError } {
     let value = tensors.integers.lookup_str(name) ?? -1
-    if value < 0 || value.to_u64() < lowest || value.to_u64() > highest { fail Wrong { why: BAD_SETTING } }
+    if value < 0 || value.to_u64() < lowest || value.to_u64() > highest { fail ModelFileError { why: BAD_SETTING } }
     value.to_u64()
 }
 
@@ -121,34 +121,34 @@ pub fn Tensors.optional_setting(tensors: Tensors, name: str) -> Option<i32> { te
 
 pub fn Tensors.has(tensors: Tensors, name: str) -> bool { tensors.records.contains_str(name) }
 
-pub fn Tensors.rows_and_cols(tensors: Tensors, name: str) -> (u64, u64) fails { Wrong } {
-    let .Some(record) = tensors.records.get_view_str(name) else { fail Wrong { why: MISSING_TENSOR } }
+pub fn Tensors.rows_and_cols(tensors: Tensors, name: str) -> (u64, u64) fails { ModelFileError } {
+    let .Some(record) = tensors.records.get_view_str(name) else { fail ModelFileError { why: MISSING_TENSOR } }
     (record.rows, record.cols)
 }
 
-fn Tensors.inline_floats(tensors: Tensors, name: str) -> Vec<f32> fails { Wrong } {
-    let .Some(record) = tensors.records.get_view_str(name) else { fail Wrong { why: MISSING_TENSOR } }
+fn Tensors.inline_floats(tensors: Tensors, name: str) -> Vec<f32> fails { ModelFileError } {
+    let .Some(record) = tensors.records.get_view_str(name) else { fail ModelFileError { why: MISSING_TENSOR } }
     if record.bits != INLINE_FLOATS { fail wrong_shape() }
     record.inline_values.clone()
 }
 
-pub fn Tensors.inline_floats_of_length(tensors: Tensors, name: str, length: u64) -> Vec<f32> fails { Wrong } {
+pub fn Tensors.inline_floats_of_length(tensors: Tensors, name: str, length: u64) -> Vec<f32> fails { ModelFileError } {
     let values = tensors.inline_floats(name)?
-    if values.len() != length { fail Wrong { why: WRONG_SHAPE } }
+    if values.len() != length { fail ModelFileError { why: WRONG_SHAPE } }
     values
 }
 
-pub fn Tensors.inline_floats_between(tensors: Tensors, name: str, shortest: u64, longest: u64) -> Vec<f32> fails { Wrong } {
+pub fn Tensors.inline_floats_between(tensors: Tensors, name: str, shortest: u64, longest: u64) -> Vec<f32> fails { ModelFileError } {
     let values = tensors.inline_floats(name)?
-    if values.len() < shortest || values.len() > longest { fail Wrong { why: WRONG_SHAPE } }
+    if values.len() < shortest || values.len() > longest { fail ModelFileError { why: WRONG_SHAPE } }
     values
 }
 
-pub fn Tensors.scalar(tensors: Tensors, name: str) -> f32 fails { Wrong } { tensors.inline_floats_of_length(name, 1)?[0] }
+pub fn Tensors.scalar(tensors: Tensors, name: str) -> f32 fails { ModelFileError } { tensors.inline_floats_of_length(name, 1)?[0] }
 
 fn as_signed_32(word: u64) -> i32 { (if word >= 0x8000_0000 { word.to_i64() - 0x1_0000_0000 } else { word.to_i64() }).to_i32() }
 
-fn read_record(index: [u8], mut reader: Reader, panel_bytes: u64, value_bytes: u64) -> Tensor fails { Wrong } {
+fn read_record(index: [u8], mut reader: Reader, panel_bytes: u64, value_bytes: u64) -> Tensor fails { ModelFileError } {
     let rows = reader.word(index)?
     let cols = reader.word(index)?
     let bits = reader.word(index)?
@@ -174,22 +174,22 @@ fn read_record(index: [u8], mut reader: Reader, panel_bytes: u64, value_bytes: u
         value_count = padded_rows * (cols / group)
         panel_size = padded_rows * cols * bits / 8
     } else if bits != FLOAT_VECTOR { fail wrong_shape() }
-    if panels_at + panel_size > panel_bytes || values_at + value_count * 4 > value_bytes { fail Wrong { why: BAD_HEADER } }
+    if panels_at + panel_size > panel_bytes || values_at + value_count * 4 > value_bytes { fail ModelFileError { why: BAD_HEADER } }
     Tensor { rows, cols, bits, group, panels_at, values_at, inline_values: Vec.new() }
 }
 
-pub fn Tensors.embedding_places(tensors: Tensors) -> (u64, u64) fails { Wrong } {
+pub fn Tensors.embedding_places(tensors: Tensors) -> (u64, u64) fails { ModelFileError } {
     let .Some(record) = tensors.records.get_view_str("decoder.embedding.weight") else { fail wrong_shape() }
     if record.bits != 8 || record.group != TOKEN_ROWS { fail wrong_shape() }
     (tensors.panels_at() + record.panels_at, record.values_at)
 }
 
-pub fn Tensors.linear(tensors: Tensors, name: str, bias: bool, outputs: u64, inputs: u64) -> tinyasr.linear.Linear fails { Wrong } {
+pub fn Tensors.linear(tensors: Tensors, name: str, bias: bool, outputs: u64, inputs: u64) -> tinyasr.linear.Linear fails { ModelFileError } {
     tensors.linear_named("$name.weight", if bias { "$name.bias" } else { "" }, outputs, inputs)?
 }
 
-pub fn Tensors.linear_named(tensors: Tensors, name: str, bias_name: str, expected_outputs: u64, inputs: u64) -> tinyasr.linear.Linear fails { Wrong } {
-    let .Some(record) = tensors.records.get_view_str(name) else { fail Wrong { why: "model file: missing $name" } }
+pub fn Tensors.linear_named(tensors: Tensors, name: str, bias_name: str, expected_outputs: u64, inputs: u64) -> tinyasr.linear.Linear fails { ModelFileError } {
+    let .Some(record) = tensors.records.get_view_str(name) else { fail ModelFileError { why: "model file: missing $name" } }
     let outputs = record.rows
     if (expected_outputs != 0 && outputs != expected_outputs) || inputs != record.cols || record.bits == FLOAT_VECTOR || record.bits == INLINE_FLOATS || record.group == TOKEN_ROWS { fail wrong_shape() }
     let bias = if bias_name.len() > 0 { tensors.vector(bias_name, outputs)? } else { Vector {} }
@@ -209,9 +209,9 @@ fn Tensors.panels_at(tensors: Tensors) -> u64 { (tensors.values.len() + 31) / 32
 @derive(Copy)
 pub struct Vector { pub at: u64 = 0, pub length: u64 = 0 }
 
-pub fn Tensors.vector(tensors: Tensors, name: str, length: u64) -> Vector fails { Wrong } {
-    let .Some(record) = tensors.records.get_view_str(name) else { fail Wrong { why: "model file: missing $name" } }
-    if record.bits != 0 || record.rows != length { fail Wrong { why: "model file: wrong size for $name" } }
+pub fn Tensors.vector(tensors: Tensors, name: str, length: u64) -> Vector fails { ModelFileError } {
+    let .Some(record) = tensors.records.get_view_str(name) else { fail ModelFileError { why: "model file: missing $name" } }
+    if record.bits != 0 || record.rows != length { fail ModelFileError { why: "model file: wrong size for $name" } }
     Vector { at: record.values_at, length }
 }
 

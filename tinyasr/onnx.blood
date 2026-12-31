@@ -2,7 +2,7 @@
 // Copyright 2026 The blood-stt authors
 namespace tinyasr.onnx
 
-pub struct Wrong { pub why: str }
+pub struct OnnxFileError { pub why: str }
 
 const MODEL_GRAPH: u64 = 7
 const GRAPH_NODE: u64 = 1
@@ -26,7 +26,7 @@ const FIXED_32: u64 = 5
 
 const DEEPEST_SUBGRAPH: u64 = 8
 
-pub fn float_tensors(model: [u8]) -> Map<str, Vec<f32>> fails { tinyasr.onnx.Wrong } {
+pub fn float_tensors(model: [u8]) -> Map<str, Vec<f32>> fails { tinyasr.onnx.OnnxFileError } {
     let tensors = Map.new<str, Vec<f32>>()
     let found = false
     let reader = Reader { at: 0 }
@@ -37,13 +37,13 @@ pub fn float_tensors(model: [u8]) -> Map<str, Vec<f32>> fails { tinyasr.onnx.Wro
             found = true
         }
     }
-    if !found { fail tinyasr.onnx.Wrong { why: "not an ONNX model" } }
+    if !found { fail tinyasr.onnx.OnnxFileError { why: "not an ONNX model" } }
     tensors
 }
 
 /// `depth` keeps a crafted file from exhausting the stack.
-fn read_graph(message: [u8], depth: u64, mut tensors: Map<str, Vec<f32>>) fails { tinyasr.onnx.Wrong } {
-    if depth > DEEPEST_SUBGRAPH { fail tinyasr.onnx.Wrong { why: "ONNX model: subgraphs nested too deep" } }
+fn read_graph(message: [u8], depth: u64, mut tensors: Map<str, Vec<f32>>) fails { tinyasr.onnx.OnnxFileError } {
+    if depth > DEEPEST_SUBGRAPH { fail tinyasr.onnx.OnnxFileError { why: "ONNX model: subgraphs nested too deep" } }
     let reader = Reader { at: 0 }
     while reader.at < message.len() {
         let field = reader.field(message)?
@@ -55,7 +55,7 @@ fn read_graph(message: [u8], depth: u64, mut tensors: Map<str, Vec<f32>>) fails 
     }
 }
 
-fn read_node(message: [u8], depth: u64, mut tensors: Map<str, Vec<f32>>) fails { tinyasr.onnx.Wrong } {
+fn read_node(message: [u8], depth: u64, mut tensors: Map<str, Vec<f32>>) fails { tinyasr.onnx.OnnxFileError } {
     let constant = false
     let output: Option<str> = .None
     let value: Option<Vec<f32>> = .None
@@ -81,7 +81,7 @@ struct Tensor {
     values: Option<Vec<f32>>,
 }
 
-fn read_tensor(message: [u8]) -> Tensor fails { tinyasr.onnx.Wrong } {
+fn read_tensor(message: [u8]) -> Tensor fails { tinyasr.onnx.OnnxFileError } {
     let count: u64 = 1
     let element_type: u64 = 0
     let called = ""
@@ -107,12 +107,12 @@ fn read_tensor(message: [u8]) -> Tensor fails { tinyasr.onnx.Wrong } {
         if field.number == TENSOR_NAME { called = utf8_text(field_bytes(message, field)?)? }
     }
     if element_type != FLOAT_TYPE { return Tensor { name: called, values: .None } }
-    if values.len() != count { fail tinyasr.onnx.Wrong { why: "ONNX model: tensor size does not match its shape" } }
+    if values.len() != count { fail tinyasr.onnx.OnnxFileError { why: "ONNX model: tensor size does not match its shape" } }
     Tensor { name: called, values: .Some(values) }
 }
 
-fn checked_product(count: u64, dimension: u64) -> u64 fails { tinyasr.onnx.Wrong } {
-    if dimension > (1u64 << 31) || count * dimension > (1u64 << 31) { fail tinyasr.onnx.Wrong { why: "ONNX model: tensor too large" } }
+fn checked_product(count: u64, dimension: u64) -> u64 fails { tinyasr.onnx.OnnxFileError } {
+    if dimension > (1u64 << 31) || count * dimension > (1u64 << 31) { fail tinyasr.onnx.OnnxFileError { why: "ONNX model: tensor too large" } }
     count * dimension
 }
 
@@ -125,31 +125,31 @@ struct Field {
     len: u64,
 }
 
-fn field_bytes(message: [u8], field: Field) -> [u8] fails { tinyasr.onnx.Wrong } {
-    if field.kind != LENGTH_DELIMITED { fail tinyasr.onnx.Wrong { why: "ONNX model: unexpected field type" } }
+fn field_bytes(message: [u8], field: Field) -> [u8] fails { tinyasr.onnx.OnnxFileError } {
+    if field.kind != LENGTH_DELIMITED { fail tinyasr.onnx.OnnxFileError { why: "ONNX model: unexpected field type" } }
     message[field.at..field.at + field.len]
 }
 
-fn utf8_text(bytes: [u8]) -> str fails { tinyasr.onnx.Wrong } {
-    std.text.from_utf8_slice(bytes) catch { _ => fail tinyasr.onnx.Wrong { why: "ONNX model: bad name" } }
+fn utf8_text(bytes: [u8]) -> str fails { tinyasr.onnx.OnnxFileError } {
+    std.text.from_utf8_slice(bytes) catch { _ => fail tinyasr.onnx.OnnxFileError { why: "ONNX model: bad name" } }
 }
 
 @derive(Copy)
 struct Reader { at: u64 }
 
-fn Reader.varint(mut reader: Reader, message: [u8]) -> u64 fails { tinyasr.onnx.Wrong } {
+fn Reader.varint(mut reader: Reader, message: [u8]) -> u64 fails { tinyasr.onnx.OnnxFileError } {
     let value: u64 = 0
     for i in 0..10 {
-        if reader.at >= message.len() { fail tinyasr.onnx.Wrong { why: "ONNX model: truncated" } }
+        if reader.at >= message.len() { fail tinyasr.onnx.OnnxFileError { why: "ONNX model: truncated" } }
         let byte = message[reader.at].to_u64()
         reader.at += 1
         if i < 9 { value = value | ((byte & 0x7f) << (7 * i)) }
         if byte & 0x80 == 0 { return value }
     }
-    fail tinyasr.onnx.Wrong { why: "ONNX model: bad varint" }
+    fail tinyasr.onnx.OnnxFileError { why: "ONNX model: bad varint" }
 }
 
-fn Reader.field(mut reader: Reader, message: [u8]) -> Field fails { tinyasr.onnx.Wrong } {
+fn Reader.field(mut reader: Reader, message: [u8]) -> Field fails { tinyasr.onnx.OnnxFileError } {
     let key = reader.varint(message)?
     let kind = key & 7
     let field = Field { number: key >> 3, kind, value: 0, at: reader.at, len: 0 }
@@ -158,10 +158,10 @@ fn Reader.field(mut reader: Reader, message: [u8]) -> Field fails { tinyasr.onnx
         return field
     }
     field.len = if kind == FIXED_64 { 8 } else if kind == FIXED_32 { 4 } else if kind == LENGTH_DELIMITED { reader.varint(message)? } else {
-        fail tinyasr.onnx.Wrong { why: "ONNX model: unsupported field type" }
+        fail tinyasr.onnx.OnnxFileError { why: "ONNX model: unsupported field type" }
     }
     field.at = reader.at
-    if field.len > message.len() - reader.at { fail tinyasr.onnx.Wrong { why: "ONNX model: truncated" } }
+    if field.len > message.len() - reader.at { fail tinyasr.onnx.OnnxFileError { why: "ONNX model: truncated" } }
     reader.at += field.len
     field
 }

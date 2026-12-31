@@ -6,8 +6,6 @@ pub struct Word { pub text: str, pub start: f64, pub end: f64, pub joins_previou
 const RECOGNIZERS: u64 = 38
 const BANKS_PER_RECOGNIZER: u64 = 3
 const QUIET_TAIL_SAMPLES: u64 = 12800
-const GGUF_FLOAT32: u32 = 0
-const GGUF_INT8: u32 = 24
 const FRAME_SECONDS: f64 = 0.04
 const LEAD_FRAMES: u64 = 25
 const EDGE_FRAMES: u64 = 20
@@ -22,23 +20,23 @@ struct Route { code: str, model: u64, weights_at: u64, language: u64, voice_on: 
 pub struct Engine { fbank: tinyasr.fbank.Fbank, models: Vec<tinyasr.model.Model>, routes: Vec<Route>, model_bytes: u64 }
 
 fn bank_bytes(file: [u8], tensor: hagel.Tensor) -> [u8] from { file } {
-    file[tensor.offset..tensor.offset + if tensor.type_id == GGUF_FLOAT32 { 4 * tensor.columns } else { tensor.columns }]
+    file[tensor.offset..tensor.offset + if tensor.type_id == hagel.GGUF_F32 { 4 * tensor.columns } else { tensor.columns }]
 }
 
-fn recognizer_tensors(file: [u8], banks: [hagel.Tensor], first: u64) -> tinyasr.tensors.Tensors from { file } fails { tinyasr.tensors.Wrong } {
+fn recognizer_tensors(file: [u8], banks: [hagel.Tensor], first: u64) -> tinyasr.tensors.Tensors from { file } fails { tinyasr.tensors.ModelFileError } {
     let index = bank_bytes(file, banks[first])
     tinyasr.tensors.Tensors.parse(index[..index.len() - 4], bank_bytes(file, banks[first + 2]), bank_bytes(file, banks[first + 1]))?
 }
 
-pub fn open_engine(file: [u8]) -> Engine fails { tinyasr.tensors.Wrong } {
-    let .Some(banks) = hagel.read_flat_tensors(file, "tinyasr", RECOGNIZERS * BANKS_PER_RECOGNIZER) else { fail tinyasr.tensors.Wrong { why: "expected a complete TinyASR GGUF with 38 recognizers" } }
+pub fn open_engine(file: [u8]) -> Engine fails { tinyasr.tensors.ModelFileError } {
+    let .Some(banks) = hagel.read_flat_tensors(file, "tinyasr", RECOGNIZERS * BANKS_PER_RECOGNIZER) else { fail tinyasr.tensors.ModelFileError { why: "expected a complete TinyASR GGUF with 38 recognizers" } }
     let routes: Vec<Route> = []
     let models: Vec<tinyasr.model.Model> = []
     for recognizer in 0..RECOGNIZERS {
         let first = recognizer * BANKS_PER_RECOGNIZER
         let index = bank_bytes(file, banks[first])
-        if banks[first].type_id != GGUF_INT8 || banks[first + 1].type_id != GGUF_FLOAT32 || banks[first + 2].type_id != GGUF_INT8 || index.len() < 4 || std.hash.crc32(index[..index.len() - 4]) != std.bytes.load_u32_le(index, index.len() - 4) {
-            fail tinyasr.tensors.Wrong { why: "bad TinyASR index ${banks[first].name}" }
+        if banks[first].type_id != hagel.GGUF_I8 || banks[first + 1].type_id != hagel.GGUF_F32 || banks[first + 2].type_id != hagel.GGUF_I8 || index.len() < 4 || std.hash.crc32(index[..index.len() - 4]) != std.bytes.load_u32_le(index, index.len() - 4) {
+            fail tinyasr.tensors.ModelFileError { why: "bad TinyASR index ${banks[first].name}" }
         }
         let tensors = recognizer_tensors(file, banks, first)?
         let model = tinyasr.model.Model.load(tensors)?

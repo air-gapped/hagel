@@ -17,32 +17,32 @@ struct LanguageFinder {
 
 struct ModelReader { reader: tinyasr.tensors.Reader, weights: Vec<u8> }
 
-fn ModelReader.floats(mut loader: ModelReader, file: [u8], count: u64) -> Vec<f32> fails { tinyasr.tensors.Wrong } {
+fn ModelReader.floats(mut loader: ModelReader, file: [u8], count: u64) -> Vec<f32> fails { tinyasr.tensors.ModelFileError } {
     let start = loader.reader.take(file, count * 4)?
     let values = Vec.with_capacity<f32>(count)
     for i in 0..count { values.push(hagel.read_f32(file, start + i * 4)) }
     values
 }
 
-fn ModelReader.expect_shape(mut loader: ModelReader, file: [u8], rows: u64, columns: u64, group: u64) fails { tinyasr.tensors.Wrong } {
+fn ModelReader.expect_shape(mut loader: ModelReader, file: [u8], rows: u64, columns: u64, group: u64) fails { tinyasr.tensors.ModelFileError } {
     let kind = loader.reader.byte(file)?
     if loader.reader.word(file)? != rows || loader.reader.word(file)? != columns || (if group == 0 { kind != 0 } else { kind != 1 || loader.reader.word(file)? != group }) {
         fail tinyasr.tensors.wrong_shape()
     }
 }
 
-fn ModelReader.vector(mut loader: ModelReader, file: [u8], length: u64) -> Vec<f32> fails { tinyasr.tensors.Wrong } {
+fn ModelReader.vector(mut loader: ModelReader, file: [u8], length: u64) -> Vec<f32> fails { tinyasr.tensors.ModelFileError } {
     loader.expect_shape(file, length, 1, 0)?
     loader.floats(file, length)?
 }
 
-fn ModelReader.norm(mut loader: ModelReader, file: [u8]) -> LayerNorm fails { tinyasr.tensors.Wrong } {
+fn ModelReader.norm(mut loader: ModelReader, file: [u8]) -> LayerNorm fails { tinyasr.tensors.ModelFileError } {
     LayerNorm { scale: loader.vector(file, WIDTH)?, bias: loader.vector(file, WIDTH)? }
 }
 
 // Reorder groups of 32 for four_rows_by_panel. Four successive pairs of nibbles
 // go in separate panels, with four bytes per output in each panel.
-fn ModelReader.linear(mut loader: ModelReader, file: [u8], outputs: u64, inputs: u64, bias: bool = true, scale: f32 = 1.0) -> tinyasr.linear.Linear fails { tinyasr.tensors.Wrong } {
+fn ModelReader.linear(mut loader: ModelReader, file: [u8], outputs: u64, inputs: u64, bias: bool = true, scale: f32 = 1.0) -> tinyasr.linear.Linear fails { tinyasr.tensors.ModelFileError } {
     let group = if inputs == 240 { 240u64 } else { 32u64 }
     loader.expect_shape(file, outputs, inputs, group)?
     let groups = inputs / group
@@ -83,10 +83,10 @@ fn ModelReader.linear(mut loader: ModelReader, file: [u8], outputs: u64, inputs:
     tinyasr.linear.Linear { weight: .Int(quant), bias: tinyasr.tensors.Vector { at: bias_at, length: if bias { outputs } else { 0 } } }
 }
 
-fn LanguageFinder.load(file: [u8]) -> LanguageFinder fails { tinyasr.tensors.Wrong } {
+fn LanguageFinder.load(file: [u8]) -> LanguageFinder fails { tinyasr.tensors.ModelFileError } {
     let loader = ModelReader { reader: tinyasr.tensors.Reader { at: 0 }, weights: Vec.with_capacity<u8>(5_000_000) }
     for expected in [0x44494c54u64, 1, 80, WIDTH, 6, 4, LABELS, 1536, 1536, 1536, 1536] {
-        if loader.reader.word(file)? != expected { fail tinyasr.tensors.Wrong { why: "expected the pinned TinyLID v1 model" } }
+        if loader.reader.word(file)? != expected { fail tinyasr.tensors.ModelFileError { why: "expected the pinned TinyLID v1 model" } }
     }
     let labels: Vec<str> = []
     for _ in 0..LABELS {

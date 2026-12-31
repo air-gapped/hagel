@@ -8,7 +8,7 @@ test "capitals, joins and the last comma" {
 }
 
 test "the archive checks a short header" {
-    let _ = open_engine(b"GGUF") catch { tinyasr.tensors.Wrong { why } => { assert why.len() > 0; return } }
+    let _ = open_engine(b"GGUF") catch { tinyasr.tensors.ModelFileError { why } => { assert why.len() > 0; return } }
     assert false
 }
 
@@ -34,7 +34,7 @@ test "the model lists each language once and stops between layers" {
         for i in 0..codes.len() {
             for j in 0..i { assert codes[i] != codes[j] }
         }
-        for code in ["en", "sv", "zh", "pt", "ckb"] { assert codes.any({ c => c == code }) }
+        for code in ["en", "sv", "zh", "pt", "ckb"] { assert codes.any({ known => known == code }) }
         assert voice_limits(engine, "ar") == (0.10f32, 0.06f32)
         assert voice_limits(engine, "sv") == (0.5f32, 0.35f32)
         let sound = Vec.filled<f32>(8000, 0.0)

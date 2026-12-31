@@ -450,7 +450,7 @@ fn ConvFrontEnd.convnext(embed: ConvFrontEnd, weights: [u8], rows: [f32], padded
     out
 }
 
-pub fn ConvFrontEnd.load(tensors: tinyasr.tensors.Tensors, width: u64, names: [str], channels: [u64], swash: bool) -> ConvFrontEnd fails { tinyasr.tensors.Wrong } {
+pub fn ConvFrontEnd.load(tensors: tinyasr.tensors.Tensors, width: u64, names: [str], channels: [u64], swash: bool) -> ConvFrontEnd fails { tinyasr.tensors.ModelFileError } {
     let pointwise1 = tensors.linear("encoder_embed.convnext.pointwise_conv1", true, 0, FRONT_CHANNELS)?
     let (name0, name1, name2) = (names[0].clone(), names[1].clone(), names[2].clone())
     ConvFrontEnd {
@@ -510,24 +510,24 @@ pub fn Zipformer.encode(zip: Zipformer, weights: [u8], should_stop: || -> bool, 
     downsample(full, frames, output_width, zip.output_shares)
 }
 
-pub fn BiasNorm.load(tensors: tinyasr.tensors.Tensors, name: str, channels: u64) -> BiasNorm fails { tinyasr.tensors.Wrong } {
+pub fn BiasNorm.load(tensors: tinyasr.tensors.Tensors, name: str, channels: u64) -> BiasNorm fails { tinyasr.tensors.ModelFileError } {
     BiasNorm { bias: tensors.vector("$name.bias", channels)?, scale: tinyasr.num.exp(tensors.scalar("$name.log_scale")?) }
 }
 
-fn FeedForward.load(tensors: tinyasr.tensors.Tensors, name: str, channels: u64) -> FeedForward fails { tinyasr.tensors.Wrong } {
+fn FeedForward.load(tensors: tinyasr.tensors.Tensors, name: str, channels: u64) -> FeedForward fails { tinyasr.tensors.ModelFileError } {
     let input = tensors.linear("$name.in_proj", true, 0, channels)?
     let output = tensors.linear("$name.out_proj", true, channels, input.outputs())?
     FeedForward { input, output }
 }
 
-fn SelfAttention.load(tensors: tinyasr.tensors.Tensors, name: str, channels: u64, heads: u64) -> SelfAttention fails { tinyasr.tensors.Wrong } {
+fn SelfAttention.load(tensors: tinyasr.tensors.Tensors, name: str, channels: u64, heads: u64) -> SelfAttention fails { tinyasr.tensors.ModelFileError } {
     let input = tensors.linear("$name.in_proj", true, 0, channels)?
     if input.outputs() % heads != 0 { fail tinyasr.tensors.wrong_shape() }
     let output = tensors.linear("$name.out_proj", true, channels, input.outputs())?
     SelfAttention { input, output, heads }
 }
 
-fn Conv.load(tensors: tinyasr.tensors.Tensors, name: str, channels: u64, kernel: u64) -> Conv fails { tinyasr.tensors.Wrong } {
+fn Conv.load(tensors: tinyasr.tensors.Tensors, name: str, channels: u64, kernel: u64) -> Conv fails { tinyasr.tensors.ModelFileError } {
     let causal_taps = kernel / 2 + 1
     let conv = "$name.depthwise_conv"
     let edge_scales = tensors.vector("$conv.chunkwise_conv_scale", 2 * channels * kernel)?
@@ -545,7 +545,7 @@ fn Conv.load(tensors: tinyasr.tensors.Tensors, name: str, channels: u64, kernel:
     }
 }
 
-fn Layer.load(tensors: tinyasr.tensors.Tensors, stack: u64, layer: u64, position_features: u64) -> Layer fails { tinyasr.tensors.Wrong } {
+fn Layer.load(tensors: tinyasr.tensors.Tensors, stack: u64, layer: u64, position_features: u64) -> Layer fails { tinyasr.tensors.ModelFileError } {
     let channels = tensors.setting("encoder_dim.$stack", 4, 4096)?
     let downsampling = tensors.setting("downsampling_factor.$stack", 1, 64)?
     let heads = tensors.setting("num_heads.$stack", 1, 64)?
@@ -581,7 +581,7 @@ fn Layer.load(tensors: tinyasr.tensors.Tensors, stack: u64, layer: u64, position
     }
 }
 
-fn Stack.load(tensors: tinyasr.tensors.Tensors, index: u64, move layers: Vec<Layer>) -> Stack fails { tinyasr.tensors.Wrong } {
+fn Stack.load(tensors: tinyasr.tensors.Tensors, index: u64, move layers: Vec<Layer>) -> Stack fails { tinyasr.tensors.ModelFileError } {
     let channels = tensors.setting("encoder_dim.$index", 4, 4096)?
     let downsampling = tensors.setting("downsampling_factor.$index", 1, 64)?
     let downsample_shares = Vec.new<f32>()
@@ -601,7 +601,7 @@ pub fn shares(mut values: [f32]) {
     for i in 0..values.len() { values[i] = values[i] / sum }
 }
 
-pub fn Zipformer.load(tensors: tinyasr.tensors.Tensors) -> Zipformer fails { tinyasr.tensors.Wrong } {
+pub fn Zipformer.load(tensors: tinyasr.tensors.Tensors) -> Zipformer fails { tinyasr.tensors.ModelFileError } {
     let stack_count = tensors.setting("n_stacks", 1, 16)?
     let position_features = tensors.setting("pos_dim", 2, 1024)?
     let stacks = Vec.new<Stack>()

@@ -281,24 +281,24 @@ pub fn Zapformer.encode(zap: Zapformer, weights: [u8], should_stop: || -> bool, 
     (rows, count)
 }
 
-fn RmsNorm.load(tensors: tinyasr.tensors.Tensors, name: str) -> RmsNorm fails { tinyasr.tensors.Wrong } {
+fn RmsNorm.load(tensors: tinyasr.tensors.Tensors, name: str) -> RmsNorm fails { tinyasr.tensors.ModelFileError } {
     let epsilon = tensors.scalar("$name.eps")?
     RmsNorm { scale: tensors.scalar("$name.scale")?, epsilon_squared: (epsilon * epsilon).max(0.000000000001) }
 }
 
-fn SeqNorm.load(tensors: tinyasr.tensors.Tensors, name: str) -> SeqNorm fails { tinyasr.tensors.Wrong } {
+fn SeqNorm.load(tensors: tinyasr.tensors.Tensors, name: str) -> SeqNorm fails { tinyasr.tensors.ModelFileError } {
     let ballast_rms = tensors.scalar("$name.ballast_rms")?
     let frames = 100.0 * tensors.scalar("$name.ballast_frames")?.abs()
     SeqNorm { scale: tensors.scalar("$name.scale")?, offset: tensors.scalar("$name.offset")?, frames, square_sum: frames * ballast_rms * ballast_rms }
 }
 
-fn FeedForward.load(tensors: tinyasr.tensors.Tensors, name: str, width: u64) -> FeedForward fails { tinyasr.tensors.Wrong } {
+fn FeedForward.load(tensors: tinyasr.tensors.Tensors, name: str, width: u64) -> FeedForward fails { tinyasr.tensors.ModelFileError } {
     let input = tensors.linear("$name.in_proj", true, 0, width)?
     let output = tensors.linear("$name.out_proj", true, width, input.outputs())?
     FeedForward { input, output }
 }
 
-fn Stack.load(tensors: tinyasr.tensors.Tensors, index: u64, width: u64) -> Stack fails { tinyasr.tensors.Wrong } {
+fn Stack.load(tensors: tinyasr.tensors.Tensors, index: u64, width: u64) -> Stack fails { tinyasr.tensors.ModelFileError } {
     let channels = tensors.setting("encoder_dim.$index", 4, 4096)?
     let layer_count = tensors.setting("num_encoder_layers.$index", 1, 64)?
     let downsampling = tensors.setting("downsampling_factor.$index", 1, 64)?
@@ -350,7 +350,7 @@ fn Stack.load(tensors: tinyasr.tensors.Tensors, index: u64, width: u64) -> Stack
     }
 }
 
-pub fn Zapformer.load(tensors: tinyasr.tensors.Tensors) -> Zapformer fails { tinyasr.tensors.Wrong } {
+pub fn Zapformer.load(tensors: tinyasr.tensors.Tensors) -> Zapformer fails { tinyasr.tensors.ModelFileError } {
     let stack_count = tensors.setting("n_stacks", 1, 16)?
     let width = tensors.setting("encoder_dim.0", 4, 4096)?
     let output_downsampling = if tensors.optional_setting("output_downsampling_factor") is .Some(_) { tensors.setting("output_downsampling_factor", 1, 16)? } else { 2 }

@@ -32,17 +32,17 @@ pub fn State.new() -> State {
     State { hidden: Vec.filled<f32>(HIDDEN, 0.0), cell: Vec.filled<f32>(HIDDEN, 0.0), context: Vec.filled<f32>(CONTEXT, 0.0) }
 }
 
-fn tensor_of_length(tensors: Map<str, Vec<f32>>, name: str, length: u64) -> Vec<f32> fails { tinyasr.onnx.Wrong } {
+fn tensor_of_length(tensors: Map<str, Vec<f32>>, name: str, length: u64) -> Vec<f32> fails { tinyasr.onnx.OnnxFileError } {
     let .Some(values) = tensors.get_view_str(name) else {
-        fail tinyasr.onnx.Wrong { why: "silero_vad.onnx: weights not found (Silero VAD v5 or v6 expected)" }
+        fail tinyasr.onnx.OnnxFileError { why: "silero_vad.onnx: weights not found (Silero VAD v5 or v6 expected)" }
     }
     if values.len() != length {
-        fail tinyasr.onnx.Wrong { why: "silero_vad.onnx: a weight has an unexpected size (Silero VAD v5 or v6 expected)" }
+        fail tinyasr.onnx.OnnxFileError { why: "silero_vad.onnx: a weight has an unexpected size (Silero VAD v5 or v6 expected)" }
     }
     values.to_owned()
 }
 
-pub fn Vad.from_onnx(file: [u8]) -> Vad fails { tinyasr.onnx.Wrong } {
+pub fn Vad.from_onnx(file: [u8]) -> Vad fails { tinyasr.onnx.OnnxFileError } {
     let tensors = tinyasr.onnx.float_tensors(file)?
     // v6 names the 16 kHz half "16k/", v5 "If_0_then_branch__Inline_0__"
     let prefix = if tensors.contains_str("16k/stft.forward_basis_buffer") { "16k/" } else { "If_0_then_branch__Inline_0__" }
