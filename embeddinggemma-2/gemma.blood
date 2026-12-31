@@ -7,7 +7,7 @@ pub const EMBEDDING_WIDTH: u64 = 768
 
 priv const QUERY_HEADS: u64 = 4
 priv const GLOBAL_ATTENTION_EVERY: u64 = 6
-priv const LOCAL_ATTENTION_WINDOW: u64 = 512
+priv const LOCAL_ATTENTION_TOKENS_EACH_SIDE: u64 = 512
 priv const LOCAL_ROTARY_BASE: f64 = 10000.0
 priv const GLOBAL_ROTARY_BASE: f64 = 1000000.0
 
@@ -43,14 +43,14 @@ pub fn embed_rows_unless_stopped(model_file: [u8], model: hagel.Model, move hidd
     }
     let input_embeddings = hidden.clone()
     let per_layer_norm = hagel.read_f32_row(model_file, model.tensors[model.tensor_index("per_layer_proj_norm.weight")])
-    let local_angles = hagel.rotation_angles(token_count, LOCAL_HEADS.width, LOCAL_ROTARY_BASE)
-    let global_angles = hagel.rotation_angles(token_count, GLOBAL_HEADS.width, GLOBAL_ROTARY_BASE)
+    let local_cosines_and_sines = hagel.rotary_cosines_and_sines(token_count, LOCAL_HEADS.width, LOCAL_ROTARY_BASE)
+    let global_cosines_and_sines = hagel.rotary_cosines_and_sines(token_count, GLOBAL_HEADS.width, GLOBAL_ROTARY_BASE)
     for layer_index in 0..LAYER_COUNT {
         if should_stop() { return .None }
         if layer_index % GLOBAL_ATTENTION_EVERY == GLOBAL_ATTENTION_EVERY - 1 {
-            add_attention(model_file, model, layer_index, GLOBAL_HEADS, global_angles, token_count, mut hidden, mut scratch)
+            add_attention(model_file, model, layer_index, GLOBAL_HEADS, global_cosines_and_sines, token_count, mut hidden, mut scratch)
         } else {
-            add_attention(model_file, model, layer_index, LOCAL_HEADS, local_angles, LOCAL_ATTENTION_WINDOW, mut hidden, mut scratch)
+            add_attention(model_file, model, layer_index, LOCAL_HEADS, local_cosines_and_sines, LOCAL_ATTENTION_TOKENS_EACH_SIDE, mut hidden, mut scratch)
         }
         add_feed_forward(model_file, model, layer_index, mut hidden, mut scratch)
         add_per_layer_input(model_file, model, layer_index, input_embeddings, per_layer_norm, mut hidden, mut scratch)
@@ -71,7 +71,7 @@ priv fn sum_to_unit_length(rows: [f32]) -> Vec<f32> {
     embedding
 }
 
-priv fn add_attention(model_file: [u8], model: hagel.Model, layer_index: u64, heads: HeadShape, rotary_angles: [f32], window: u64, mut hidden: [f32], mut scratch: TextScratch) needs { std.tasks.Tasks } {
+priv fn add_attention(model_file: [u8], model: hagel.Model, layer_index: u64, heads: HeadShape, rotary_cosines_and_sines: [f32], tokens_each_side: u64, mut hidden: [f32], mut scratch: TextScratch) needs { std.tasks.Tasks } {
     let token_count = hidden.len() / HIDDEN_WIDTH
     let q = scratch.q_or_up.items.slice_mut(0, token_count * QUERY_HEADS * heads.width)
     let attended = scratch.attended_or_gate.items.slice_mut(0, token_count * QUERY_HEADS * heads.width)
@@ -83,9 +83,9 @@ priv fn add_attention(model_file: [u8], model: hagel.Model, layer_index: u64, he
     hagel.rms_norm(mut q, heads.width, layer_numbers(model, model_file, layer_index, "attn_q_norm"))
     hagel.rms_norm(mut scratch.k, heads.width, layer_numbers(model, model_file, layer_index, "attn_k_norm"))
     hagel.rms_norm(mut scratch.v, heads.width, [])
-    hagel.rotate_heads(mut q, rotary_angles, QUERY_HEADS, heads.width)
-    hagel.rotate_heads(mut scratch.k, rotary_angles, heads.kv_heads, heads.width)
-    hagel.attend(q, scratch.k, scratch.v, token_count, QUERY_HEADS, heads.kv_heads, heads.width, window, mut attended)
+    hagel.rotate_heads(mut q, rotary_cosines_and_sines, QUERY_HEADS, heads.width)
+    hagel.rotate_heads(mut scratch.k, rotary_cosines_and_sines, heads.kv_heads, heads.width)
+    hagel.attend(q, scratch.k, scratch.v, token_count, QUERY_HEADS, heads.kv_heads, heads.width, tokens_each_side, mut attended)
     hagel.multiply_matrix(model_file, layer_tensor(model, layer_index, "attn_output"), attended, token_count, mut scratch.multiply_scratch, mut scratch.branch)
     hagel.rms_norm(mut scratch.branch, HIDDEN_WIDTH, layer_numbers(model, model_file, layer_index, "post_attention_norm"))
     hagel.add_to(mut hidden, scratch.branch)

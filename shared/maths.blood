@@ -109,12 +109,12 @@ priv fn quantize_and_get_scale(input: [f32], mut quantized: [i16]) -> f32 requir
 priv const ROWS_PER_CHUNK: u64 = 32
 pub const MIN_NUMBERS_TO_SHARE_OUT: u64 = 65_536
 
-priv const MAX_TOKENS_IN_SCRATCH: u64 = 512
+pub const MAX_TOKENS_PER_MULTIPLY: u64 = 512
 
 pub struct MultiplyScratch { quantized: Vec<i16>, scales: Vec<f32>, by_row: Vec<f32> }
 
 pub fn MultiplyScratch.new(token_count: u64, longest_row: u64) -> MultiplyScratch {
-    let whole_fours = if token_count < MAX_TOKENS_IN_SCRATCH { (token_count + 3) / 4 * 4 } else { MAX_TOKENS_IN_SCRATCH }
+    let whole_fours = if token_count < MAX_TOKENS_PER_MULTIPLY { (token_count + 3) / 4 * 4 } else { MAX_TOKENS_PER_MULTIPLY }
     MultiplyScratch { quantized: Vec.filled(whole_fours * longest_row, 0i16), scales: Vec.filled(whole_fours, 0.0f32), by_row: Vec.filled(whole_fours * longest_row, 0.0f32) }
 }
 
@@ -135,7 +135,7 @@ pub fn for_each_chunk(mut out: [f32], chunk_length: u64, on_one_worker: bool, wo
 pub fn multiply_matrix(model_file: [u8], matrix: Tensor, input: [f32], token_count: u64, mut scratch: MultiplyScratch, mut output: [f32], on_one_worker: bool = false) needs { std.tasks.Tasks } {
     let first_token = 0u64
     while first_token < token_count {
-        let end_token = if first_token + MAX_TOKENS_IN_SCRATCH < token_count { first_token + MAX_TOKENS_IN_SCRATCH } else { token_count }
+        let end_token = if first_token + MAX_TOKENS_PER_MULTIPLY < token_count { first_token + MAX_TOKENS_PER_MULTIPLY } else { token_count }
         multiply_matrix_step(model_file, matrix, input[first_token * matrix.columns..end_token * matrix.columns], end_token - first_token, mut scratch, mut output[first_token * matrix.rows..end_token * matrix.rows], on_one_worker)
         first_token = end_token
     }
@@ -259,22 +259,22 @@ priv fn add_four_weighted(mut output: [f32], shares: [f32], values: [f32], value
     }
 }
 
-pub fn rotate_heads(mut x: [f32], angles: [f32], heads: u64, head_size: u64) {
+pub fn rotate_heads(mut x: [f32], cosines_and_sines: [f32], heads: u64, head_size: u64) {
     for head in 0..x.len() / head_size {
-        rotate(mut x[head * head_size..head * head_size + head_size], angles[head / heads * head_size..head / heads * head_size + head_size])
+        rotate(mut x[head * head_size..head * head_size + head_size], cosines_and_sines[head / heads * head_size..head / heads * head_size + head_size])
     }
 }
 
-pub fn rotate(mut head: [f32], angles: [f32]) {
+pub fn rotate(mut head: [f32], cosines_and_sines: [f32]) {
     let half_size = head.len() / 2
     for i in 0..half_size {
-        let (p, q, c, s) = (head[i], head[half_size + i], angles[i], angles[half_size + i])
+        let (p, q, c, s) = (head[i], head[half_size + i], cosines_and_sines[i], cosines_and_sines[half_size + i])
         head[i] = p * c - q * s
         head[half_size + i] = p * s + q * c
     }
 }
 
-pub fn rotation_angles(position_count: u64, head_size: u64, base: f64) -> Vec<f32> {
+pub fn rotary_cosines_and_sines(position_count: u64, head_size: u64, base: f64) -> Vec<f32> {
     let cosines_then_sines: Vec<f32> = Vec.filled(position_count * head_size, 0.0f32)
     for i in 0..head_size / 2 {
         let frequency = base.pow(-2.0 * i.to_f64() / head_size.to_f64())
@@ -287,16 +287,16 @@ pub fn rotation_angles(position_count: u64, head_size: u64, base: f64) -> Vec<f3
     cosines_then_sines
 }
 
-priv const TOKENS_PER_CHUNK: u64 = 16
+pub const ATTENTION_TOKENS_PER_CHUNK: u64 = 16
 
-pub fn attend(queries: [f32], keys: [f32], values: [f32], token_count: u64, heads: u64, key_heads: u64, head_size: u64, window: u64, mut output: [f32], on_one_worker: bool = false) needs { std.tasks.Tasks } {
-    for_each_chunk(mut output[0..token_count * heads * head_size], TOKENS_PER_CHUNK * heads * head_size, on_one_worker) { chunk, mut chunk_output =>
-        let first_token = chunk * TOKENS_PER_CHUNK
+pub fn attend(queries: [f32], keys: [f32], values: [f32], token_count: u64, heads: u64, key_heads: u64, head_size: u64, tokens_each_side: u64, mut output: [f32], on_one_worker: bool = false) needs { std.tasks.Tasks } {
+    for_each_chunk(mut output[0..token_count * heads * head_size], ATTENTION_TOKENS_PER_CHUNK * heads * head_size, on_one_worker) { chunk, mut chunk_output =>
+        let first_token = chunk * ATTENTION_TOKENS_PER_CHUNK
         let chunk_tokens = chunk_output.len() / (heads * head_size)
-        let first_key = if first_token > window { (first_token - window) / 4 * 4 } else { 0 }
-        let end_key = if first_token + chunk_tokens + window < token_count { first_token + chunk_tokens + window } else { token_count }
+        let first_key = if first_token > tokens_each_side { (first_token - tokens_each_side) / 4 * 4 } else { 0 }
+        let end_key = if first_token + chunk_tokens + tokens_each_side < token_count { first_token + chunk_tokens + tokens_each_side } else { token_count }
         let score_width = (end_key - first_key + 3) / 4 * 4
-        let scores: Vec<f32> = Vec.filled(TOKENS_PER_CHUNK * score_width, 0.0f32)
+        let scores: Vec<f32> = Vec.filled(ATTENTION_TOKENS_PER_CHUNK * score_width, 0.0f32)
         for i in 0..chunk_output.len() { chunk_output[i] = 0.0f32 }
         for head in 0..heads {
             let key_head = head / (heads / key_heads)
@@ -324,8 +324,8 @@ pub fn attend(queries: [f32], keys: [f32], values: [f32], token_count: u64, head
             }
             for token in 0..chunk_tokens {
                 let position = first_token + token
-                let window_start = if position > first_key + window { position - window - first_key } else { 0 }
-                let window_end = if position + window + 1 < end_key { position + window + 1 - first_key } else { end_key - first_key }
+                let window_start = if position > first_key + tokens_each_side { position - tokens_each_side - first_key } else { 0 }
+                let window_end = if position + tokens_each_side + 1 < end_key { position + tokens_each_side + 1 - first_key } else { end_key - first_key }
                 softmax_within(mut scores[token * score_width..token * score_width + score_width], window_start, window_end)
             }
             key_block = 0

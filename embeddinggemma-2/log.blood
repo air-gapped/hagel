@@ -8,8 +8,8 @@ pub fn program_config(takes_media: bool, limits: hagel.Limits, ffmpeg: str = "")
     let max_pictures = if takes_media { embeddinggemma_2.parts.MAX_PICTURES } else { 0 }
     let start_log_line = hagel.LogLine { json: "" }
     if takes_media {
-        start_log_line.add_text("media_file", MEDIA_FILE)
-        start_log_line.add_text("media_sha256", MEDIA_SHA256)
+        start_log_line.add_text("media_file", MEDIA_MODEL_FILE)
+        start_log_line.add_text("media_sha256", MEDIA_MODEL_SHA256)
         start_log_line.json.push(",\"mp4\":${ffmpeg.len() > 0}")
     }
     hagel.ProgramConfig {

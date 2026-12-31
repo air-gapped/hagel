@@ -509,11 +509,11 @@ test "the token numbers are counted while they are made, and a caller who is gon
     let request = EmbeddingRequest { inputs: [], pictures: [], dimensions: 768, as_base64: false }
     let accepted_tokens = 0u64
     for _ in 0..100 {
-        let longest_input: Vec<u32> = Vec.filled(MAX_TOKENS, 5u32)
+        let longest_input: Vec<u32> = Vec.filled(MAX_INPUT_TOKENS, 5u32)
         longest_input[0] = FIRST_TOKEN
-        longest_input[MAX_TOKENS - 1] = LAST_TOKEN
+        longest_input[MAX_INPUT_TOKENS - 1] = LAST_TOKEN
         request.add_input(move longest_input, { => false }) catch { hagel.Refusal { .. } => break }
-        accepted_tokens += MAX_TOKENS
+        accepted_tokens += MAX_INPUT_TOKENS
     }
     assert request.inputs.len() == 36 && accepted_tokens == 294_912
     let refusal = try { request.add_input([FIRST_TOKEN, 5u32, LAST_TOKEN], { => true })?; "" } catch { hagel.Refusal { message, .. } => message }

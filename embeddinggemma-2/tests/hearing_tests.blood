@@ -82,12 +82,12 @@ test "audio subsampling uses frequency then time and normalizes across channels"
     }
 }
 
-const MEDIA_MODEL_FILE: str = "models/mmproj-embeddinggemma-2-Q8_0.gguf"
+const MEDIA_MODEL_PATH: str = "models/mmproj-embeddinggemma-2-Q8_0.gguf"
 
 @timeout(ms: 120000)
 test "first, middle and last sound tokens match Google with the same weights" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let model_file = std.sys.Fs.read(MEDIA_MODEL_FILE)?
+        let model_file = std.sys.Fs.read(MEDIA_MODEL_PATH)?
         let model = hagel.open_model(model_file)?
         model.has_media = true
         let answers = known_sounds()?
@@ -113,7 +113,7 @@ test "first, middle and last sound tokens match Google with the same weights" {
 @timeout(ms: 120000)
 test "sound layers emit one token for one frame and stops when the caller hangs up" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let model_file = std.sys.Fs.read(MEDIA_MODEL_FILE)?
+        let model_file = std.sys.Fs.read(MEDIA_MODEL_PATH)?
         let model = hagel.open_model(model_file)?
         model.has_media = true
         let one_frame: Vec<f32> = Vec.filled(128, -1.0f32)

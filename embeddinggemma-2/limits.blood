@@ -37,7 +37,7 @@ priv fn long_call_work_bytes(takes_media: bool, limits: hagel.Limits) -> u64 {
     let samples = embeddinggemma_2.parts.MAX_SOUND_SECONDS * hagel.SOUND_RATE.to_u64()
     let sample_bytes = samples * BYTES_PER_F32
     let spectrum_bytes = spectrum_frame_count(samples) * SOUND_BAND_COUNT * BYTES_PER_F32
-    let token_row_bytes = MAX_TOKENS * HIDDEN_WIDTH * BYTES_PER_F32
+    let token_row_bytes = MAX_INPUT_TOKENS * HIDDEN_WIDTH * BYTES_PER_F32
     let one_picture_beside_sound = VISION_WORK_BYTES + sample_bytes
     let unpack_sound = SOUND_UNPACK_WORK_BYTES + token_row_bytes
     let samples_before_resampling = embeddinggemma_2.parts.MAX_SOUND_SECONDS * hagel.MAX_SOUND_RATE.to_u64()
@@ -52,8 +52,8 @@ priv fn memory_needs(takes_media: bool, limits: hagel.Limits, has_ffmpeg: bool =
     let token_list_bytes = BYTES_PER_TOKEN_ID * GROWING_LIST_FACTOR * most_tokens_held
     let most_tokens_in_short_call = MAX_SHORT_CALL_BYTES
     hagel.MemoryNeeds {
-        fixed_bytes: PROGRAM_AT_REST_BYTES + limits.max_server_bytes(max_answer_bytes(MAX_TEXTS, EMBEDDING_WIDTH, false)) + if has_ffmpeg { hagel.CHILD_MEMORY_BYTES } else { 0 }
-        short_call_bytes: TEXT_WORK_BYTES * most_tokens_in_short_call / MAX_TOKENS + token_list_bytes
+        fixed_bytes: PROGRAM_AT_REST_BYTES + limits.max_server_bytes(max_answer_bytes(MAX_INPUTS, EMBEDDING_WIDTH, false)) + if has_ffmpeg { hagel.CHILD_MEMORY_BYTES } else { 0 }
+        short_call_bytes: TEXT_WORK_BYTES * most_tokens_in_short_call / MAX_INPUT_TOKENS + token_list_bytes
         long_call_bytes: long_call_work_bytes(takes_media, limits) + token_list_bytes
     }
 }

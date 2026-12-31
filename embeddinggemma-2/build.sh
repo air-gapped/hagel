@@ -17,7 +17,7 @@ test_model=$(model_file MODEL_FILE)
 
 # For scripts/models.sh, a line for each file: SUM FILE ADDRESS
 model_sources() {
-    for name in MODEL MEDIA; do
+    for name in MODEL MEDIA_MODEL; do
         file=$(model_file "${name}_FILE")
         echo "$(read_blood_constant "${name}_SHA256" serve.blood) $file $(huggingface_address "${file##*/}")"
     done
@@ -63,12 +63,12 @@ build_program() {
     media=
     case $1 in
     "") ;;
-    media) out=dist/$media_binary; media=$(model_file MEDIA_FILE) ;;
+    media) out=dist/$media_binary; media=$(model_file MEDIA_MODEL_FILE) ;;
     *) echo "usage: build.sh PROGRAM [media]" >&2; exit 2 ;;
     esac
 
     check MODEL_SHA256 "$test_model"
-    [ -z "$media" ] || check MEDIA_SHA256 "$media"
+    [ -z "$media" ] || check MEDIA_MODEL_SHA256 "$media"
     bare=dist/$binary-bare
     lay_out dist/musl
     build_bare "$bare" dist/musl

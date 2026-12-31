@@ -584,7 +584,7 @@ test "a call that may hold a picture is a long one, however small" {
 
 test "by default four of the longest answers fit, each until its last byte is read" {
     let traffic = hagel.Traffic { limits: LIMITS }
-    let longest_answer_bytes = max_answer_bytes(MAX_TEXTS, 768, false)
+    let longest_answer_bytes = max_answer_bytes(MAX_INPUTS, 768, false)
     for i in 0..4u64 {
         traffic.accepted_calls.push(hagel.AcceptedCall { fd: i.to_i32(), conn: connection_id(i) })
         assert traffic.try_reserve_answer(connection_id(i), longest_answer_bytes)
@@ -874,7 +874,7 @@ test "a worker may hand over the longest answer" {
     provide { std.tasks.PoolTasks } {
         let pool = hagel.open_worker_pool(1, program_config(false, LIMITS))?
         defer pool.release()
-        provide { http.SseHub.None, http.WorkerLane.FromPool(pool) } { assert http.WorkerLane.max_response_bytes() >= max_answer_bytes(MAX_TEXTS, 768, false) }
+        provide { http.SseHub.None, http.WorkerLane.FromPool(pool) } { assert http.WorkerLane.max_response_bytes() >= max_answer_bytes(MAX_INPUTS, 768, false) }
     }
 }
 

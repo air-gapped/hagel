@@ -6,24 +6,24 @@ const MODEL_FILE: str = "ggml-org/embeddinggemma-2-GGUF/embeddinggemma-2-Q8_0.gg
 pub const MODEL_FORMAT: str = "GGUF Q8_0"
 pub const MODEL_LICENSE: str = "Apache-2.0"
 const MODEL_SHA256: str = "2188ac1deca4b77dffefd603c2776a9d76d9d74ec01841392982ebb840b09135"
-pub const MAX_TOKENS: u64 = 8192
+pub const MAX_INPUT_TOKENS: u64 = 8192
 priv const VOCABULARY_SIZE: u64 = 262_144
-pub const MAX_TEXTS: u64 = 2048
+pub const MAX_INPUTS: u64 = 2048
 pub const MAX_CALL_TOKENS: u64 = 300_000
 pub const MAX_TEXT_BYTES: u64 = 131_072
-const MEDIA_FILE: str = "ggml-org/embeddinggemma-2-GGUF/mmproj-embeddinggemma-2-Q8_0.gguf"
-const MEDIA_SHA256: str = "0531309472a6bc6f4b146c3736eee7795ec9db1903c25490d3c937490cef6dd8"
+const MEDIA_MODEL_FILE: str = "ggml-org/embeddinggemma-2-GGUF/mmproj-embeddinggemma-2-Q8_0.gguf"
+const MEDIA_MODEL_SHA256: str = "0531309472a6bc6f4b146c3736eee7795ec9db1903c25490d3c937490cef6dd8"
 pub const ONLY_TEXT_TAKEN: str = "input must be text or token numbers; this server does not take images, audio, video or PDF"
 priv const TEXT_AND_MEDIA_TAKEN: str = "input must be text, token numbers, or a list of one message with a content list of text, image_url, input_audio or video_url parts"
 priv const MESSAGE_MUST_BE_ALONE: str = "a message with parts must be the only input in its call"
 
 priv const MARKS_AROUND_MEDIA: u64 = 2
-priv const MAX_SOUND_FILE_BYTES_WITH_FFMPEG: u64 = 64 * 1024 * 1024
-priv const MAX_ADDRESSED_FILE_BYTES: u64 = 15_000_000
-priv const MOST_BYTES_PER_ESCAPED_LETTER: u64 = 6
+priv const MAX_ADDRESSED_SOUND_BYTES_WITH_FFMPEG: u64 = 64 * 1024 * 1024
+priv const MAX_ADDRESSED_PICTURE_OR_SOUND_BYTES: u64 = 15_000_000
+priv const MAX_BYTES_PER_ESCAPED_LETTER: u64 = 6
 priv const LONGEST_MEDIA_KIND: str = "input_audio"
 
-pub struct EmbeddingRequest { film_decode_pixels: u64 = 0, inputs: Vec<Vec<u32>>, pictures: Vec<Picture> = [], sound: Option<Sound> = .None, dimensions: u64, as_base64: bool, total_tokens: u64 = 0 }
+pub struct EmbeddingRequest { total_film_decode_pixels: u64 = 0, inputs: Vec<Vec<u32>>, pictures: Vec<Picture> = [], sound: Option<Sound> = .None, dimensions: u64, as_base64: bool, total_tokens: u64 = 0 }
 
 pub struct Sound { file: Vec<u8>, samples: Vec<f32>, first_row: u64, token_count: u64, param: str }
 
@@ -38,7 +38,7 @@ pub fn has_media_part(body: [u8]) -> bool fails { std.json.Bad } {
     if !(parts.kind()? is .Array) { return false }
     while parts.next_elem()? is .Some(part) {
         let kind = part.field("type")?
-        if kind.as_str_raw()?.len() > MOST_BYTES_PER_ESCAPED_LETTER * LONGEST_MEDIA_KIND.len() { continue }
+        if kind.as_str_raw()?.len() > MAX_BYTES_PER_ESCAPED_LETTER * LONGEST_MEDIA_KIND.len() { continue }
         let name = kind.as_str()?
         if name == "image_url" || name == "input_audio" || name == "video_url" || name == "audio_url" { return true }
     }
@@ -50,7 +50,7 @@ pub fn EmbeddingRequest.add_input(mut request: EmbeddingRequest, move ids: Vec<u
     request.total_tokens += ids.len()
     if request.total_tokens > MAX_CALL_TOKENS { fail hagel.Refusal.new("all inputs of a call together are longer than 300,000 tokens: send them in several calls", "input") }
     if ids.is_empty() { fail hagel.Refusal.new("an input is empty", "input") }
-    if ids.len() > MAX_TOKENS { fail input_too_long() }
+    if ids.len() > MAX_INPUT_TOKENS { fail input_too_long_refusal() }
     let looks_like_another_tokenizer = ids.len() < 3 || ids[0] != FIRST_TOKEN || ids[ids.len() - 1] != LAST_TOKEN
     if looks_like_another_tokenizer {
         fail hagel.Refusal.new("token numbers must begin with $FIRST_TOKEN and end with $LAST_TOKEN, with something between: send the text itself, or numbers from this model's own tokenizer with its first and last token", "input")
@@ -58,7 +58,7 @@ pub fn EmbeddingRequest.add_input(mut request: EmbeddingRequest, move ids: Vec<u
     request.inputs.push(move ids)
 }
 
-priv fn input_too_long() -> hagel.Refusal { hagel.Refusal.new("an input is longer than $MAX_TOKENS tokens", "input") }
+priv fn input_too_long_refusal() -> hagel.Refusal { hagel.Refusal.new("an input is longer than $MAX_INPUT_TOKENS tokens", "input") }
 
 pub fn read_request(model_file: [u8], model: hagel.Model, tokenizer: Tokenizer, body: [u8], should_stop: () -> bool, ffmpeg_path: str, try_reserve_answer: u64 -> bool, addresses_allowed: bool = false) -> EmbeddingRequest needs { hagel.Decoder, LocalHost, hagel.MediaSource, std.tasks.Tasks } fails { hagel.Refusal, std.json.Bad, hagel.NoRoomForFfmpeg, hagel.MediaError } {
     let fields = std.json.Cursor.new(body)
@@ -91,7 +91,7 @@ priv fn EmbeddingRequest.add_listed_inputs(mut request: EmbeddingRequest, model_
     let has_message = false
     while rest.next_elem()? is .Some(item) {
         if has_message { fail hagel.Refusal.new(MESSAGE_MUST_BE_ALONE, "input") }
-        if request.inputs.len() == MAX_TEXTS || input_of_bare_numbers.len() > MAX_TOKENS { fail hagel.Refusal.new("too many items in input", "input") }
+        if request.inputs.len() == MAX_INPUTS || input_of_bare_numbers.len() > MAX_INPUT_TOKENS { fail hagel.Refusal.new("too many items in input", "input") }
         match item.kind()? {
             .Str => request.add_input(tokenize_text_input(model_file, model, tokenizer, item.as_str()?)?, should_stop)?
             .Number => input_of_bare_numbers.push(read_token_number(item)?)
@@ -100,7 +100,7 @@ priv fn EmbeddingRequest.add_listed_inputs(mut request: EmbeddingRequest, model_
                 if !model.has_media { fail hagel.Refusal.new(ONLY_TEXT_TAKEN, "input") }
                 if request.inputs.len() + input_of_bare_numbers.len() > 0 { fail hagel.Refusal.new(MESSAGE_MUST_BE_ALONE, "input") }
                 has_message = true
-                let ids = read_message(model_file, model, tokenizer, item, mut request, should_stop, ffmpeg_path, try_reserve_answer, addresses_allowed)?
+                let ids = add_message_media_and_get_ids(model_file, model, tokenizer, item, mut request, should_stop, ffmpeg_path, try_reserve_answer, addresses_allowed)?
                 request.add_input(move ids, should_stop)?
             }
             _ => fail hagel.Refusal.new(what_input_takes(model), "input")
@@ -115,7 +115,7 @@ priv fn read_token_numbers(list: std.json.Cursor) -> Vec<u32> fails { hagel.Refu
     let rest = list
     let ids: Vec<u32> = []
     while rest.next_elem()? is .Some(number) {
-        if ids.len() > MAX_TOKENS { fail input_too_long() }
+        if ids.len() > MAX_INPUT_TOKENS { fail input_too_long_refusal() }
         ids.push(read_token_number(number)?)
     }
     ids
@@ -139,7 +139,7 @@ pub fn EmbeddingRequest.text_count(request: EmbeddingRequest) -> u64 {
 priv fn EmbeddingRequest.add_picture(mut request: EmbeddingRequest, mut ids: Vec<u32>, move picture: Picture, token: u32) fails { hagel.Refusal } {
     let frame_count = picture.frame_count()
     let message_last_token = 1u64
-    if ids.len() + frame_count * (picture.tokens_per_frame + MARKS_AROUND_MEDIA) + message_last_token > MAX_TOKENS { fail input_too_long() }
+    if ids.len() + frame_count * (picture.tokens_per_frame + MARKS_AROUND_MEDIA) + message_last_token > MAX_INPUT_TOKENS { fail input_too_long_refusal() }
     for _ in 0..frame_count {
         ids.push(PICTURE_START)
         for _ in 0..picture.tokens_per_frame { ids.push(token) }
@@ -148,7 +148,7 @@ priv fn EmbeddingRequest.add_picture(mut request: EmbeddingRequest, mut ids: Vec
     request.pictures.push(move picture)
 }
 
-priv fn read_message(model_file: [u8], model: hagel.Model, tokenizer: Tokenizer, message: std.json.Cursor, mut request: EmbeddingRequest, should_stop: () -> bool, ffmpeg_path: str, try_reserve_answer: u64 -> bool, addresses_allowed: bool = false) -> Vec<u32> needs { hagel.Decoder, LocalHost, hagel.MediaSource, std.tasks.Tasks } fails { hagel.Refusal, std.json.Bad, hagel.NoRoomForFfmpeg, hagel.MediaError } {
+priv fn add_message_media_and_get_ids(model_file: [u8], model: hagel.Model, tokenizer: Tokenizer, message: std.json.Cursor, mut request: EmbeddingRequest, should_stop: () -> bool, ffmpeg_path: str, try_reserve_answer: u64 -> bool, addresses_allowed: bool = false) -> Vec<u32> needs { hagel.Decoder, LocalHost, hagel.MediaSource, std.tasks.Tasks } fails { hagel.Refusal, std.json.Bad, hagel.NoRoomForFfmpeg, hagel.MediaError } {
     if message.str_or("role", "user")? != "user" { fail hagel.Refusal.new("role must be user, or left out", "input") }
     let .Some(content) = message.opt_field("content")? else { fail hagel.Refusal.new(TEXT_AND_MEDIA_TAKEN, "input") }
     if !(content.kind()? is .Array) { fail hagel.Refusal.new(TEXT_AND_MEDIA_TAKEN, "input") }
@@ -181,8 +181,9 @@ priv fn read_message(model_file: [u8], model: hagel.Model, tokenizer: Tokenizer,
         }
         append_text_tokens(model_file, tokenizer, model, std.bytes.of_str(adjoining_text), mut ids)
         adjoining_text = ""
-        let needs_other_child = part is .Address(_, _) || part is .Sound(_)
-        if decoder_is_open && needs_other_child {
+        // The server has one ffmpeg slot: a sound in this call would wait for its own film, and a fetch would keep others waiting.
+        let must_free_decoder_slot = part is .Address(_, _) || part is .Sound(_)
+        if decoder_is_open && must_free_decoder_slot {
             hagel.Decoder.stop(mut decoder)
             decoder = hagel.FfmpegChild { call_deadline_ms: decoder.call_deadline_ms }
             decoder_is_open = false
@@ -199,7 +200,7 @@ priv fn read_message(model_file: [u8], model: hagel.Model, tokenizer: Tokenizer,
             } else {
                 defer hagel.MediaSource.close(media)
                 address_param = param.clone()
-                let file = read_small_media(media, kind, param, ffmpeg_path, should_stop)?
+                let file = read_addressed_picture_or_sound(media, kind, param, ffmpeg_path, should_stop)?
                 part = if kind == "image_url" { .Picture(move file) } else { .Sound(move file) }
             }
         }
@@ -217,7 +218,7 @@ priv fn read_message(model_file: [u8], model: hagel.Model, tokenizer: Tokenizer,
                     hagel.open_decoder(mut decoder, ffmpeg_path, should_stop)?
                     decoder_is_open = true
                 }
-                let film = if opened_film is .Some(media) { index_opened_film(mut decoder, media, param, should_stop, request.film_decode_pixels)? } else {
+                let film = if opened_film is .Some(media) { index_opened_film(mut decoder, media, param, should_stop, request.total_film_decode_pixels)? } else {
                     if hagel.Decoder.set_input(mut decoder, file) != 0 { fail hagel.Refusal.new("cannot open the video in memory", param) }
                     index_film(mut decoder, file, param, should_stop)?
                 }
@@ -231,18 +232,18 @@ priv fn read_message(model_file: [u8], model: hagel.Model, tokenizer: Tokenizer,
     append_text_tokens(model_file, tokenizer, model, std.bytes.of_str(adjoining_text), mut ids)
     if ids.len() == 1 { fail hagel.Refusal.new("an input is empty", "input") }
     ids.push(LAST_TOKEN)
-    if ids.len() > MAX_TOKENS { fail input_too_long() }
+    if ids.len() > MAX_INPUT_TOKENS { fail input_too_long_refusal() }
     if has_film {
         if !decoder_is_open { hagel.open_decoder(mut decoder, ffmpeg_path, should_stop)?; decoder_is_open = true }
-        decode_picked_frames(mut decoder, mut request.pictures, mut film_files, mut request.film_decode_pixels, should_stop)?
+        decode_picked_frames(mut decoder, mut request.pictures, mut film_files, mut request.total_film_decode_pixels, should_stop)?
     }
     ids
 }
 
-priv fn read_small_media(media: hagel.OpenMedia, kind: str, param: str, ffmpeg_path: str, should_stop: () -> bool) -> Vec<u8> needs { hagel.MediaSource } fails { hagel.Refusal, hagel.MediaError } {
+priv fn read_addressed_picture_or_sound(media: hagel.OpenMedia, kind: str, param: str, ffmpeg_path: str, should_stop: () -> bool) -> Vec<u8> needs { hagel.MediaSource } fails { hagel.Refusal, hagel.MediaError } {
     if kind == "audio_url" && ffmpeg_path != "" {
-        if media.size > MAX_SOUND_FILE_BYTES_WITH_FFMPEG { fail hagel.Refusal.new("send at most 64 MiB of sound", param) }
-    } else if media.size > MAX_ADDRESSED_FILE_BYTES { fail hagel.Refusal.new("send a picture or sound of at most 15 MB", param) }
+        if media.size > MAX_ADDRESSED_SOUND_BYTES_WITH_FFMPEG { fail hagel.Refusal.new("send at most 64 MiB of sound", param) }
+    } else if media.size > MAX_ADDRESSED_PICTURE_OR_SOUND_BYTES { fail hagel.Refusal.new("send a picture or sound of at most 15 MB", param) }
     let file = Vec.filled(media.size, 0u8)
     hagel.MediaSource.read(media, 0, mut file, should_stop)?
     file
@@ -281,21 +282,21 @@ priv fn EmbeddingRequest.add_jpeg_frames(mut request: EmbeddingRequest, mut ids:
 }
 
 priv fn EmbeddingRequest.add_film(mut request: EmbeddingRequest, mut ids: Vec<u32>, move film: FilmIndex, param: str) fails { hagel.Refusal } {
-    request.film_decode_pixels = film.decode_pixels_within_limit(param, request.film_decode_pixels)?
+    request.total_film_decode_pixels = film.decode_pixels_within_limit(param, request.total_film_decode_pixels)?
     let (width, height) = film.size
     let picture = Picture { first_row: ids.len() + 1, tokens_per_frame: picture_token_count(width, height, UPRIGHT, FRAME_TOKEN_BUDGET), orientation: UPRIGHT, size: film.size, token_budget: FRAME_TOKEN_BUDGET, param: param.clone(), file: [], film: .Some(move film) }
     request.add_picture(mut ids, move picture, VIDEO_TOKEN)?
 }
 
-priv fn samples_of_checked_sound(file: [u8], param: str) -> Vec<f32> fails { hagel.Refusal } {
+priv fn decode_wav_or_flac(file: [u8], param: str) -> Vec<f32> fails { hagel.Refusal } {
     let max_seconds = embeddinggemma_2.parts.MAX_SOUND_SECONDS
     hagel.read_sound(file, max_seconds, max_seconds) catch { hagel.SoundError { message } => fail hagel.Refusal.new(message, param) }
 }
 
-pub fn embed_with_media(model_file: [u8], model: hagel.Model, ids: [u32], move pictures: Vec<Picture>, move sound: Option<Sound>, should_stop: () -> bool) -> Option<Vec<f32>> needs { std.tasks.Tasks } fails { hagel.Refusal } {
+pub fn embed_with_media_unless_stopped(model_file: [u8], model: hagel.Model, ids: [u32], move pictures: Vec<Picture>, move sound: Option<Sound>, should_stop: () -> bool) -> Option<Vec<f32>> needs { std.tasks.Tasks } fails { hagel.Refusal } {
     let decoded_sound: Option<Sound> = if move sound is .Some(encoded) {
         if should_stop() { return .None }
-        if encoded.samples.is_empty() { encoded.samples = samples_of_checked_sound(encoded.file, encoded.param)? }
+        if encoded.samples.is_empty() { encoded.samples = decode_wav_or_flac(encoded.file, encoded.param)? }
         encoded.file = []
         .Some(move encoded)
     } else { .None }
@@ -355,13 +356,13 @@ priv fn refuse_media_as_text(model: hagel.Model, text: str) fails { hagel.Refusa
     }
 }
 
-priv const ANSWER_FRAME_BYTES: u64 = 200
-priv const EMBEDDING_FRAME_BYTES: u64 = 60
-priv const MAX_BYTES_PER_JSON_FLOAT: u64 = 13
+priv const JSON_BYTES_AROUND_ANSWER: u64 = 200
+priv const JSON_BYTES_AROUND_EMBEDDING: u64 = 60
+priv const RESERVED_BYTES_PER_JSON_FLOAT: u64 = 13
 
 pub fn max_answer_bytes(embedding_count: u64, dimensions: u64, as_base64: bool) -> u64 {
     let base64_bytes = dimensions * BYTES_PER_F32 * 4 / 3 + 4
-    ANSWER_FRAME_BYTES + embedding_count * (EMBEDDING_FRAME_BYTES + if as_base64 { base64_bytes } else { dimensions * MAX_BYTES_PER_JSON_FLOAT })
+    JSON_BYTES_AROUND_ANSWER + embedding_count * (JSON_BYTES_AROUND_EMBEDDING + if as_base64 { base64_bytes } else { dimensions * RESERVED_BYTES_PER_JSON_FLOAT })
 }
 
 priv fn is_known_field(field: std.json.Field) -> bool {
@@ -378,26 +379,28 @@ pub fn answer(model_file: [u8], model: hagel.Model, tokenizer: Tokenizer, body: 
         }
         hagel.Refusal { message, param } => {
             facts.refusal_message = message.clone()
-            return hagel.error_response(if param == "model" { 404 } else if param == "" { 499 } else { 400 }, hagel.Refusal.new(message, param))
+            let caller_hung_up = param == ""
+            return hagel.error_response(if param == "model" { 404 } else if caller_hung_up { 499 } else { 400 }, hagel.Refusal.new(message, param))
         }
         std.json.Bad { .. } => {
             facts.refusal_message = "the body is not the JSON this call takes"
             return hagel.error_response(400, hagel.Refusal.new(facts.refusal_message, "body"))
         }
     }
-    facts.count_request(request)
+    facts.record_request(request)
     let answer_bytes = max_answer_bytes(request.inputs.len(), request.dimensions, request.as_base64)
-    let film_reserved_the_answer = request.film_decode_pixels > 0
+    let film_reserved_the_answer = request.total_film_decode_pixels > 0
     if !film_reserved_the_answer && !try_reserve_answer(answer_bytes) { return hagel.overloaded_response() }
     let json = std.text.Builder.with_capacity(answer_bytes)
     json.push_str("{\"object\":\"list\",\"data\":[")
     let has_media = !request.pictures.is_empty() || request.sound is .Some(_)
     for i in 0..request.inputs.len() {
         let embedding_or_stopped = if !has_media { embed_unless_stopped(model_file, model, request.inputs[i], should_stop) } else {
-            embed_with_media(model_file, model, request.inputs[i], std.mem.replace(mut request.pictures, []), std.mem.replace(mut request.sound, .None), should_stop) catch {
+            embed_with_media_unless_stopped(model_file, model, request.inputs[i], std.mem.replace(mut request.pictures, []), std.mem.replace(mut request.sound, .None), should_stop) catch {
                 hagel.Refusal { message, param } => {
                     facts = CallFacts { refusal_message: message.clone(), unknown_fields: facts.unknown_fields.clone() }
-                    return hagel.error_response(if param == "" { 499 } else { 400 }, hagel.Refusal.new(message, param))
+                    let caller_hung_up = param == ""
+                    return hagel.error_response(if caller_hung_up { 499 } else { 400 }, hagel.Refusal.new(message, param))
                 }
             }
         }
@@ -407,7 +410,7 @@ pub fn answer(model_file: [u8], model: hagel.Model, tokenizer: Tokenizer, body: 
         }
         if i > 0 { json.push_str(",") }
         json.push_str("{\"object\":\"embedding\",\"index\":$i,\"embedding\":")
-        push_unit_length_json(mut json, embedding[0..request.dimensions], request.as_base64)
+        push_embedding_at_unit_length(mut json, embedding[0..request.dimensions], request.as_base64)
         json.push_str("}")
     }
     json.push_str("],\"model\":\"$NAME\",\"usage\":{\"prompt_tokens\":${facts.total_tokens},\"total_tokens\":${facts.total_tokens}}}")
@@ -415,7 +418,7 @@ pub fn answer(model_file: [u8], model: hagel.Model, tokenizer: Tokenizer, body: 
     http.Response.text(200, json.finish()).with_content_type("application/json")
 }
 
-priv fn CallFacts.count_request(mut facts: CallFacts, request: EmbeddingRequest) {
+priv fn CallFacts.record_request(mut facts: CallFacts, request: EmbeddingRequest) {
     facts.text_count = request.text_count()
     facts.picture_count = request.pictures.count({ picture => picture.token_budget == PICTURE_TOKEN_BUDGET })
     facts.sound_count = if request.sound is .Some(_) { 1 } else { 0 }
@@ -426,7 +429,7 @@ priv fn CallFacts.count_request(mut facts: CallFacts, request: EmbeddingRequest)
     for ids in request.inputs { facts.longest_input_tokens = std.num.max(facts.longest_input_tokens, ids.len()) }
 }
 
-priv fn push_unit_length_json(mut json: std.text.Builder, values: [f32], as_base64: bool) {
+priv fn push_embedding_at_unit_length(mut json: std.text.Builder, values: [f32], as_base64: bool) {
     let length = hagel.dot(values, values).sqrt()
     if as_base64 {
         let little_endian: Vec<u8> = Vec.with_capacity(values.len() * BYTES_PER_F32)
@@ -446,7 +449,7 @@ priv fn push_unit_length_json(mut json: std.text.Builder, values: [f32], as_base
     json.push_str("]")
 }
 
-priv fn answer_with_addresses(model_file: [u8], model: hagel.Model, tokenizer: Tokenizer, http_request: http.Request, call: hagel.Call, mut facts: CallFacts, ffmpeg_path: str, fetch_config: hagel.FetchConfig, media_root: str, media_folder_fd: i32, traffic_lock: std.sync.Mutex<hagel.Traffic>, calls_fetching: std.sync.Mutex<u64>) -> http.Response needs { std.tasks.Tasks, hagel.Decoder, LocalHost, hagel.LocalIO, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
+priv fn answer_allowing_addresses(model_file: [u8], model: hagel.Model, tokenizer: Tokenizer, http_request: http.Request, call: hagel.Call, mut facts: CallFacts, ffmpeg_path: str, fetch_config: hagel.FetchConfig, media_root: str, media_folder_fd: i32, traffic_lock: std.sync.Mutex<hagel.Traffic>, calls_fetching: std.sync.Mutex<u64>) -> http.Response needs { std.tasks.Tasks, hagel.Decoder, LocalHost, hagel.LocalIO, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
     provide { hagel.MediaSource.Fetch(fetch_config, traffic_lock, calls_fetching) } {
         provide { hagel.MediaSource.Local(media_root, media_folder_fd, traffic_lock) } {
             let addresses_allowed = true
@@ -457,22 +460,23 @@ priv fn answer_with_addresses(model_file: [u8], model: hagel.Model, tokenizer: T
 
 pub fn max_calls_fetching(worker_count: u64) -> u64 { std.num.min(4u64, std.num.max(2u64, worker_count) - 1) }
 
-priv fn dispose_counter(move counter: std.sync.Mutex<u64>) { let _ = std.sync.Mutex.into_inner(move counter) }
+priv fn drop_counter(move counter: std.sync.Mutex<u64>) { let _ = std.sync.Mutex.into_inner(move counter) }
 
 pub layer EmbeddingHandler(model: hagel.Model, tokenizer: Tokenizer, ffmpeg_path: str, media_root: str, media_folder_fd: i32, fetch_config: hagel.FetchConfig): hagel.CallHandler needs { std.tasks.Tasks, hagel.Decoder, LocalHost, hagel.LocalIO, hagel.MediaSource, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
     let calls_fetching: std.sync.Mutex<u64> = std.sync.Mutex.new(0u64)
-    defer dispose_counter(move calls_fetching)
+    defer drop_counter(move calls_fetching)
     fn answer(model_file: [u8], _path: str, req: http.Request, call: hagel.Call) -> hagel.CallResult {
         let facts = CallFacts {}
         let response = if media_folder_fd < 0 && fetch_config.allowed_hosts == "" {
             embeddinggemma_2.answer(model_file, model, tokenizer, req.body_bytes(), mut facts, { bytes => call.try_reserve_answer(bytes) }, { => call.should_stop() }, ffmpeg_path)
         } else {
-            answer_with_addresses(model_file, model, tokenizer, req, call, mut facts, ffmpeg_path, fetch_config, media_root, media_folder_fd, call.shared_traffic_lock(), calls_fetching)
+            answer_allowing_addresses(model_file, model, tokenizer, req, call, mut facts, ffmpeg_path, fetch_config, media_root, media_folder_fd, call.shared_traffic_lock(), calls_fetching)
         }
         hagel.CallResult { response: move response, counter_increments: [facts.total_tokens, facts.text_count, facts.picture_count], comma_led_log_json: facts.comma_led_log_json(), logged_error: facts.refusal_message.clone() }
     }
 }
 
+// The memory limit in deploy.yaml.
 priv const SERVER_BYTES_BESIDE_FFMPEG: u64 = 2300 << 20
 
 pub fn serve(free_maps: std.sync.Mutex<Vec<std.ReadMap>>, model_range: ModelRange, model: hagel.Model, tokenizer: Tokenizer) -> u8 needs { hagel.Decoder, LocalHost, hagel.LocalIO, hagel.MediaSource, std.sys.Host, tls.Tls, std.os.Libc, hagel.LingerOption, http.SseHub, http.PipeLane, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {

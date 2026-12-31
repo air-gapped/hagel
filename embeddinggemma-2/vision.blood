@@ -125,10 +125,10 @@ pub fn picture_token_rows(model_file: [u8], model: hagel.Model, rgb: [u8], grid:
         q: Vec.filled(patch_count * VISION_WIDTH, 0.0f32), k: Vec.filled(patch_count * VISION_WIDTH, 0.0f32), v: Vec.filled(patch_count * VISION_WIDTH, 0.0f32),
         up: Vec.filled(patch_count * VISION_FEED_FORWARD_WIDTH, 0.0f32), gate: Vec.filled(patch_count * VISION_FEED_FORWARD_WIDTH, 0.0f32)
     }
-    let axis_angles = hagel.rotation_angles(std.num.max(patches_across, patches_down), VISION_AXIS_WIDTH, VISION_ROTARY_BASE)
+    let axis_cosines_and_sines = hagel.rotary_cosines_and_sines(std.num.max(patches_across, patches_down), VISION_AXIS_WIDTH, VISION_ROTARY_BASE)
     for layer_index in 0..VISION_LAYER_COUNT {
         if should_stop() { return .None }
-        add_vision_attention(model_file, model, layer_index, axis_angles, patches_across, mut hidden, mut scratch)
+        add_vision_attention(model_file, model, layer_index, axis_cosines_and_sines, patches_across, mut hidden, mut scratch)
         add_vision_feed_forward(model_file, model, layer_index, mut hidden, mut scratch)
     }
     let token_count = across * down
@@ -139,7 +139,7 @@ pub fn picture_token_rows(model_file: [u8], model: hagel.Model, rgb: [u8], grid:
     .Some(token_rows)
 }
 
-priv fn add_vision_attention(model_file: [u8], model: hagel.Model, layer_index: u64, axis_angles: [f32], patches_across: u64, mut hidden: [f32], mut scratch: VisionScratch) needs { std.tasks.Tasks } {
+priv fn add_vision_attention(model_file: [u8], model: hagel.Model, layer_index: u64, axis_cosines_and_sines: [f32], patches_across: u64, mut hidden: [f32], mut scratch: VisionScratch) needs { std.tasks.Tasks } {
     let patch_count = hidden.len() / VISION_WIDTH
     hagel.copy_to(mut scratch.branch, hidden)
     hagel.rms_norm(mut scratch.branch, VISION_WIDTH, vision_numbers(model, model_file, layer_index, "ln1"))
@@ -149,8 +149,8 @@ priv fn add_vision_attention(model_file: [u8], model: hagel.Model, layer_index: 
     hagel.rms_norm(mut scratch.q, VISION_HEAD_WIDTH, vision_numbers(model, model_file, layer_index, "attn_q_norm"))
     hagel.rms_norm(mut scratch.k, VISION_HEAD_WIDTH, vision_numbers(model, model_file, layer_index, "attn_k_norm"))
     hagel.rms_norm(mut scratch.v, VISION_HEAD_WIDTH, [])
-    rotate_half_by_column_half_by_row(mut scratch.q, axis_angles, patches_across)
-    rotate_half_by_column_half_by_row(mut scratch.k, axis_angles, patches_across)
+    rotate_half_by_column_half_by_row(mut scratch.q, axis_cosines_and_sines, patches_across)
+    rotate_half_by_column_half_by_row(mut scratch.k, axis_cosines_and_sines, patches_across)
     hagel.attend(scratch.q, scratch.k, scratch.v, patch_count, VISION_HEADS, VISION_HEADS, VISION_HEAD_WIDTH, patch_count, mut scratch.branch)
     let projected = scratch.q.items.slice_mut(0, patch_count * VISION_WIDTH)
     hagel.multiply_matrix(model_file, vision_tensor(model, layer_index, "attn_out"), scratch.branch, patch_count, mut scratch.multiply_scratch, mut projected)
@@ -181,11 +181,11 @@ priv fn average_patches_per_token(hidden: [f32], tokens_across: u64, patches_acr
     averaged
 }
 
-priv fn rotate_half_by_column_half_by_row(mut heads: [f32], axis_angles: [f32], patches_across: u64) {
+priv fn rotate_half_by_column_half_by_row(mut heads: [f32], axis_cosines_and_sines: [f32], patches_across: u64) {
     for half_head in 0..heads.len() / VISION_AXIS_WIDTH {
         let patch = half_head / (2 * VISION_HEADS)
         let position = if half_head % 2 == 0 { patch % patches_across } else { patch / patches_across }
-        hagel.rotate(mut heads[half_head * VISION_AXIS_WIDTH..(half_head + 1) * VISION_AXIS_WIDTH], axis_angles[position * VISION_AXIS_WIDTH..(position + 1) * VISION_AXIS_WIDTH])
+        hagel.rotate(mut heads[half_head * VISION_AXIS_WIDTH..(half_head + 1) * VISION_AXIS_WIDTH], axis_cosines_and_sines[position * VISION_AXIS_WIDTH..(position + 1) * VISION_AXIS_WIDTH])
     }
 }
 

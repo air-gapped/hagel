@@ -153,7 +153,7 @@ test "video stops between vision layers when the caller hangs up" {
         let body = message([test_video("$TEST_VIDEO_URL$frame,$frame")])
         let request = read_request(model_file, model, tokenizer, body, { => false }, "", { _ => true })?
         let stop_checks = 0u64
-        let result = embed_with_media(model_file, model, request.inputs[0], std.mem.replace(mut request.pictures, []), .None, { =>
+        let result = embed_with_media_unless_stopped(model_file, model, request.inputs[0], std.mem.replace(mut request.pictures, []), .None, { =>
             stop_checks += 1
             stop_checks == 4
         })?
