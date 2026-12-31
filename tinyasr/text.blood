@@ -12,6 +12,9 @@ priv const SENTENCE_MARKS: str = ".?!…។؟"
 priv const OPEN_QUOTE: u32 = 0xAB
 priv const CLOSE_QUOTE: u32 = 0xBB
 priv const APOSTROPHE: u32 = 0x27
+priv const DOTTED_SMALL_I: u32 = 0x69
+priv const FIRST_GEORGIAN_LETTER: u32 = 0x10D0
+priv const LAST_GEORGIAN_LETTER: u32 = 0x10FF
 priv const FIRST_CJK: u32 = 0x2E80
 priv const FIRST_KHMER: u32 = 0x1780
 priv const LAST_KHMER: u32 = 0x17FF
@@ -252,15 +255,21 @@ pub fn without_apostrophe_after_sentence(word: str, lang: tinyasr.langs.Lang) ->
     "$before_marks${marks[..apostrophe_at]}"
 }
 
-pub fn capitalized(word: str) -> str {
+priv fn first_letter_of_sentence(letter: u32, lang: tinyasr.langs.Lang) -> str {
+    if letter >= FIRST_GEORGIAN_LETTER && letter <= LAST_GEORGIAN_LETTER { return std.text.from_scalar(letter) }
+    if letter == DOTTED_SMALL_I && (lang.code == "tr" || lang.code == "az") { return "İ" }
+    std.text.upper(std.text.from_scalar(letter))
+}
+
+pub fn capitalized(word: str, lang: tinyasr.langs.Lang) -> str {
     let at: u64 = 0
     for scalar: u32 in word.chars() {
-        let letter = std.text.from_scalar(scalar)
+        let letter_bytes = std.text.from_scalar(scalar).len()
         if is_letter_or_digit(scalar) {
             if !is_letter(scalar) { return word.clone() }
-            return "${word[..at]}${std.text.upper(letter)}${word[at + letter.len()..]}"
+            return "${word[..at]}${first_letter_of_sentence(scalar, lang)}${word[at + letter_bytes..]}"
         }
-        at += letter.len()
+        at += letter_bytes
     }
     word.clone()
 }

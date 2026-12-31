@@ -142,7 +142,7 @@ pub fn transcribe_call(engine: Engine, model: [u8], vad: tinyasr.vad.Vad, codes:
     let speech = transcribe_pieces(engine, model, vad, samples, chances, options.language_code, pieces_at_once, call) { _start, _end, heard =>
         let count = words.len()
         for word in heard { words.push(word.clone()) }
-        if heard.len() > 0 && (count == 0 || words[count - 1].ends_sentence(language_rules)) { words[count].text = tinyasr.text.capitalized(words[count].text) }
+        if heard.len() > 0 && (count == 0 || words[count - 1].ends_sentence(language_rules)) { words[count].text = tinyasr.text.capitalized(words[count].text, language_rules) }
         if options.is_streamed { for sentence in feed.take_finished_sentences(words, language_rules) { let _ = call.try_send_event(delta_event(sentence), headers) } }
     }
     if call.should_stop() { fail stopped_call_refusal(call) }

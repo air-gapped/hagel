@@ -22,6 +22,13 @@ test "a sentence ends once, with the mark of its own script" {
     }
 }
 
+test "a sentence begins with the capital of its own language, and in Georgian with none" {
+    for (code, heard, begun) in [
+        ("ka", "და", "და"), ("ka", "„და", "„და"), ("ka", "hello", "Hello"), ("tr", "iyi", "İyi"), ("tr", "ılık", "Ilık"), ("tr", "İyi", "İyi"), ("tr", "şu", "Şu"),
+        ("az", "«iki", "«İki"), ("az", "işıq", "İşıq"), ("sv", "i", "I"), ("ru", "она", "Она"), ("hr", "ǆep", "Ǆep"), ("sv", "3i", "3i"),
+    ] { assert tinyasr.text.capitalized(heard, tinyasr.langs.Lang.new(code)) == begun }
+}
+
 test "a long pause in Thai ends a sentence without a mark, for the stream and the subtitles" {
     provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
         let file = std.sys.Fs.open("models/tinyasr.gguf", .Read)?
