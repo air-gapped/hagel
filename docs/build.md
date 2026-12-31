@@ -90,7 +90,7 @@ Install [gitleaks](https://github.com/gitleaks/gitleaks), and write a file with 
 sh scripts/hooks.sh install ~/names.txt
 ```
 
-They look for secrets and for those names, build every program and run the quick tests. `main` moves only to a commit that has passed. After a rebase, let them look again:
+They look for secrets and for those names, build every program and run the quick tests that your change can touch. `main` moves only to a commit that has passed. After a rebase, let them look again:
 
 ```sh
 sh scripts/hooks.sh check
