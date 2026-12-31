@@ -1,6 +1,6 @@
 namespace embeddinggemma_2
 
-layer VideoDecoder = { hagel.DecoderHost, hagel.Ffmpeg, LocalHost, LocalIO, hagel.RefuseMedia }
+layer VideoDecoder = { hagel.DecoderHost, hagel.Decoder.Ffmpeg, LocalHost, LocalIO, hagel.MediaSource.Refuse }
 
 fn video_timeout(param: str, ffmpeg_exceeded: bool = false) -> hagel.MediaError {
     let message = if ffmpeg_exceeded { "ffmpeg exceeded 30 seconds, 15 CPU seconds or its memory limit" } else { "video processing exceeded 90 seconds" }

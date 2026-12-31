@@ -41,7 +41,7 @@ pub shareable service Decoder {
 
 pub fn max_films_at_once(workers: u64) -> u64 { std.num.min(2u64, std.num.max(2u64, workers) - 1) }
 
-pub layer Ffmpeg: Decoder needs { DecoderHost } {
+pub layer Decoder.Ffmpeg: Decoder needs { DecoderHost } {
     let films_open: std.sync.Mutex<u64> = std.sync.Mutex.new(0u64)
     defer drop_counter(move films_open)
     fn try_begin_film(mut child: FfmpegChild, workers: u64) -> bool {

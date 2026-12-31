@@ -418,9 +418,9 @@ fn answer(b: [u8], m: hagel.Model, t: Tokens, body: [u8], mut facts: Facts, room
     http.Response.text(200, out.finish()).with_content_type("application/json")
 }
 
-fn routed(b: [u8], m: hagel.Model, t: Tokens, req: http.Request, call: hagel.Call, mut facts: Facts, ffmpeg: str, settings: hagel.FetchSettings, root: str, folder: i32, traffic_lock: std.sync.Mutex<hagel.Traffic>, slots: std.sync.Mutex<u64>) -> http.Response needs { std.tasks.Tasks, hagel.Decoder, LocalHost, hagel.LocalIO, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
-    provide { hagel.FetchMedia(settings, traffic_lock, slots) } {
-        provide { hagel.LocalMedia(root, folder, traffic_lock) } {
+fn routed(b: [u8], m: hagel.Model, t: Tokens, req: http.Request, call: hagel.Call, mut facts: Facts, ffmpeg: str, settings: hagel.FetchConfig, root: str, folder: i32, traffic_lock: std.sync.Mutex<hagel.Traffic>, slots: std.sync.Mutex<u64>) -> http.Response needs { std.tasks.Tasks, hagel.Decoder, LocalHost, hagel.LocalIO, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
+    provide { hagel.MediaSource.Fetch(settings, traffic_lock, slots) } {
+        provide { hagel.MediaSource.Local(root, folder, traffic_lock) } {
             answer(b, m, t, req.body_bytes(), mut facts, { bytes => call.try_reserve_answer(bytes) }, { => call.should_stop() }, ffmpeg, true)
         }
     }
@@ -431,7 +431,7 @@ fn fetch_places(workers: u64) -> u64 { std.num.min(4u64, std.num.max(2u64, worke
 fn close_slots(move slots: std.sync.Mutex<u64>) { let _ = std.sync.Mutex.into_inner(move slots) }
 
 /// The opened model and tokenizer are shared. Each worker is lent its own mapping.
-layer Embeddings(m: hagel.Model, t: Tokens, ffmpeg: str, root: str, folder: i32, settings: hagel.FetchSettings): hagel.CallHandler needs { std.tasks.Tasks, hagel.Decoder, LocalHost, hagel.LocalIO, hagel.MediaSource, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
+layer Embeddings(m: hagel.Model, t: Tokens, ffmpeg: str, root: str, folder: i32, settings: hagel.FetchConfig): hagel.CallHandler needs { std.tasks.Tasks, hagel.Decoder, LocalHost, hagel.LocalIO, hagel.MediaSource, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
     let slots: std.sync.Mutex<u64> = std.sync.Mutex.new(0u64)
     defer close_slots(move slots)
     fn answer(b: [u8], _path: str, req: http.Request, call: hagel.Call) -> hagel.CallResult {
@@ -467,7 +467,7 @@ fn serve(free: std.sync.Mutex<Vec<std.ReadMap>>, place: Place, m: hagel.Model, t
         return 2
     }
     defer { if folder >= 0 { LocalHost.close(folder) } }
-    let settings = if media { hagel.FetchSettings.from_env() } else { hagel.FetchSettings {} }
+    let settings = if media { hagel.FetchConfig.from_env() } else { hagel.FetchConfig {} }
     settings.max_calls_fetching = fetch_places(std.tasks.Tasks.width())
     provide { Embeddings(m, t, ffmpeg, root, folder, settings), EmbeddingKinds(media) } {
         hagel.serve_until_stopped(free, place.from, place.to, info)?

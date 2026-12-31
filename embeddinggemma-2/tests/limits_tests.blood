@@ -27,7 +27,7 @@ fn host(limits: hagel.Limits, started: std.sync.Channel<http.ServerHandle>) need
         .Err(.Full { item }) => item.release()
         .Err(.Closed { item }) => item.release()
     }
-    provide { http.SseHub.None, http.PipeLane.None, tls.Disabled, Embeddings(m, t, "", "", -1, hagel.FetchSettings {}), EmbeddingKinds(false) } { hagel.run_server(move server, signals, pool, free, 0, size, info, meters, traffic_lock, 2)? }
+    provide { http.SseHub.None, http.PipeLane.None, tls.Disabled, Embeddings(m, t, "", "", -1, hagel.FetchConfig {}), EmbeddingKinds(false) } { hagel.run_server(move server, signals, pool, free, 0, size, info, meters, traffic_lock, 2)? }
 }
 
 /// Runs the caller's part once the server stands, and stops the server after it.

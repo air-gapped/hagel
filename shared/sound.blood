@@ -275,7 +275,7 @@ pub fn decode_sound(file: [u8], ffmpeg_path: str, max_seconds: u64, max_expanded
 }
 
 test "the sound pipe counts decoded samples and accepts a film soundtrack" {
-    provide { std.sys.Host, std.tasks.PoolTasks, DecoderHost, Ffmpeg } {
+    provide { std.sys.Host, std.tasks.PoolTasks, DecoderHost, Decoder.Ffmpeg } {
         let path = std.sys.Env.var("HAGEL_FFMPEG") ?? return
         let root = "known/kinds/sound"
         if !std.sys.Fs.exists("$root/mp3.mp3")? { return }
@@ -302,7 +302,7 @@ test "the sound pipe counts decoded samples and accepts a film soundtrack" {
 }
 
 test "native sound never opens the configured decoder" {
-    provide { std.sys.Host, std.tasks.PoolTasks, DecoderHost, Ffmpeg } {
+    provide { std.sys.Host, std.tasks.PoolTasks, DecoderHost, Decoder.Ffmpeg } {
         for name in ["first.wav", "noise.flac"] {
             let file = std.sys.Fs.read("embeddinggemma-2/tests/sound/$name")?
             assert decode_sound(file, "/missing", 3, std.u64.MAX, { => false })? == read_sound(file, 3, 3)?

@@ -72,14 +72,14 @@ test "fetch refuses a trusted certificate made out to another address" {
     provide { std.sys.Host, std.tasks.PoolTasks, tls.awslc.Sys, tls.awslc.Live } { with_origins(.WrongName)? }
 }
 
-fn check_every_reply(plain: str, secure: str, standard_settings: FetchSettings, settings_with_other_root: FetchSettings, traffic_lock: std.sync.Mutex<Traffic>, calls_fetching: std.sync.Mutex<u64>) needs { std.sys.Host, tls.Tls, std.test.Asserts } fails { MediaError } {
+fn check_every_reply(plain: str, secure: str, standard_settings: FetchConfig, settings_with_other_root: FetchConfig, traffic_lock: std.sync.Mutex<Traffic>, calls_fetching: std.sync.Mutex<u64>) needs { std.sys.Host, tls.Tls, std.test.Asserts } fails { MediaError } {
     let settings = standard_settings.clone()
-    provide { FetchMedia(FetchSettings {}, traffic_lock, calls_fetching) } {
+    provide { MediaSource.Fetch(FetchConfig {}, traffic_lock, calls_fetching) } {
         let .Err(refusal) = try MediaSource.open("$plain/whole", "film", { => false }) else { assert false; return }
         assert refusal.status == 400 && refusal.message.contains("HAGEL_MEDIA_HOSTS")
     }
-    provide { FetchMedia(settings_with_other_root, traffic_lock, calls_fetching) } { assert_refused("$secure/whole", 502) }
-    provide { FetchMedia(settings, traffic_lock, calls_fetching) } {
+    provide { MediaSource.Fetch(settings_with_other_root, traffic_lock, calls_fetching) } { assert_refused("$secure/whole", 502) }
+    provide { MediaSource.Fetch(settings, traffic_lock, calls_fetching) } {
         for origin in [plain.clone(), secure.clone()] {
             let media = MediaSource.open("$origin/signed?key=a%2Fb&x=1+x", "film", { => false })?
             assert media.size == 2_147_483_648
@@ -124,25 +124,25 @@ fn check_every_reply(plain: str, secure: str, standard_settings: FetchSettings, 
     }
     assert traffic_lock.with({ mut traffic => traffic.total_bytes }) == 0
     traffic_lock.with({ mut traffic => traffic.total_bytes = traffic.limits.max_all_calls_bytes })
-    provide { FetchMedia(settings, traffic_lock, calls_fetching) } { assert_refused("$plain/whole", 503) }
+    provide { MediaSource.Fetch(settings, traffic_lock, calls_fetching) } { assert_refused("$plain/whole", 503) }
     traffic_lock.with({ mut traffic => traffic.total_bytes = 0 })
     settings.total_timeout_ms = 500
-    provide { FetchMedia(settings, traffic_lock, calls_fetching) } { assert_refused("$plain/wait3", 504) }
+    provide { MediaSource.Fetch(settings, traffic_lock, calls_fetching) } { assert_refused("$plain/wait3", 504) }
     settings.total_timeout_ms = 1600
     settings.idle_timeout_ms = 1200
-    provide { FetchMedia(settings, traffic_lock, calls_fetching) } { assert_refused("$plain/idle", 504) }
-    provide { FetchMedia(settings, traffic_lock, calls_fetching) } { assert_refused("$plain/drip", 504) }
+    provide { MediaSource.Fetch(settings, traffic_lock, calls_fetching) } { assert_refused("$plain/idle", 504) }
+    provide { MediaSource.Fetch(settings, traffic_lock, calls_fetching) } { assert_refused("$plain/drip", 504) }
 }
 
-fn check_wrong_name(address: str, settings: FetchSettings, traffic_lock: std.sync.Mutex<Traffic>, calls_fetching: std.sync.Mutex<u64>) needs { std.sys.Host, tls.Tls, std.test.Asserts } {
-    provide { FetchMedia(settings, traffic_lock, calls_fetching) } { assert_refused(address, 502) }
+fn check_wrong_name(address: str, settings: FetchConfig, traffic_lock: std.sync.Mutex<Traffic>, calls_fetching: std.sync.Mutex<u64>) needs { std.sys.Host, tls.Tls, std.test.Asserts } {
+    provide { MediaSource.Fetch(settings, traffic_lock, calls_fetching) } { assert_refused(address, 502) }
 }
 
-test "fetch admits a few of forty concurrent calls and returns the calls_fetching" {
+test "fetch admits four of forty concurrent calls and lets the next ones in" {
     provide { std.sys.Host, std.tasks.PoolTasks, tls.awslc.Sys, tls.awslc.Live } { with_origins(.Forty)? }
 }
 
-fn check_forty_calls(plain: str, settings: FetchSettings, traffic_lock: std.sync.Mutex<Traffic>, calls_fetching: std.sync.Mutex<u64>) needs { std.sys.Host, tls.Tls, std.test.Asserts, std.tasks.Tasks } {
+fn check_forty_calls(plain: str, settings: FetchConfig, traffic_lock: std.sync.Mutex<Traffic>, calls_fetching: std.sync.Mutex<u64>) needs { std.sys.Host, tls.Tls, std.test.Asserts, std.tasks.Tasks } {
     let statuses = std.tasks.for_n_bounded(40, 40, { _ =>
         status_of_busy_call(plain, settings, traffic_lock, calls_fetching)
     })
@@ -152,8 +152,8 @@ fn check_forty_calls(plain: str, settings: FetchSettings, traffic_lock: std.sync
     assert calls_fetching.with({ mut n => n }) == 0
 }
 
-fn status_of_busy_call(plain: str, settings: FetchSettings, traffic_lock: std.sync.Mutex<Traffic>, calls_fetching: std.sync.Mutex<u64>) -> u16 needs { std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
-    provide { FetchMedia(settings, traffic_lock, calls_fetching) } {
+fn status_of_busy_call(plain: str, settings: FetchConfig, traffic_lock: std.sync.Mutex<Traffic>, calls_fetching: std.sync.Mutex<u64>) -> u16 needs { std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
+    provide { MediaSource.Fetch(settings, traffic_lock, calls_fetching) } {
         match try MediaSource.open("$plain/busy", "film", { => false }) {
             .Ok(media) => { MediaSource.close(media); 200u16 }
             .Err(refusal) => refusal.status
@@ -163,19 +163,19 @@ fn status_of_busy_call(plain: str, settings: FetchSettings, traffic_lock: std.sy
 
 test "fetch requires roots at startup only for HTTPS, even in a scratch image" {
     provide { std.sys.Env.Test, std.sys.TlsRoots.Empty, std.sys.Process.Test, std.sys.MemFs(), std.sys.Stdio.Capture } {
-        assert FetchSettings.from_env().allowed_hosts == ""
+        assert FetchConfig.from_env().allowed_hosts == ""
         std.sys.Env.Test.set("HAGEL_MEDIA_HOSTS", "http://store")
-        assert FetchSettings.from_env().allowed_hosts == "http://store"
+        assert FetchConfig.from_env().allowed_hosts == "http://store"
         assert std.sys.Stdio.Capture.stderr_text()? == ""
         std.sys.Env.Test.set("HAGEL_MEDIA_HOSTS", "http://store,bucket")
-        assert FetchSettings.from_env().allowed_hosts == ""
+        assert FetchConfig.from_env().allowed_hosts == ""
         assert std.sys.Stdio.Capture.stderr_text()?.contains("HAGEL_MEDIA_CA")
         std.sys.Fs.write("/empty", b"")?
         std.sys.Fs.write("/broken", b"not a PEM")?
         for key in ["SSL_CERT_FILE", "HAGEL_MEDIA_CA"] {
             for empty in ["/empty", "/broken", "/no-such-ca.pem"] {
                 std.sys.Env.Test.set(key, empty)
-                assert FetchSettings.from_env().allowed_hosts == ""
+                assert FetchConfig.from_env().allowed_hosts == ""
                 assert std.sys.Stdio.Capture.stderr_text()?.contains(key)
             }
         }
@@ -187,13 +187,13 @@ test "fetch walks a 2 GiB object with one reusable MiB" {
     provide { std.sys.Host, std.tasks.PoolTasks, tls.awslc.Sys, tls.awslc.Live } { with_origins(.Walk)? }
 }
 
-fn walk_object(plain: str, settings: FetchSettings, traffic_lock: std.sync.Mutex<Traffic>, calls_fetching: std.sync.Mutex<u64>)
+fn walk_object(plain: str, settings: FetchConfig, traffic_lock: std.sync.Mutex<Traffic>, calls_fetching: std.sync.Mutex<u64>)
     needs { std.sys.Host, tls.Tls, std.test.Asserts } fails { MediaError, std.sys.IoError, std.Malformed } {
     let mebibyte = 1_048_576u64
     let piece = std.bytes.Bytes.zeroed(mebibyte)
     // Each call can fetch at most 64 MiB. Walk all bytes across 32 calls.
     for window in 0..32 {
-        provide { FetchMedia(settings, traffic_lock, calls_fetching) } {
+        provide { MediaSource.Fetch(settings, traffic_lock, calls_fetching) } {
             let media = MediaSource.open("$plain/object", "film", { => false })?
             assert media.size == 2048 * mebibyte
             for i in 0..64 {

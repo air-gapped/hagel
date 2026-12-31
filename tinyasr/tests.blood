@@ -33,16 +33,16 @@ test "long gaps are split on the second pass as well" {
 }
 
 test "unheard speech in the last part of a recording" {
-    provide { hagel.DecoderHost, hagel.Ffmpeg, std.sys.Host, std.tasks.PoolTasks } { recordings([], "tinyasr/speech/pt.flac")? }
+    provide { hagel.DecoderHost, hagel.Decoder.Ffmpeg, std.sys.Host, std.tasks.PoolTasks } { recordings([], "tinyasr/speech/pt.flac")? }
 }
 
 test "silence gives empty text" {
-    provide { hagel.DecoderHost, hagel.Ffmpeg, std.sys.Host, std.tasks.PoolTasks } { recordings([("silence","")])? }
+    provide { hagel.DecoderHost, hagel.Decoder.Ffmpeg, std.sys.Host, std.tasks.PoolTasks } { recordings([("silence","")])? }
 }
 
 @tag("slow")
 test "FLEURS first words, times and subtitles across languages" {
-    provide { hagel.DecoderHost, hagel.Ffmpeg, std.sys.Host, std.tasks.PoolTasks } {
+    provide { hagel.DecoderHost, hagel.Decoder.Ffmpeg, std.sys.Host, std.tasks.PoolTasks } {
         recordings([("sv.wav","De andra nomineringarna"), ("en.wav","All nouns"), ("zh.flac","这")])?
     }
 }

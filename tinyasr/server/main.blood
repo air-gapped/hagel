@@ -1,7 +1,7 @@
 namespace tinyasr
 
 pub fn main() fails { std.sys.IoError } {
-    provide { hagel.DecoderHost, hagel.Ffmpeg, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks, http.SseHub.None, http.PipeLane.None } {
+    provide { hagel.DecoderHost, hagel.Decoder.Ffmpeg, std.sys.Host, std.os.Libc, hagel.Sockets, std.tasks.PoolTasks, http.SseHub.None, http.PipeLane.None } {
         let fd = std.sys.Fs.open("/proc/self/exe", std.sys.OpenHow.Read)?
         defer std.sys.close_quiet(move fd)
         let threads = std.tasks.Tasks.width()

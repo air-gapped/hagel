@@ -1,6 +1,6 @@
 namespace hagel
 
-pub struct FetchSettings {
+pub struct FetchConfig {
     pub allowed_hosts: str = ""
     pub max_calls_fetching: u64 = 4
     trusted_roots: tls.TrustStore = tls.TrustStore.new()
@@ -8,7 +8,7 @@ pub struct FetchSettings {
     pub idle_timeout_ms: u64 = 3_000
 }
 
-pub fn FetchSettings.from_env() -> FetchSettings needs { std.sys.Env, std.sys.TlsRoots, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+pub fn FetchConfig.from_env() -> FetchConfig needs { std.sys.Env, std.sys.TlsRoots, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
     let allowed_hosts = std.sys.Env.var("HAGEL_MEDIA_HOSTS") ?? ""
     if allowed_hosts.split(",").any({ host => host.trim() != "" && !host.trim().starts_with("http://") }) {
         let certificates_setting = if std.sys.Env.var("HAGEL_MEDIA_CA") is .Some(_) { "HAGEL_MEDIA_CA" } else { "SSL_CERT_FILE" }
@@ -19,11 +19,11 @@ pub fn FetchSettings.from_env() -> FetchSettings needs { std.sys.Env, std.sys.Tl
         if trusted_roots.len() == 0 {
             std.sys.Stdio.eprintln("HTTPS media needs trusted certificates. Set $certificates_setting to a valid PEM file (HAGEL_MEDIA_CA takes precedence).")
             std.sys.Process.exit(2)
-            return FetchSettings {}
+            return FetchConfig {}
         }
-        return FetchSettings { allowed_hosts, trusted_roots }
+        return FetchConfig { allowed_hosts, trusted_roots }
     }
-    FetchSettings { allowed_hosts }
+    FetchConfig { allowed_hosts }
 }
 
 struct Destination { url: http.Url, addr: std.sys.SocketAddr, server_name: tls.ServerName }
@@ -136,7 +136,7 @@ fn charge_bytes(traffic_lock: std.sync.Mutex<Traffic>, mut charged_bytes: u64, b
 }
 
 // Pieces can outlive close in the caller's file, so they stay charged until the call ends.
-pub layer FetchMedia(settings: FetchSettings, traffic_lock: std.sync.Mutex<Traffic>, calls_fetching: std.sync.Mutex<u64>): MediaSource needs { std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
+pub layer MediaSource.Fetch(settings: FetchConfig, traffic_lock: std.sync.Mutex<Traffic>, calls_fetching: std.sync.Mutex<u64>): MediaSource needs { std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
     let state: std.sync.Mutex<CallTransfers> = start_transfers(settings)
     defer give_back_everything(move state, traffic_lock, calls_fetching)
 
@@ -166,7 +166,7 @@ pub layer FetchMedia(settings: FetchSettings, traffic_lock: std.sync.Mutex<Traff
     }
 
     fn read(media: OpenMedia, offset: u64, mut into: [u8], should_stop: || -> bool) fails { MediaError } {
-        let file = state.with({ mut transfers => take_file(mut transfers, media.id) })
+        let file = state.with({ mut transfers => remove_file(mut transfers, media.id) })
             ?? fail media_error("input", "media file is closed")
         defer state.with({ mut transfers => transfers.files.push(move file) })
         if offset > file.size || into.len() > file.size - offset { fail media_error(file.param, "read past end of media") }
@@ -182,7 +182,7 @@ pub layer FetchMedia(settings: FetchSettings, traffic_lock: std.sync.Mutex<Traff
     }
 
     fn close(media: OpenMedia) {
-        if state.with({ mut transfers => take_file(mut transfers, media.id) }) is .Some(file) {
+        if state.with({ mut transfers => remove_file(mut transfers, media.id) }) is .Some(file) {
             give_back_cached_bytes(traffic_lock, state, file.cached_bytes)
             give_back_open_file(state, calls_fetching)
         }
@@ -229,7 +229,7 @@ fn open_connection(destination: Destination, trusted_roots: tls.TrustStore, dead
     http.Socket.handshake(move handshake, deadline_ns)?
 }
 
-fn fetch_range(settings: FetchSettings, traffic_lock: std.sync.Mutex<Traffic>, state: std.sync.Mutex<CallTransfers>,
+fn fetch_range(settings: FetchConfig, traffic_lock: std.sync.Mutex<Traffic>, state: std.sync.Mutex<CallTransfers>,
     mut file: RemoteFile, offset: u64, mut into: [u8], should_stop: || -> bool)
     needs { std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { MediaError } {
@@ -251,7 +251,7 @@ fn fetch_range(settings: FetchSettings, traffic_lock: std.sync.Mutex<Traffic>, s
     }
 }
 
-fn request_range(settings: FetchSettings, traffic_lock: std.sync.Mutex<Traffic>, state: std.sync.Mutex<CallTransfers>,
+fn request_range(settings: FetchConfig, traffic_lock: std.sync.Mutex<Traffic>, state: std.sync.Mutex<CallTransfers>,
     mut file: RemoteFile, offset: u64, mut into: [u8], should_stop: || -> bool)
     needs { std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { MediaError, std.sys.IoError, tls.Error, http.BadReply, std.io.TooLong } {
@@ -379,11 +379,11 @@ fn read_reply_body(mut socket: http.Socket, framing: http.BodyFraming, deadline_
     if !is_whole_file && filled_bytes != expected_bytes { fail bad_reply }
 }
 
-fn start_transfers(settings: FetchSettings) -> std.sync.Mutex<CallTransfers> needs { std.sys.Clock } {
+fn start_transfers(settings: FetchConfig) -> std.sync.Mutex<CallTransfers> needs { std.sys.Clock } {
     std.sync.Mutex.new(CallTransfers { deadline_ns: std.sys.Clock.now() + settings.total_timeout_ms * 1_000_000 })
 }
 
-fn take_file(mut transfers: CallTransfers, id: u64) -> Option<RemoteFile> {
+fn remove_file(mut transfers: CallTransfers, id: u64) -> Option<RemoteFile> {
     let position = transfers.files.find_index({ file => file.id == id })?
     transfers.files.try_remove(position)
 }

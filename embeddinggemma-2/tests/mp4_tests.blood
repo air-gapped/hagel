@@ -270,7 +270,7 @@ fn check_failed_decoder(starts: std.sync.Mutex<u64>, b: [u8], m: hagel.Model, t:
     let facts = Facts {}
     // No memory free, or other callers' films took all the time.
     for code in [-2i32, -3] {
-        provide { FailedDecoder(starts, code), hagel.RefuseMedia } {
+        provide { FailedDecoder(starts, code), hagel.MediaSource.Refuse } {
             let r = answer(b, m, t, body, mut facts, { _ => true }, { => false }, "/ffmpeg")
             assert r.status == 503 && r.headers.contains("Retry-After: 1")
             facts = Facts {}
@@ -278,7 +278,7 @@ fn check_failed_decoder(starts: std.sync.Mutex<u64>, b: [u8], m: hagel.Model, t:
         }
     }
     assert starts.with({ mut n => n }) == 0
-    provide { FailedDecoder(starts, 0), hagel.RefuseMedia } {
+    provide { FailedDecoder(starts, 0), hagel.MediaSource.Refuse } {
         facts = Facts {}
         assert answer(b, m, t, body, mut facts, { _ => true }, { => false }, "/ffmpeg").status == 400
         assert facts.wrong.contains("could not decode")
@@ -396,7 +396,7 @@ layer EndedDecoder(code: i64): hagel.Decoder {
 }
 
 test "film listing and decoding timeouts return 504" {
-    provide { LocalHost, std.sys.Host, std.tasks.PoolTasks, hagel.RefuseMedia } {
+    provide { LocalHost, std.sys.Host, std.tasks.PoolTasks, hagel.MediaSource.Refuse } {
         let (b, m) = both()?
         let t = open_tokens(b, m)
         let bytes = std.sys.Fs.read("embeddinggemma-2/tests/video/short.mp4")?
