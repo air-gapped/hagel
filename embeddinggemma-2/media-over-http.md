@@ -44,7 +44,8 @@ Wrong parts get status 400 with `error.type` set to `invalid_request_error`. The
 | vLLM's `messages` without `input` | LiteLLM stops it on the way |
 | Bare `{"text", "image"}` as SGLang and Ollama take it | those two do not agree with each other either |
 | Sound over 30 seconds | Shorten the sound |
-| Full video files, or JPEG frames of different sizes in one video part | Send JPEG frames of one size after EXIF orientation |
+| Full video files, without `HAGEL_FFMPEG` | Send JPEG frames, or see [video](video.md) |
+| JPEG frames of different sizes in one video part | Send frames of one size after EXIF orientation |
 
 ## The standard
 

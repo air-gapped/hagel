@@ -10,14 +10,40 @@ One model, one file, one job. A hagel is a small program for Linux x86-64, writt
 | [Lupe Multilingual Reranker Small](lupe-multilingual-reranker-small/README.md) | Reranks passages for a question |
 | [TinyASR](tinyasr/README.md) | Transcribes speech in a named or detected language |
 
-## Use
+## Start
 
-Build a program, then start it and ask it something. For EmbeddingGemma 2:
+You need Linux on x86-64, a CPU with AVX2 (nearly every server since 2015) and Podman or Docker. Nothing else is fetched, and no GPU or account is needed.
 
-    dist/hagel &
+| Image | Size | Memory to give it |
+|---|---:|---:|
+| `ghcr.io/air-gapped/hagel/embeddinggemma-2:0.1` | 0.9 GB | 2300 MiB |
+| `ghcr.io/air-gapped/hagel/lupe-multilingual-reranker-small:0.1` | 0.2 GB | 1024 MiB |
+| `ghcr.io/air-gapped/hagel/tinyasr:0.1` | 1.9 GB | 1024 MiB |
+
+Start one, then ask it from another terminal.
+
+    podman run --rm --read-only --memory 2300m -p 127.0.0.1:8080:8080 ghcr.io/air-gapped/hagel/embeddinggemma-2:0.1
     curl http://127.0.0.1:8080/v1/embeddings -d '{"input": "a red boat"}'
 
-If port 8080 is busy, start with `HAGEL_LISTEN_PORT=18080 dist/hagel` and use port 18080 in the URLs. The same setting works with `dist/hagel-media`.
+    podman run --rm --read-only --memory 1024m -p 127.0.0.1:8081:8080 ghcr.io/air-gapped/hagel/lupe-multilingual-reranker-small:0.1
+    curl http://127.0.0.1:8081/v1/rerank -d '{"query": "What is the capital of Sweden?", "documents": ["Oslo is the capital of Norway.", "Stockholm is the capital of Sweden."]}'
+
+    podman run --rm --read-only --memory 1024m -p 127.0.0.1:8082:8080 ghcr.io/air-gapped/hagel/tinyasr:0.1
+    curl http://127.0.0.1:8082/v1/audio/transcriptions -F file=@speech.wav
+
+`speech.wav` is a recording of your own, WAV or FLAC. There is no login: whoever reaches the port can use the model. The commands above let only your own computer in.
+
+The images hold no FFmpeg. What that means:
+
+| Program | Works as it is | Needs [an image you build with FFmpeg](docs/ffmpeg.md) |
+|---|---|---|
+| EmbeddingGemma 2 | text, pictures, WAV, FLAC, films sent as single frames | whole films, MP3, M4A, Ogg, WebM |
+| Lupe | everything (it takes only text) | nothing |
+| TinyASR | WAV, FLAC | MP3, M4A, Ogg, WebM and the sound of MP4 films |
+
+In Kubernetes, apply the program's `deploy.yaml`. It needs no special rights and asks for four CPUs; lower that on a small cluster.
+
+To use a program you have built yourself, start it from `dist/`: `HAGEL_LISTEN_PORT=18080 dist/hagel`. Without the setting it listens on port 8080.
 
 Each program's page has its calls. Every program also answers these.
 
@@ -41,6 +67,8 @@ Each program sets its limits. See its page for the numbers. Hagel limits the byt
 When connections are full, one gives way for each new one. First to go is one with no call or answer, then one with an answer, and last one with a call still coming in or just received. Within each group, the one that has been still the longest goes first. When closing idle connections, hagel leaves calls that are waiting or being worked on alone.
 `/health` and `/metrics` are never refused for memory.
 
+Callers who send large calls slowly hold that room while they send. A handful of them can make others with large calls get 503. If you do not know your callers, put a proxy in front that limits each one.
+
 ## Settings
 
 | Setting | Default |
@@ -51,7 +79,7 @@ When connections are full, one gives way for each new one. First to go is one wi
 
 ## Log
 
-The program writes JSON lines to standard output. The `start` line gives the exact model, its sum, the limits and which settings have their default values. There is one `request` line per call, except for `/health` and `/metrics`. There are also `stop` and error lines.
+The program writes JSON lines to standard output. The `start` line gives the exact model, its sum, the limits and which settings have their default values. `calls_at_once` and `long_calls_at_once` say how many calls it works on together, and `memory_limit` gives the container's limit if there is one. There is one `request` line per call, except for `/health` and `/metrics`. There are also `stop` and error lines.
 
 A request line gives the status, times and counts for the program. It leaves out paths hagel does not know. `ms` is the time from the end of the call's upload until its answer. `wait_ms` is the part spent in the queue. `trace_id` is there when the caller sent a `traceparent`.
 
