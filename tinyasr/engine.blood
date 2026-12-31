@@ -3,7 +3,7 @@
 namespace tinyasr
 
 pub struct Word { pub text: str, pub start_seconds: f64, pub end_seconds: f64, pub joins_previous: bool }
-priv const RECOGNIZERS: u64 = 38
+priv const RECOGNIZERS: u64 = 36
 priv const BANKS_PER_RECOGNIZER: u64 = 3
 priv const QUIET_TAIL_SAMPLES: u64 = 12800
 priv const BEAM_WIDTH: u64 = 4
@@ -32,7 +32,7 @@ priv fn recognizer_tensors(file: [u8], banks: [hagel.Tensor], first: u64) -> tin
 }
 
 pub fn open_engine(file: [u8]) -> Engine fails { tinyasr.tensors.Error } {
-    let .Some(banks) = hagel.read_flat_tensors(file, "tinyasr", RECOGNIZERS * BANKS_PER_RECOGNIZER) else { fail tinyasr.tensors.Error { message: "expected a complete TinyASR GGUF with 38 recognizers" } }
+    let .Some(banks) = hagel.read_flat_tensors(file, "tinyasr", RECOGNIZERS * BANKS_PER_RECOGNIZER) else { fail tinyasr.tensors.Error { message: "expected a complete TinyASR GGUF with $RECOGNIZERS recognizers" } }
     let routes: Vec<Route> = []
     let models: Vec<tinyasr.model.Model> = []
     for recognizer in 0..RECOGNIZERS {
@@ -48,7 +48,6 @@ pub fn open_engine(file: [u8]) -> Engine fails { tinyasr.tensors.Error } {
             let code = short_language_code(model.langs[language_index].code)
             // Select the same multilingual recognizers regardless of archive order.
             if code == "en" && banks[first].name != "en-ru-uk.index" { continue }
-            if code == "bn" && banks[first].name != "gu-bn-pa-si-or-as.index" { continue }
             let seen = false
             for route in routes { if route.code == code { seen = true } }
             if !seen { routes.push(Route { code, weights_at: banks[first + 1].offset, model: recognizer, language: language_index, voice_on, voice_off }) }

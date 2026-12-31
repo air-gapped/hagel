@@ -31,6 +31,7 @@ test "the model lists each language once and stops between layers" {
             if route.code == "sv" { assert !engine.models[route.model].has_end_head() }
             if route.code == "bn" { assert engine.models[route.model].langs[0].code == "gu" }
         }
+        for i in 0..engine.models.len() { assert engine.routes.any({ route => route.model == i }) }
         for i in 0..codes.len() {
             for j in 0..i { assert codes[i] != codes[j] }
         }

@@ -20,7 +20,7 @@ Blood, the language, is pre-alpha by its own word. Its TLS is early and unaudite
 |---|---:|---:|
 | `ghcr.io/air-gapped/hagel/embeddinggemma-2:0.1` | 0.9 GB | 2300 MiB |
 | `ghcr.io/air-gapped/hagel/lupe-multilingual-reranker-small:0.1` | 0.2 GB | 1024 MiB |
-| `ghcr.io/air-gapped/hagel/tinyasr:0.1` | 1.9 GB | 1024 MiB |
+| `ghcr.io/air-gapped/hagel/tinyasr:0.1` | 1.8 GB | 1024 MiB |
 
 Start one, then ask it from another terminal. It is ready when `curl http://127.0.0.1:8080/health` answers `ok`, after a second or a few.
 All the examples use port 8080. To run several at once, change the first `8080` in `-p`, and the port in the calls.
