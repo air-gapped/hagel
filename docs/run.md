@@ -107,8 +107,6 @@ hagel says no early instead of slowing down for everybody. A 503 always has `Ret
 | The call is too large | 413 |
 | There is no room for more calls | 503, before any work |
 | The call waits too long in the queue | 503 |
-| The call comes in too slowly | 408 |
-| The caller reads the answer too slowly | the connection closes |
 
 How much each program holds:
 
@@ -118,8 +116,6 @@ How much each program holds:
 | More places for short calls | 16 | 16 | 19 |
 | Longest wait, short call | 30 s | 30 s | 30 s |
 | Longest wait, long call | 120 s | 120 s | 120 s |
-| Time to send a call | 30 s | 30 s | 60 s |
-| Connections | 256 | 256 | 45 |
 
 A call is short up to 1 KB of text for EmbeddingGemma 2, up to eight short documents for Lupe, and up to five seconds of sound for TinyASR. A call with pictures, sound or video may wait 300 seconds in EmbeddingGemma 2.
 
@@ -140,4 +136,4 @@ hagel writes JSON lines to standard output. They never hold what was sent or ans
 curl http://127.0.0.1:8080/metrics
 ```
 
-This is Prometheus text: calls by status, how long they took and waited, and how many run and wait now. Like `/health`, it answers while the model works.
+This is Prometheus text: calls by status, how long they took and waited, and how many run and wait now. Like `/health`, it answers while the model works. The queue stands there twice, also under vLLM's names (`vllm:…`), since the llm-d router looks for those.

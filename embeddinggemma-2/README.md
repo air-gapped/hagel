@@ -12,7 +12,7 @@ To keep it running, see [Run it for real](../docs/run.md).
 
 ## Embed text
 
-Send one text, or a list of them. You get one embedding for each.
+Send one text, or a list of them. You get one embedding for each. If your client sends the name of a model, it must be `embeddinggemma-2`.
 
 ```sh
 curl http://127.0.0.1:8080/v1/embeddings \
@@ -81,15 +81,22 @@ An embedding has 768 numbers. Add `"dimensions": 256` to the call for fewer: 512
 
 ## What fits in a call
 
+A call can hold many texts, and each gets its own embedding. A text that is too long is refused, not cut, so split it first.
+
 | | At most |
 |---|---|
-| One input | 8,192 tokens and 131,072 bytes of text |
-| One call | 2,048 inputs, 300,000 tokens and 20 MB |
+| One text | 8,192 tokens, about 6,000 words of English |
+| One call | 2,048 texts, together 300,000 tokens and 20 MB |
+
+A message with pictures, sound or video must be alone in its call.
+
+| | At most |
+|---|---|
 | Pictures | 8, of 25 million pixels each |
-| Sound | one, of 30 seconds, 8 to 192 kHz |
+| Sound | one, of 30 seconds |
 | Video | 32 frames; a longer list is thinned out evenly |
 
-A message with parts must be the only input in its call. Its parts share the 8,192 tokens: a picture takes up to 282, a frame up to 142, and a second of sound 25. Base64 makes files a third larger, so 20 MB holds just under 15 MB of them.
+Its parts share 8,192 tokens: a picture takes up to 282, a frame up to 142, and a second of sound 25. Base64 makes files a third larger, so 20 MB holds just under 15 MB of them.
 
 A call that asks for too much gets status 400 or 413, and the message says what to change.
 
@@ -99,12 +106,11 @@ Measured on 2026-12-31, on four performance cores of an Intel Core Ultra 9 285H.
 
 | | Time |
 |---|---:|
-| 78 queries of 14 tokens | 1 s |
-| Ten seconds of sound | 0.9 s |
-| One picture | 4 s |
 | A text of 8,000 tokens | 20 s |
+| One picture | 4 s |
+| Ten seconds of sound | 0.9 s |
 
-One core alone answers 22 such queries a second, and takes 2.5 seconds for the sound.
+With queries of 14 tokens, sent eight at a time, it answers 78 a second. One core alone answers 22 a second, and takes 2.5 seconds for the sound.
 
 ## Where it comes from
 

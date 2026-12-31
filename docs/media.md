@@ -63,8 +63,6 @@ hagel uses the file in `HAGEL_MEDIA_CA`, or else the one in `SSL_CERT_FILE`. If 
 | A sound, with FFmpeg | 64 MiB |
 | All that is fetched for one call | 64 MiB |
 | Time for one call | 30 seconds |
-| Time to connect, or without a byte | 3 seconds |
-| Calls that fetch at once | four, and fewer than the CPUs |
 
 Films need [an image with FFmpeg](ffmpeg.md). They have no size limit of their own, since hagel reads only the parts it needs. By web address a film must be MP4 or MOV with H.264 or H.265 and an index, and the server must send pieces of a file and a strong ETag. Without that, 20 MiB is the most.
 

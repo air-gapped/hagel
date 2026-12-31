@@ -29,15 +29,15 @@ Each result has its `index` in your list, counted from zero, and a `relevance_sc
 | `return_documents` | `true` gives the texts back |
 | `max_tokens_per_doc` | cuts each document, which saves time |
 
-`/rerank` and `/v2/rerank` take the same call.
+`/rerank` and `/v2/rerank` take the same call. If your client sends the name of a model, it must be `lupe-multilingual-reranker-small`.
 
 ## What fits in a call
 
 | | At most |
 |---|---|
-| One call | 1,000 documents, 131,072 tokens and 20 MB |
+| One call | 1,000 documents, together 131,072 tokens |
 | The query | 256 tokens |
-| The query and one document | 512 tokens together |
+| The query and one document | 512 tokens together, about 400 words of English |
 
 The query counts once for each document. A document that is too long loses its end, and the answer says so in `truncation`. A query that is too long gets status 400.
 

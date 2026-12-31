@@ -19,7 +19,7 @@ curl http://127.0.0.1:8080/v1/audio/transcriptions \
   -F file=@speech.wav
 ```
 
-The answer is `{"text":"…"}`.
+The answer is `{"text":"…"}`. If your client sends the name of a model, it must be `tinyasr`.
 
 ## Choose the language
 
@@ -32,7 +32,7 @@ curl http://127.0.0.1:8080/v1/audio/transcriptions \
 
 The `Content-Language` header of the answer says which language it was.
 
-If your recordings are only in a few languages, start TinyASR with `-e HAGEL_LANGUAGES=sv,en,no`. It then guesses among those, and takes the first when it hears no speech. A caller can still name any language.
+If your recordings are only in a few languages, start TinyASR with `-e HAGEL_LANGUAGES=sv,en,no`. It then guesses among those. When it hears no speech it takes the first, or `en` if you have not set this. A caller can still name any language.
 
 ## Get subtitles
 
@@ -53,6 +53,7 @@ curl http://127.0.0.1:8080/v1/audio/transcriptions \
 ```
 
 The answer has `segments` and `words`, with `start` and `end` in seconds.
+
 ## See what it missed
 
 `verbose_json` also has `unheard`: the places where TinyASR heard a voice but found no words. Listen to those yourself.
@@ -65,13 +66,7 @@ Every answer, in any format, has the sum of them in seconds in the `X-Unheard-Se
 
 ## What fits in a call
 
-| | At most |
-|---|---|
-| One recording | 30 minutes, 8 to 192 kHz |
-| One call | 25 MB |
-| Work on one call | 300 seconds, then status 400 |
-
-25 MB is about 13 minutes of WAV at 16 kHz mono, so send longer recordings as FLAC in that form. Unpacked, a FLAC file may be 192 MB.
+A recording can be 30 minutes long, and a call 25 MB. That is about 13 minutes of WAV at 16 kHz mono, so send longer recordings as FLAC in that form.
 
 TinyASR works on two calls at once, of which one can be longer than five seconds. With a single CPU it works on one. Short calls go first, but a long one never stands back for more than five seconds.
 

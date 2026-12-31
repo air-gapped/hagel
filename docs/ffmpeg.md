@@ -1,6 +1,6 @@
 # Whole films, MP3 and other formats
 
-hagel reads WAV and FLAC by itself, and films as single frames. For whole films, and for MP3, M4A, Ogg and WebM sound, build an image with FFmpeg in it. It takes a few minutes and needs the internet once.
+hagel reads WAV and FLAC by itself, and films as single frames. For whole films, and for MP3, M4A, Ogg and WebM sound, build an image with FFmpeg in it. It needs the internet once.
 
 Run the commands from the root of this repository.
 
@@ -54,7 +54,7 @@ FFmpeg needs 400 MB beside the model. When you [set a limit](run.md), make it 27
 
 ## Choose what it reads
 
-`KINDS` decides what is built in. A small FFmpeg has less that can go wrong.
+`KINDS` decides what is built in.
 
 - `mp4` reads H.264 and H.265 in MP4 and MOV.
 - `all` also reads what older cameras make: AVI, MTS, MKV, VOB, DV and more. [Containerfile.ffmpeg](../Containerfile.ffmpeg) has the list.
@@ -71,9 +71,7 @@ hagel takes one frame a second, 32 at most, as Google's own code does. A longer 
 |---|---|
 | Length | two hours |
 | Size in the call | just under 15 MB |
-| Pixels | 4096×2304, lying or upright |
 | Films at once | two calls, or one with one or two CPUs |
-| Work on one call | 90 seconds, then 504 |
 
 For a larger film, [let hagel fetch it](media.md). A large one without an index, such as a long MKV, can take too long to read and then gets 504.
 
@@ -81,7 +79,7 @@ For a larger film, [let hagel fetch it](media.md). A large one without an index,
 
 hagel starts FFmpeg anew for each piece of work, with a ceiling on memory and time. It cannot open files or reach the network. The kernel's Landlock helps with that where it is there, and the `start` line in the log says if it is.
 
-To use FFmpeg without the image, build it the same way and set `HAGEL_FFMPEG` to its full path.
+Outside the image, set `HAGEL_FFMPEG` to the full path of an FFmpeg built this way.
 
 ## Keep it up to date
 

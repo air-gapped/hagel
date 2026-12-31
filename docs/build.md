@@ -42,7 +42,7 @@ The name is that of the program's folder. [GitHub runs the same](../.github/work
    ./image.sh embeddinggemma-2 media localhost
    ```
 
-Only EmbeddingGemma 2 has a `media` build. Without that word you get the text build, which is smaller and takes only text. Leave the word out for the other programs.
+Only EmbeddingGemma 2 has a `media` build. Without that word you get the text build, which is smaller and takes only text; its image gets `-text` at the end of its name. Leave the word out for the other programs.
 
 If you have Blood and musl already, skip the first step and set `BLOOD_MUSL_SYSROOT` to the folder with musl's `include/`, `lib/` and `COPYRIGHT`.
 
@@ -84,10 +84,10 @@ scripts/films.sh make dist/films
 
 ## Before you commit
 
-Install [gitleaks](https://github.com/gitleaks/gitleaks), and write a file with the names that must never get out, one on each line. Then install the hooks:
+Install [gitleaks](https://github.com/gitleaks/gitleaks), and write a file with the names that must never get out, one on each line. Keep that file outside the repository. Then install the hooks:
 
 ```sh
-sh scripts/hooks.sh install names.txt
+sh scripts/hooks.sh install ~/names.txt
 ```
 
 They look for secrets and for those names, build every program and run the quick tests. `main` moves only to a commit that has passed. After a rebase, let them look again:
