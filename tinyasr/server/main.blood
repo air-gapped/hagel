@@ -20,14 +20,14 @@ pub fn main() fails { std.sys.IoError } {
         let model_sha256 = std.text.from_utf8_slice(program[finder_from - SHA256_HEX_BYTES..finder_from]) ?? ""
         let vad = tinyasr.vad.Vad.from_onnx(program[voice_from..voice_to]) catch {
             err => {
-                hagel.log_error(err.why)
+                hagel.log_error(err.message)
                 hagel.close_maps(move program_maps)
                 return std.sys.Process.exit(2)
             }
         }
         let engine = open_engine(program[model_from..model_to]) catch {
             err => {
-                hagel.log_error(err.why)
+                hagel.log_error(err.message)
                 hagel.close_maps(move program_maps)
                 return std.sys.Process.exit(2)
             }

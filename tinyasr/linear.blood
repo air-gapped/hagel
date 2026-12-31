@@ -546,9 +546,9 @@ pub fn Linear.inputs(linear: Linear) -> u64 {
 
 pub fn Linear.apply_into(linear: Linear, weights: [u8], input: [f32], rows: u64, mut out: [f32]) {
     match linear.weight {
-        .F32(matrix) => matrix.apply_into(weights, input, rows, linear.bias.bytes(weights), mut out)
-        .Int(matrix) => matrix.apply_into(weights, input, rows, linear.bias.bytes(weights), mut out)
-        .Byte(matrix) => matrix.apply_into(weights, input, rows, rows > 8, linear.bias.bytes(weights), mut out)
+        .F32(matrix) => matrix.apply_into(weights, input, rows, linear.bias.as_bytes(weights), mut out)
+        .Int(matrix) => matrix.apply_into(weights, input, rows, linear.bias.as_bytes(weights), mut out)
+        .Byte(matrix) => matrix.apply_into(weights, input, rows, rows > 8, linear.bias.as_bytes(weights), mut out)
     }
 }
 
@@ -566,7 +566,7 @@ pub fn Linear.apply_parallel(linear: Linear, weights: [u8], input: [f32], rows: 
     std.tasks.par_for_chunks_mut(mut out, block_rows * outputs, { block: u64, mut part_out: [f32] => {
         let part_rows = part_out.len() / outputs
         let part = input[block * block_rows * inputs..(block * block_rows + part_rows) * inputs]
-        if linear.weight is .Byte(matrix) { matrix.apply_into(weights, part, part_rows, rows > 8, linear.bias.bytes(weights), mut part_out) } else { linear.apply_into(weights, part, part_rows, mut part_out) }
+        if linear.weight is .Byte(matrix) { matrix.apply_into(weights, part, part_rows, rows > 8, linear.bias.as_bytes(weights), mut part_out) } else { linear.apply_into(weights, part, part_rows, mut part_out) }
     } })
     out
 }

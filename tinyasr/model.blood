@@ -107,10 +107,10 @@ fn Model.context_vector(model: Model, weights: [u8], context: [u32]) -> Vec<f32>
     let length = model.context_length
     let rows = Vec.with_capacity<f32>(length * width)
     for i in 0..length { rows.append_copy(model.token_vector(weights, context[context.len() - length + i])) }
-    let .Some(second) = model.conv2 else { return grouped_conv_relu(model.context_conv.bytes(weights), rows, width, length) }
+    let .Some(second) = model.conv2 else { return grouped_conv_relu(model.context_conv.as_bytes(weights), rows, width, length) }
     let first_kernel = length + 1 - second.kernel
     let first = Vec.with_capacity<f32>(second.kernel * width)
-    for step in 0..second.kernel { first.append_copy(grouped_conv_relu(model.context_conv.bytes(weights), rows[step * width..(step + first_kernel) * width], width, first_kernel)) }
+    for step in 0..second.kernel { first.append_copy(grouped_conv_relu(model.context_conv.as_bytes(weights), rows[step * width..(step + first_kernel) * width], width, first_kernel)) }
     let mixed = Vec.with_capacity<f32>(width)
     for channel in 0..width {
         let sum = hagel.read_f32(weights, second.depthwise_bias.at + 4 * channel)
@@ -491,7 +491,7 @@ pub fn Model.beam_search(model: Model, weights: [u8], should_stop: || -> bool, e
     model.beam_search_by_frame(weights, should_stop, encoded, frames, language, beam)
 }
 
-fn Lstm.load(tensors: tinyasr.tensors.Tensors, width: u64) -> Option<Lstm> fails { tinyasr.tensors.ModelFileError } {
+fn Lstm.load(tensors: tinyasr.tensors.Tensors, width: u64) -> Option<Lstm> fails { tinyasr.tensors.Error } {
     if !tensors.has("decoder.lstm.weight_ih_l0") { return .None }
     let (gates_width, _) = tensors.rows_and_cols("decoder.lstm.bias_hh_l0")?
     let hidden = gates_width / 4
@@ -506,7 +506,7 @@ fn Lstm.load(tensors: tinyasr.tensors.Tensors, width: u64) -> Option<Lstm> fails
     })
 }
 
-fn SecondConv.load(tensors: tinyasr.tensors.Tensors, kernel: u64, width: u64) -> Option<SecondConv> fails { tinyasr.tensors.ModelFileError } {
+fn SecondConv.load(tensors: tinyasr.tensors.Tensors, kernel: u64, width: u64) -> Option<SecondConv> fails { tinyasr.tensors.Error } {
     if kernel < 2 { return .None }
     .Some(SecondConv {
         kernel,
@@ -540,14 +540,14 @@ pub fn writable_tokens(langs: [tinyasr.langs.Lang], pieces: [str], language: u64
     ids
 }
 
-pub fn threshold(tensors: tinyasr.tensors.Tensors, name: str) -> Option<f32> fails { tinyasr.tensors.ModelFileError } {
+pub fn threshold(tensors: tinyasr.tensors.Tensors, name: str) -> Option<f32> fails { tinyasr.tensors.Error } {
     let .Some(text) = tensors.texts.lookup_str(name) else { return .None }
-    let value = std.num.parse_f64(text) catch { _ => fail tinyasr.tensors.ModelFileError { why: "model file: a threshold is not a number" } }
-    if !(value >= 0.0 && value <= 1.0) { fail tinyasr.tensors.ModelFileError { why: "model file: a threshold is out of range" } }
+    let value = std.num.parse_f64(text) catch { _ => fail tinyasr.tensors.Error { message: "model file: a threshold is not a number" } }
+    if !(value >= 0.0 && value <= 1.0) { fail tinyasr.tensors.Error { message: "model file: a threshold is out of range" } }
     .Some(value.to_f32())
 }
 
-fn language_vectors(tensors: tinyasr.tensors.Tensors, name: str, languages: u64, width: u64) -> Vec<tinyasr.tensors.Vector> fails { tinyasr.tensors.ModelFileError } {
+fn language_vectors(tensors: tinyasr.tensors.Tensors, name: str, languages: u64, width: u64) -> Vec<tinyasr.tensors.Vector> fails { tinyasr.tensors.Error } {
     let (count, _) = tensors.rows_and_cols(name)?
     if count < languages * width { fail tinyasr.tensors.wrong_shape() }
     let table = tensors.vector(name, count)?
@@ -558,7 +558,7 @@ fn language_vectors(tensors: tinyasr.tensors.Tensors, name: str, languages: u64,
 
 /// The recognizer from its file. Every size is checked here, so that a damaged file is an error now
 /// and never a crash later.
-pub fn Model.load(tensors: tinyasr.tensors.Tensors) -> Model fails { tinyasr.tensors.ModelFileError } {
+pub fn Model.load(tensors: tinyasr.tensors.Tensors) -> Model fails { tinyasr.tensors.Error } {
     let context_length = tensors.setting("context", 1, 16)?
     let zap = (tensors.texts.lookup_str("arch") ?? "") == "zapformer" || (tensors.optional_setting("arch") ?? 0) == 1
     let encoder_input: u64 = 0
@@ -604,7 +604,7 @@ pub fn Model.load(tensors: tinyasr.tensors.Tensors) -> Model fails { tinyasr.ten
     let configured_on = threshold(tensors, "vad_on")?
     let vad_on = configured_on ?? 0.5
     let vad_off = threshold(tensors, "vad_off")? ?? (if configured_on is .Some(_) { vad_on * 0.7 } else { 0.35 })
-    if vad_off > vad_on { fail tinyasr.tensors.ModelFileError { why: "model file: a threshold is out of range" } }
+    if vad_off > vad_on { fail tinyasr.tensors.Error { message: "model file: a threshold is out of range" } }
     Model {
         end_head: SentenceEndHead.load(tensors, encoder_width, decoder_width)?,
         encoder,

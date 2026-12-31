@@ -44,10 +44,10 @@ pub fn join_pieces(pieces: [str], tokens: [tinyasr.model.Token], start: f64) -> 
             words.push(Word { text: piece.replace("▁", ""), first_at: at, last_sound_at: at, token_times: [(0u64, at)].to_vec(), joins_previous: false })
         }
     }
-    without_empty(words)
+    drop_empty(words)
 }
 
-fn without_empty(words: [Word]) -> Vec<Word> {
+fn drop_empty(words: [Word]) -> Vec<Word> {
     let spoken = Vec.new<Word>()
     for word in words { if word.text.len() > 0 { spoken.push(word.clone()) } }
     spoken
@@ -197,7 +197,7 @@ pub fn spoken_spans(words: [Word], start: f64, voiced: i64 -> Option<bool>) -> V
     seconds
 }
 
-fn without_last(text: str, drop: u32 -> bool) -> str {
+fn strip_last(text: str, drop: u32 -> bool) -> str {
     let kept_to: u64 = 0
     let at: u64 = 0
     for scalar: u32 in text.chars() {
@@ -214,12 +214,12 @@ pub fn ends_sentence(word: str, lang: tinyasr.langs.Lang) -> bool {
     count > 0 && (contains_scalar(".?!…។؟", letters[count - 1]) || contains_scalar(lang.sentence_ends, letters[count - 1]))
 }
 
-pub fn with_language_quotes(word: str, lang: tinyasr.langs.Lang) -> str {
+pub fn localize_quotes(word: str, lang: tinyasr.langs.Lang) -> str {
     if lang.open_quote == "" { return word.clone() }
     word.replace("«", lang.open_quote).replace("»", lang.close_quote)
 }
 
-pub fn without_trailing_marks(word: str, lang: tinyasr.langs.Lang) -> str { without_last(word, { scalar => contains_scalar(",;:—–-،؛", scalar) || contains_scalar(lang.trailing_marks, scalar) }) }
+pub fn strip_trailing_marks(word: str, lang: tinyasr.langs.Lang) -> str { strip_last(word, { scalar => contains_scalar(",;:—–-،؛", scalar) || contains_scalar(lang.trailing_marks, scalar) }) }
 
 pub fn capitalized(word: str) -> str {
     let at: u64 = 0
@@ -236,7 +236,7 @@ pub fn capitalized(word: str) -> str {
 
 /// Only quotes that pair up. The model puts them in the right places but often in the wrong
 /// direction: one before a word opens, one after it closes; then those left alone go.
-pub fn with_paired_quotes(words: [tinyasr.Word]) -> Vec<tinyasr.Word> {
+pub fn pair_quotes(words: [tinyasr.Word]) -> Vec<tinyasr.Word> {
     let letters = Vec.new<Vec<u32>>()
     for word in words {
         let marks = scalars(word.text)

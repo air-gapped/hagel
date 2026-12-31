@@ -167,7 +167,7 @@ pub fn LanguageGuess.new(engine: Engine, setting: str, finder_model: [u8]) -> La
     if choices.len() == 0 { choices = languages(engine) }
     let finder: Option<LanguageFinder> = .None
     if choices.len() > 1 {
-        let loaded = LanguageFinder.load(finder_model) catch { err => fail hagel.Refusal.new(err.why, "tinylid.bin") }
+        let loaded = LanguageFinder.load(finder_model) catch { err => fail hagel.Refusal.new(err.message, "tinylid.bin") }
         finder = .Some(move loaded)
     }
     LanguageGuess { choices, fallback, finder }

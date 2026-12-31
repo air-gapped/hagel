@@ -52,7 +52,7 @@ fn SentenceEndHead.chance(head: SentenceEndHead, weights: [u8], encoded: [f32], 
     tinyasr.num.sigmoid(head.final_output.apply_here(weights, output, 1)[0] + head.bias)
 }
 
-fn SentenceEndHead.load(tensors: tinyasr.tensors.Tensors, encoder_width: u64, decoder_width: u64) -> Option<SentenceEndHead> fails { tinyasr.tensors.ModelFileError } {
+fn SentenceEndHead.load(tensors: tinyasr.tensors.Tensors, encoder_width: u64, decoder_width: u64) -> Option<SentenceEndHead> fails { tinyasr.tensors.Error } {
     if !tensors.has("eou_head.e.0.weight") { return .None }
     let encoder = tensors.linear("eou_head.e.0", true, 0, encoder_width)?
     let width = encoder.outputs()

@@ -289,7 +289,7 @@ fn Conv.add_to(conv: Conv, weights: [u8], mut rows: [f32], frames: u64) needs { 
     let causal_taps = side + 1
     let causal_bias = conv.causal_bias.to_floats(weights)
     let chunk_bias = conv.chunk_bias.to_floats(weights)
-    let edge_scales = conv.edge_scales.bytes(weights)
+    let edge_scales = conv.edge_scales.as_bytes(weights)
     let inside = padded[side * channels..(side + frames) * channels]
     let block_frames = tinyasr.par.rows_per_block(frames, frames * channels * (causal_taps + kernel + channels))
     std.tasks.par_for_chunks_mut(mut rows, block_frames * channels, { block: u64, mut part: [f32] => {
@@ -299,12 +299,12 @@ fn Conv.add_to(conv: Conv, weights: [u8], mut rows: [f32], frames: u64) needs { 
         for row in 0..part_frames {
             let frame = block * block_frames + row
             hagel.copy_to(mut sums[row * channels..(row + 1) * channels], causal_bias)
-            add_tap_sums(mut sums[row * channels..(row + 1) * channels], conv.causal_weights.bytes(weights), padded[frame * channels..(frame + causal_taps) * channels], causal_taps)
+            add_tap_sums(mut sums[row * channels..(row + 1) * channels], conv.causal_weights.as_bytes(weights), padded[frame * channels..(frame + causal_taps) * channels], causal_taps)
             // a second kernel, centred, sees this chunk alone; the chunk's edges count more
             let first_tap = if frame < side { side - frame } else { 0 }
             let end_tap = if frames + side - frame < kernel { frames + side - frame } else { kernel }
             hagel.copy_to(mut chunk_sums[0..channels], chunk_bias)
-            add_tap_sums(mut chunk_sums, conv.chunk_weights.bytes(weights)[4 * first_tap * channels..4 * end_tap * channels], inside[(frame + first_tap - side) * channels..(frame + end_tap - side) * channels], end_tap - first_tap)
+            add_tap_sums(mut chunk_sums, conv.chunk_weights.as_bytes(weights)[4 * first_tap * channels..4 * end_tap * channels], inside[(frame + first_tap - side) * channels..(frame + end_tap - side) * channels], end_tap - first_tap)
             let left_scales = if frames < kernel || frame < kernel { edge_scales[frame * channels * 4..(frame + 1) * channels * 4] } else { edge_scales[0..0] }
             let right_scales = if frames < kernel { edge_scales[(kernel + kernel - frames + frame) * channels * 4..(kernel + kernel - frames + frame + 1) * channels * 4] } else if frame >= frames - kernel { edge_scales[(kernel + frame - (frames - kernel)) * channels * 4..(kernel + frame - (frames - kernel) + 1) * channels * 4] } else { edge_scales[0..0] }
             add_with_edge_scales(mut sums[row * channels..(row + 1) * channels], chunk_sums, left_scales, right_scales)
@@ -438,7 +438,7 @@ fn ConvFrontEnd.convnext(embed: ConvFrontEnd, weights: [u8], rows: [f32], padded
                 let end_tap = if BANDS_LEFT + 3 - band < 7 { BANDS_LEFT + 3 - band } else { 7 }
                 for frame_tap in 0..7 {
                     let rows_at = (block * block_frames + frame + frame_tap) * row_size + (band + first_tap - 3) * FRONT_CHANNELS
-                    add_tap_sums(mut sums[sums_at..sums_at + FRONT_CHANNELS], embed.depthwise_weights.bytes(weights)[(frame_tap * 7 + first_tap) * FRONT_CHANNELS * 4..(frame_tap * 7 + end_tap) * FRONT_CHANNELS * 4], rows[rows_at..rows_at + (end_tap - first_tap) * FRONT_CHANNELS], end_tap - first_tap)
+                    add_tap_sums(mut sums[sums_at..sums_at + FRONT_CHANNELS], embed.depthwise_weights.as_bytes(weights)[(frame_tap * 7 + first_tap) * FRONT_CHANNELS * 4..(frame_tap * 7 + end_tap) * FRONT_CHANNELS * 4], rows[rows_at..rows_at + (end_tap - first_tap) * FRONT_CHANNELS], end_tap - first_tap)
                 }
             }
         }
@@ -450,7 +450,7 @@ fn ConvFrontEnd.convnext(embed: ConvFrontEnd, weights: [u8], rows: [f32], padded
     out
 }
 
-pub fn ConvFrontEnd.load(tensors: tinyasr.tensors.Tensors, width: u64, names: [str], channels: [u64], swash: bool) -> ConvFrontEnd fails { tinyasr.tensors.ModelFileError } {
+pub fn ConvFrontEnd.load(tensors: tinyasr.tensors.Tensors, width: u64, names: [str], channels: [u64], swash: bool) -> ConvFrontEnd fails { tinyasr.tensors.Error } {
     let pointwise1 = tensors.linear("encoder_embed.convnext.pointwise_conv1", true, 0, FRONT_CHANNELS)?
     let (name0, name1, name2) = (names[0].clone(), names[1].clone(), names[2].clone())
     ConvFrontEnd {
@@ -510,24 +510,24 @@ pub fn Zipformer.encode(zip: Zipformer, weights: [u8], should_stop: || -> bool, 
     downsample(full, frames, output_width, zip.output_shares)
 }
 
-pub fn BiasNorm.load(tensors: tinyasr.tensors.Tensors, name: str, channels: u64) -> BiasNorm fails { tinyasr.tensors.ModelFileError } {
+pub fn BiasNorm.load(tensors: tinyasr.tensors.Tensors, name: str, channels: u64) -> BiasNorm fails { tinyasr.tensors.Error } {
     BiasNorm { bias: tensors.vector("$name.bias", channels)?, scale: tinyasr.num.exp(tensors.scalar("$name.log_scale")?) }
 }
 
-fn FeedForward.load(tensors: tinyasr.tensors.Tensors, name: str, channels: u64) -> FeedForward fails { tinyasr.tensors.ModelFileError } {
+fn FeedForward.load(tensors: tinyasr.tensors.Tensors, name: str, channels: u64) -> FeedForward fails { tinyasr.tensors.Error } {
     let input = tensors.linear("$name.in_proj", true, 0, channels)?
     let output = tensors.linear("$name.out_proj", true, channels, input.outputs())?
     FeedForward { input, output }
 }
 
-fn SelfAttention.load(tensors: tinyasr.tensors.Tensors, name: str, channels: u64, heads: u64) -> SelfAttention fails { tinyasr.tensors.ModelFileError } {
+fn SelfAttention.load(tensors: tinyasr.tensors.Tensors, name: str, channels: u64, heads: u64) -> SelfAttention fails { tinyasr.tensors.Error } {
     let input = tensors.linear("$name.in_proj", true, 0, channels)?
     if input.outputs() % heads != 0 { fail tinyasr.tensors.wrong_shape() }
     let output = tensors.linear("$name.out_proj", true, channels, input.outputs())?
     SelfAttention { input, output, heads }
 }
 
-fn Conv.load(tensors: tinyasr.tensors.Tensors, name: str, channels: u64, kernel: u64) -> Conv fails { tinyasr.tensors.ModelFileError } {
+fn Conv.load(tensors: tinyasr.tensors.Tensors, name: str, channels: u64, kernel: u64) -> Conv fails { tinyasr.tensors.Error } {
     let causal_taps = kernel / 2 + 1
     let conv = "$name.depthwise_conv"
     let edge_scales = tensors.vector("$conv.chunkwise_conv_scale", 2 * channels * kernel)?
@@ -545,7 +545,7 @@ fn Conv.load(tensors: tinyasr.tensors.Tensors, name: str, channels: u64, kernel:
     }
 }
 
-fn Layer.load(tensors: tinyasr.tensors.Tensors, stack: u64, layer: u64, position_features: u64) -> Layer fails { tinyasr.tensors.ModelFileError } {
+fn Layer.load(tensors: tinyasr.tensors.Tensors, stack: u64, layer: u64, position_features: u64) -> Layer fails { tinyasr.tensors.Error } {
     let channels = tensors.setting("encoder_dim.$stack", 4, 4096)?
     let downsampling = tensors.setting("downsampling_factor.$stack", 1, 64)?
     let heads = tensors.setting("num_heads.$stack", 1, 64)?
@@ -581,7 +581,7 @@ fn Layer.load(tensors: tinyasr.tensors.Tensors, stack: u64, layer: u64, position
     }
 }
 
-fn Stack.load(tensors: tinyasr.tensors.Tensors, index: u64, move layers: Vec<Layer>) -> Stack fails { tinyasr.tensors.ModelFileError } {
+fn Stack.load(tensors: tinyasr.tensors.Tensors, index: u64, move layers: Vec<Layer>) -> Stack fails { tinyasr.tensors.Error } {
     let channels = tensors.setting("encoder_dim.$index", 4, 4096)?
     let downsampling = tensors.setting("downsampling_factor.$index", 1, 64)?
     let downsample_shares = Vec.new<f32>()
@@ -601,7 +601,7 @@ pub fn shares(mut values: [f32]) {
     for i in 0..values.len() { values[i] = values[i] / sum }
 }
 
-pub fn Zipformer.load(tensors: tinyasr.tensors.Tensors) -> Zipformer fails { tinyasr.tensors.ModelFileError } {
+pub fn Zipformer.load(tensors: tinyasr.tensors.Tensors) -> Zipformer fails { tinyasr.tensors.Error } {
     let stack_count = tensors.setting("n_stacks", 1, 16)?
     let position_features = tensors.setting("pos_dim", 2, 1024)?
     let stacks = Vec.new<Stack>()

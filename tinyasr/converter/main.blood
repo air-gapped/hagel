@@ -46,7 +46,7 @@ fn Banks.add_matrix(mut banks: Banks, name: str, weight: Weight) {
     }
 }
 
-fn pack_tensor(model: Tensors, mut banks: Banks, name: str) fails { tinyasr.tensors.ModelFileError } {
+fn pack_tensor(model: Tensors, mut banks: Banks, name: str) fails { tinyasr.tensors.Error } {
     let .Some(tensor) = model.tensors.get_view_str(name) else { fail tinyasr.tensors.wrong_shape() }
     let (outputs, inputs) = (tensor.rows, tensor.cols)
     if name.starts_with("joiner.output_linear.") { return }
@@ -93,7 +93,7 @@ fn pack_tensor(model: Tensors, mut banks: Banks, name: str) fails { tinyasr.tens
     }
 }
 
-fn pack_recognizer(model: Tensors) -> Banks fails { tinyasr.tensors.ModelFileError } {
+fn pack_recognizer(model: Tensors) -> Banks fails { tinyasr.tensors.Error } {
     let banks = Banks { index: model.header.clone(), panels: Vec.new(), values: Vec.new() }
     banks.index.push_u32_le(model.pieces.len().to_u32())
     for piece in model.pieces { put_text(mut banks.index, piece) }
@@ -136,7 +136,7 @@ fn write_to_stdout(bytes: [u8]) needs { std.sys.Stdio } fails { std.sys.IoError 
 }
 
 /// Fixed order, including the preferred recognizer for duplicate codes.
-pub fn main() fails { std.sys.IoError, tinyasr.tensors.ModelFileError } {
+pub fn main() fails { std.sys.IoError, tinyasr.tensors.Error } {
     provide { std.sys.Host } {
         let folder = std.os.args()[0].clone()
         let files = [
@@ -190,7 +190,7 @@ pub fn main() fails { std.sys.IoError, tinyasr.tensors.ModelFileError } {
         let recognizers: Vec<Banks> = []
         for name in files {
             let file = std.sys.Fs.read("$folder/$name.tzf")?
-            let banks = pack_recognizer(Tensors.parse(file)?) catch { tinyasr.tensors.ModelFileError { why } => fail tinyasr.tensors.ModelFileError { why: "$name: $why" } }
+            let banks = pack_recognizer(Tensors.parse(file)?) catch { tinyasr.tensors.Error { message } => fail tinyasr.tensors.Error { message: "$name: $message" } }
             put_tensor_header(mut header, "$name.index", banks.index.len(), 24, mut offset)
             put_tensor_header(mut header, "$name.values", banks.values.len(), 0, mut offset)
             put_tensor_header(mut header, "$name.panels", banks.panels.len(), 24, mut offset)

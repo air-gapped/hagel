@@ -76,7 +76,7 @@ fn clip(path: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } fails { std.sy
     std.sys.Fs.read(path)?
 }
 
-fn recordings(files: [(str,str)], missed: str = "") needs { hagel.Decoder, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, std.test.Asserts } fails { std.sys.IoError, tinyasr.onnx.OnnxFileError, tinyasr.tensors.ModelFileError, hagel.Refusal, std.json.Bad } {
+fn recordings(files: [(str,str)], missed: str = "") needs { hagel.Decoder, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, std.test.Asserts } fails { std.sys.IoError, tinyasr.onnx.Error, tinyasr.tensors.Error, hagel.Refusal, std.json.Bad } {
     let file = std.sys.Fs.open("models/$MODEL_FILE", std.sys.OpenHow.Read)?
     defer std.sys.close_quiet(move file)
     let map = std.sys.Fs.mmap_ro_fd(file)?

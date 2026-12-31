@@ -23,20 +23,20 @@ fn bank_bytes(file: [u8], tensor: hagel.Tensor) -> [u8] from { file } {
     file[tensor.offset..tensor.offset + if tensor.type_id == hagel.GGUF_F32 { 4 * tensor.columns } else { tensor.columns }]
 }
 
-fn recognizer_tensors(file: [u8], banks: [hagel.Tensor], first: u64) -> tinyasr.tensors.Tensors from { file } fails { tinyasr.tensors.ModelFileError } {
+fn recognizer_tensors(file: [u8], banks: [hagel.Tensor], first: u64) -> tinyasr.tensors.Tensors from { file } fails { tinyasr.tensors.Error } {
     let index = bank_bytes(file, banks[first])
     tinyasr.tensors.Tensors.parse(index[..index.len() - 4], bank_bytes(file, banks[first + 2]), bank_bytes(file, banks[first + 1]))?
 }
 
-pub fn open_engine(file: [u8]) -> Engine fails { tinyasr.tensors.ModelFileError } {
-    let .Some(banks) = hagel.read_flat_tensors(file, "tinyasr", RECOGNIZERS * BANKS_PER_RECOGNIZER) else { fail tinyasr.tensors.ModelFileError { why: "expected a complete TinyASR GGUF with 38 recognizers" } }
+pub fn open_engine(file: [u8]) -> Engine fails { tinyasr.tensors.Error } {
+    let .Some(banks) = hagel.read_flat_tensors(file, "tinyasr", RECOGNIZERS * BANKS_PER_RECOGNIZER) else { fail tinyasr.tensors.Error { message: "expected a complete TinyASR GGUF with 38 recognizers" } }
     let routes: Vec<Route> = []
     let models: Vec<tinyasr.model.Model> = []
     for recognizer in 0..RECOGNIZERS {
         let first = recognizer * BANKS_PER_RECOGNIZER
         let index = bank_bytes(file, banks[first])
         if banks[first].type_id != hagel.GGUF_I8 || banks[first + 1].type_id != hagel.GGUF_F32 || banks[first + 2].type_id != hagel.GGUF_I8 || index.len() < 4 || std.hash.crc32(index[..index.len() - 4]) != std.bytes.load_u32_le(index, index.len() - 4) {
-            fail tinyasr.tensors.ModelFileError { why: "bad TinyASR index ${banks[first].name}" }
+            fail tinyasr.tensors.Error { message: "bad TinyASR index ${banks[first].name}" }
         }
         let tensors = recognizer_tensors(file, banks, first)?
         let model = tinyasr.model.Model.load(tensors)?
@@ -114,12 +114,12 @@ pub fn finished_text(words: [Word], lang: tinyasr.langs.Lang) -> (str, Vec<u64>)
     let quoted = words.to_vec()
     quoted[0].text = tinyasr.text.capitalized(quoted[0].text)
     let last = quoted.len() - 1
-    if !tinyasr.text.ends_sentence(quoted[last].text, lang) { quoted[last].text = "${tinyasr.text.without_trailing_marks(quoted[last].text, lang)}${lang.full_stop}" }
+    if !tinyasr.text.ends_sentence(quoted[last].text, lang) { quoted[last].text = "${tinyasr.text.strip_trailing_marks(quoted[last].text, lang)}${lang.full_stop}" }
     let text = ""
-    for word in tinyasr.text.with_paired_quotes(quoted) {
+    for word in tinyasr.text.pair_quotes(quoted) {
         if word.text != "" {
             if text.len() > 0 && !word.joins_previous { text.push(" ") }
-            text.push(tinyasr.text.with_language_quotes(word.text, lang))
+            text.push(tinyasr.text.localize_quotes(word.text, lang))
         }
         offsets.push(text.len())
     }
@@ -242,7 +242,7 @@ fn search(model: tinyasr.model.Model, weights: [u8], fbank: tinyasr.fbank.Fbank,
             let count = fresh.len()
             if pause_at > 0 || quiet {
                 let last = words[words.len() - 1].text
-                if !tinyasr.text.ends_sentence(last, lang) { words[words.len() - 1].text = "${tinyasr.text.without_trailing_marks(last, lang)}${lang.full_stop}" }
+                if !tinyasr.text.ends_sentence(last, lang) { words[words.len() - 1].text = "${tinyasr.text.strip_trailing_marks(last, lang)}${lang.full_stop}" }
             } else if end < frames && count > 1 {
                 let (keep, next_at, next_replay) = split_at_sentence_or_gap(fresh, lang)
                 count = keep
