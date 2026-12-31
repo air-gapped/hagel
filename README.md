@@ -145,6 +145,6 @@ See [how to add a program](docs/many-models.md).
 Our own code and the pictures, sounds and films we made for the tests are under [MIT](LICENSE). The rest is not ours:
 
 - The models. `MODEL` and `LICENSE` in each program's folder say which.
-- The parts of TinyASR adapted from blood-stt and TinyASR, under Apache 2.0. The first lines of each such file say so, and [THIRD-PARTY.md](tinyasr/THIRD-PARTY.md) lists what we changed.
+- The parts of TinyASR adapted from blood-stt and TinyASR, under Apache 2.0. The first lines of each such file say so, and [THIRD-PARTY.md](tinyasr/THIRD-PARTY.md) lists what we changed and names the numbers that come from Arm.
 - The [six speech clips](tinyasr/speech/ORIGIN), under CC BY 4.0.
 - The [answers](embeddinggemma-2/tests/ORIGIN) the tests compare with, which other programs and the models gave. Ten are from embeddinggemma.c, under its maker's MIT licence.
