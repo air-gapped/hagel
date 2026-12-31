@@ -38,7 +38,7 @@ pub fn open_picture(move file: Vec<u8>, first_row: u64, token_budget: u64 = PICT
     }
     if header.w > MAX_SIDE || header.h > MAX_SIDE { fail hagel.Refusal.new("a picture has a side longer than $MAX_SIDE pixels: make it smaller first", param) }
     let is_png_of_16_bits = file[..].starts_with(b"\x89PNG") && number_or_zero_past_end(file, PNG_BIT_DEPTH_AT, 1, true) == 16
-    if is_png_of_16_bits && header.w.to_u64() * header.h.to_u64() > MAX_PIXELS_OF_16_BITS { fail hagel.Refusal.new("a picture has more than $MAX_PIXELS_OF_16_BITS pixels of 16 bits a colour: make it smaller, or save it with 8 bits", "input") }
+    if is_png_of_16_bits && header.w.to_u64() * header.h.to_u64() > MAX_PIXELS_OF_16_BITS { fail hagel.Refusal.new("a picture has more than $MAX_PIXELS_OF_16_BITS pixels of 16 bits a colour: make it smaller, or save it with 8 bits", param) }
     let orientation = exif_orientation(file)
     Picture { tokens_per_frame: picture_token_count(header.w, header.h, orientation, token_budget), file: move file, first_row, orientation, size: upright_size(header.w, header.h, orientation), token_budget, param: param.clone() }
 }

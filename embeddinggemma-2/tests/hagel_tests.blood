@@ -261,6 +261,17 @@ test "words that touch are read as one text, and a picture parts them" {
     }
 }
 
+fn png_claiming_5000_by_2501_of_16_bits() -> Vec<u8> fails { image.Error } {
+    let png = image.png_encode_16(image.Image16 { width: 3, height: 2, color: .Rgba, samples: Vec.filled(24, 200u16) })?
+    let header_chunk: Vec<u8> = b"IHDR".to_vec()
+    header_chunk.push_u32_be(5000)
+    header_chunk.push_u32_be(2501)
+    header_chunk.push_bytes(png[24..29])
+    header_chunk.push_u32_be(std.hash.crc32(header_chunk))
+    for i in 0..header_chunk.len() { png[12 + i] = header_chunk[i] }
+    png
+}
+
 @timeout(ms: 180000)
 test "what is wrong with a message is said, and a plain text still works" {
     provide { VideoDecoder, std.sys.Host, std.tasks.PoolTasks } {
@@ -269,13 +280,6 @@ test "what is wrong with a message is said, and a plain text still works" {
         let png = image.png_encode(image.Image { w: 3, h: 2, pixels: Vec.filled(24, 200u8) })?
         let good_part = picture_part(png)
         let nine_pictures: Vec<str> = Vec.filled(9, good_part.clone())
-        let png_claiming_5000_by_2501_of_16_bits = image.png_encode_16(image.Image16 { width: 3, height: 2, color: .Rgba, samples: Vec.filled(24, 200u16) })?
-        let header_chunk: Vec<u8> = b"IHDR".to_vec()
-        header_chunk.push_u32_be(5000)
-        header_chunk.push_u32_be(2501)
-        header_chunk.push_bytes(png_claiming_5000_by_2501_of_16_bits[24..29])
-        header_chunk.push_u32_be(std.hash.crc32(header_chunk))
-        for i in 0..header_chunk.len() { png_claiming_5000_by_2501_of_16_bits[12 + i] = header_chunk[i] }
         let png_65536_wide = image.png_encode(image.Image { w: 65_536, h: 1, pixels: Vec.filled(262_144, 200u8) })?
         let jpeg_claiming_65535_by_65535 = image.jpeg_encode(image.Image { w: 3, h: 2, pixels: Vec.filled(24, 200u8) }, 80)?
         let size_segment = std.bytes.find(jpeg_claiming_65535_by_65535, 0, jpeg_claiming_65535_by_65535.len(), b"\xff\xc0")
@@ -297,7 +301,7 @@ test "what is wrong with a message is said, and a plain text still works" {
             (message(nine_pictures), "at most 8 pictures"),
             (message([good_part.clone(), text_part("boat ".repeat(8000))]), "longer than 8192 tokens"),
             (message([text_part("boat ".repeat(8000)), good_part.clone()]), "longer than 8192 tokens"),
-            (message([picture_part(png_claiming_5000_by_2501_of_16_bits)]), "12500000 pixels of 16 bits"),
+            (message([picture_part(png_claiming_5000_by_2501_of_16_bits()?)]), "12500000 pixels of 16 bits"),
             ("{\"messages\":[{\"role\":\"user\",\"content\":[$good_part]}]}", "put the message in input"),
             (message([]), "an input is empty"),
             (message([text_part("")]), "an input is empty"),
