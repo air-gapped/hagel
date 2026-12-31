@@ -1,0 +1,486 @@
+namespace bloodshot.hail_shower
+
+priv const NIGHT: ui.Color = ui.Color.srgb(13u8, 18u8, 28u8, 1.0)
+priv const LIT_ICE: ui.Color = ui.Color.srgb(244u8, 250u8, 255u8, 1.0)
+priv const SHADED_ICE: ui.Color = ui.Color.srgb(104u8, 138u8, 172u8, 1.0)
+
+priv const LOOP_MS: u64 = 7400
+priv const LOOP_S: f32 = 7.4
+priv const BLOW_S: f32 = 5.0
+priv const LATEST_LANDING_S: f32 = 2.8
+
+priv const HALF_STROKE: f32 = 12.5
+priv const BASELINE_Y: f32 = 146.0
+priv const LETTER_COUNT: u64 = 5
+priv const LETTER_RIGHT_EDGES: [f32; 4] = [182.0, 280.0, 376.0, 472.0]
+priv const E_BAR_Y: f32 = 104.0
+priv const E_BAR_HALF_WIDTH_WITH_OPEN_EYE: f32 = 4.6
+
+priv const GRAVITY: f32 = 900.0
+priv const FALL_SPEED: f32 = 430.0
+priv const BIG_STONE_SPEED: f32 = 135.0
+priv const BLOW_X: f32 = 322.0
+priv const BLOW_Y: f32 = 62.0
+priv const BIG_STONE_RADIUS: f32 = 22.0
+priv const BIG_STONE_REBOUND_VELOCITY_Y: f32 = -165.0
+priv const CHIP_COUNT: u64 = 22
+priv const COLLAPSE_FRAMES_PER_S: f32 = 60.0
+priv const COLLAPSE_FRAME_COUNT: u64 = 130
+priv const STEPS_PER_COLLAPSE_FRAME: u64 = 4
+
+priv const MAX_LETTER_STONES: u64 = 480
+priv const STONE_CORNERS: u64 = 9
+priv const BIG_STONE_CORNERS: u64 = 22
+
+@derive(Copy)
+priv struct Point { x: f32, y: f32 }
+
+@derive(Copy)
+priv struct SpinePiece { from: Point, to: Point, half_width: f32 = HALF_STROKE }
+
+@derive(Copy)
+priv struct LetterStone { x: f32, y: f32, radius: f32, lands_s: f32 = 0.0, bounce_s: f32 = 0.0, bounce_from_x: f32 = 0.0 }
+
+priv struct Bodies { x: Vec<f32>, y: Vec<f32>, radius: Vec<f32>, velocity_x: Vec<f32>, velocity_y: Vec<f32>, breaks_loose_s: Vec<f32> }
+
+pub struct Shower { priv stones: Vec<LetterStone>, priv collapse_by_frame_then_body: Vec<Point> }
+
+priv fn random_unit(index: u64, stream: u64) -> f32 {
+    let a = (index + 1).wrapping_mul(0x9E3779B97F4A7C15u64) ^ (stream + 7).wrapping_mul(0xBF58476D1CE4E5B9u64)
+    let b = (a ^ (a >> 29)).wrapping_mul(0x94D049BB133111EBu64)
+    ((b ^ (b >> 31)) >> 40).to_f32() / 16777216.0
+}
+
+priv fn length(x: f32, y: f32) -> f32 { std.f32.sqrt(x * x + y * y) }
+
+priv fn push_line(mut spine: Vec<SpinePiece>, from: Point, to: Point, half_width: f32 = HALF_STROKE) {
+    let pieces: u64 = 12
+    for i in 0..pieces {
+        let start = i.to_f32() / pieces.to_f32()
+        let end = (i + 1).to_f32() / pieces.to_f32()
+        spine.push(SpinePiece {
+            from: Point { x: from.x + (to.x - from.x) * start, y: from.y + (to.y - from.y) * start }
+            to: Point { x: from.x + (to.x - from.x) * end, y: from.y + (to.y - from.y) * end }
+            half_width
+        })
+    }
+}
+
+priv fn push_arc(mut spine: Vec<SpinePiece>, center: Point, radius: f32, from_deg: f32, to_deg: f32) {
+    let pieces: u64 = 28
+    for i in 0..pieces {
+        let start = (from_deg + (to_deg - from_deg) * i.to_f32() / pieces.to_f32()) * std.f32.PI / 180.0
+        let end = (from_deg + (to_deg - from_deg) * (i + 1).to_f32() / pieces.to_f32()) * std.f32.PI / 180.0
+        spine.push(SpinePiece {
+            from: Point { x: center.x + radius * std.f32.cos(start), y: center.y + radius * std.f32.sin(start) }
+            to: Point { x: center.x + radius * std.f32.cos(end), y: center.y + radius * std.f32.sin(end) }
+        })
+    }
+}
+
+priv fn push_h(mut spine: Vec<SpinePiece>) {
+    push_line(mut spine, Point { x: 110.0, y: 32.0 }, Point { x: 110.0, y: 134.0 })
+    push_arc(mut spine, Point { x: 138.0, y: 102.0 }, 28.0, 180.0, 360.0)
+    push_line(mut spine, Point { x: 166.0, y: 102.0 }, Point { x: 166.0, y: 134.0 })
+}
+
+priv fn push_a(mut spine: Vec<SpinePiece>) {
+    push_arc(mut spine, Point { x: 232.0, y: 104.0 }, 30.0, 0.0, 360.0)
+    push_line(mut spine, Point { x: 262.0, y: 74.0 }, Point { x: 262.0, y: 134.0 })
+}
+
+priv fn push_g(mut spine: Vec<SpinePiece>) {
+    push_arc(mut spine, Point { x: 328.0, y: 104.0 }, 30.0, 0.0, 360.0)
+    push_line(mut spine, Point { x: 358.0, y: 74.0 }, Point { x: 358.0, y: 150.0 })
+    push_arc(mut spine, Point { x: 331.0, y: 150.0 }, 27.0, 0.0, 140.0)
+}
+
+priv fn push_e(mut spine: Vec<SpinePiece>) {
+    push_arc(mut spine, Point { x: 424.0, y: 104.0 }, 30.0, 58.0, 360.0)
+    push_line(mut spine, Point { x: 396.0, y: E_BAR_Y }, Point { x: 454.0, y: E_BAR_Y }, E_BAR_HALF_WIDTH_WITH_OPEN_EYE)
+}
+
+priv fn push_l(mut spine: Vec<SpinePiece>) { push_line(mut spine, Point { x: 490.0, y: 32.0 }, Point { x: 490.0, y: 134.0 }) }
+
+priv fn hagel_spine() -> Vec<SpinePiece> {
+    let spine: Vec<SpinePiece> = []
+    push_h(mut spine)
+    push_a(mut spine)
+    push_g(mut spine)
+    push_e(mut spine)
+    push_l(mut spine)
+    spine
+}
+
+priv fn distance_outside_letters(spine: Vec<SpinePiece>, x: f32, y: f32) -> f32 {
+    let nearest: f32 = 1.0e9
+    for piece in spine {
+        let along_x = piece.to.x - piece.from.x
+        let along_y = piece.to.y - piece.from.y
+        let share = ui.clamp01(((x - piece.from.x) * along_x + (y - piece.from.y) * along_y) / (along_x * along_x + along_y * along_y))
+        nearest = std.f32.min(nearest, length(x - piece.from.x - along_x * share, y - piece.from.y - along_y * share) - piece.half_width)
+    }
+    nearest
+}
+
+priv fn even_row_for_e_bar() -> Vec<LetterStone> { [LetterStone { x: 405.0 + 9.5 * i.to_f32(), y: E_BAR_Y, radius: 5.0 } for i in 0..5] }
+
+priv fn fill_letters(spine: Vec<SpinePiece>) -> Vec<LetterStone> {
+    let stones = even_row_for_e_bar()
+    let smallest_radius_by_pass: [f32; 5] = [5.8, 5.0, 4.0, 3.1, 2.3]
+    for pass in 0..5 {
+        let smallest_radius = smallest_radius_by_pass[pass]
+        for attempt in 0..9000 {
+            if stones.len() >= MAX_LETTER_STONES { break }
+            let x = 92.0 + 416.0 * random_unit(attempt, 100 + pass)
+            let y = 16.0 + 176.0 * random_unit(attempt, 200 + pass)
+            let radius = std.f32.min(6.4, 0.5 - distance_outside_letters(spine, x, y))
+            if radius < smallest_radius { continue }
+            for stone in stones {
+                radius = std.f32.min(radius, length(stone.x - x, stone.y - y) - stone.radius + 0.5)
+                if radius < smallest_radius { break }
+            }
+            if radius >= smallest_radius { stones.push(LetterStone { x, y, radius }) }
+        }
+    }
+    stones
+}
+
+priv fn letter_index(x: f32) -> u64 {
+    for i in 0..LETTER_COUNT - 1 { if x < LETTER_RIGHT_EDGES[i] { return i } }
+    LETTER_COUNT - 1
+}
+
+priv fn stands_lowest_in_its_letter(stone: LetterStone) -> bool {
+    let bottom_y = stone.y + stone.radius
+    let on_baseline = std.f32.abs(bottom_y - BASELINE_Y + 1.0) < 3.0
+    let in_g = stone.x >= 290.0 && stone.x <= 380.0
+    let at_tail_of_g = bottom_y > 184.0
+    (on_baseline && !in_g) || at_tail_of_g
+}
+
+priv fn climb_from_letter_foot_as_share_of_longest(stones: Vec<LetterStone>) -> Vec<f32> {
+    let climb: Vec<f32> = [if stands_lowest_in_its_letter(stone) { 0.0 } else { 1.0e9 } for stone in stones]
+    let is_settled: Vec<bool> = Vec.filled<bool>(stones.len(), false)
+    let longest_climb: [f32; 5] = [1.0; 5]
+    for _ in 0..stones.len() {
+        let nearest: Option<u64> = .None
+        let shortest: f32 = 1.0e8
+        for i in 0..stones.len() {
+            if !is_settled[i] && climb[i] < shortest { shortest = climb[i]; nearest = .Some(i) }
+        }
+        let .Some(settling) = nearest else { break }
+        is_settled[settling] = true
+        let letter = letter_index(stones[settling].x)
+        longest_climb[letter] = std.f32.max(longest_climb[letter], shortest)
+        for i in 0..stones.len() {
+            let distance = length(stones[i].x - stones[settling].x, stones[i].y - stones[settling].y)
+            let gap = std.f32.max(distance - stones[i].radius - stones[settling].radius, 0.0)
+            if gap < 12.0 && letter_index(stones[i].x) == letter { climb[i] = std.f32.min(climb[i], shortest + distance + gap * 3.0) }
+        }
+    }
+    [std.f32.min(climb[i] / longest_climb[letter_index(stones[i].x)], 1.0) for i in 0..stones.len()]
+}
+
+priv fn schedule_landings(mut stones: Vec<LetterStone>) {
+    let climb = climb_from_letter_foot_as_share_of_longest(stones)
+    for i in 0..stones.len() {
+        let stone = stones[i]
+        stones[i] = LetterStone {
+            lands_s: 0.35 + 2.25 * climb[i] + 0.2 * random_unit(i, 3)
+            bounce_s: 0.2 + 0.2 * random_unit(i, 4)
+            bounce_from_x: (random_unit(i, 5) - 0.5) * 60.0
+            ..stone
+        }
+    }
+}
+
+priv fn chip_radius(chip: u64) -> f32 { 1.3 + 1.7 * random_unit(chip, 43) }
+
+priv fn bodies_at_blow(stones: Vec<LetterStone>) -> Bodies {
+    let bodies = Bodies { x: [], y: [], radius: [], velocity_x: [], velocity_y: [], breaks_loose_s: [] }
+    for i in 0..stones.len() {
+        let stone = stones[i]
+        let from_blow_x = stone.x - BLOW_X
+        let from_blow_y = stone.y - BLOW_Y
+        let distance = length(from_blow_x, from_blow_y)
+        let lump = (stone.x / 22.0).to_u64() * 40 + (stone.y / 22.0).to_u64()
+        let push = 150.0 * std.f32.exp(0.0 - distance / 45.0)
+        bodies.x.push(stone.x)
+        bodies.y.push(stone.y)
+        bodies.radius.push(stone.radius)
+        bodies.velocity_x.push(from_blow_x / (distance + 1.0) * push + (random_unit(i, 7) - 0.5) * 50.0)
+        bodies.velocity_y.push(0.0 - push * 0.5 - 30.0 * random_unit(i, 8))
+        bodies.breaks_loose_s.push(0.05 + distance / 330.0 + 0.2 * random_unit(lump, 6))
+    }
+    bodies.x.push(BLOW_X)
+    bodies.y.push(BLOW_Y - BIG_STONE_RADIUS)
+    bodies.radius.push(BIG_STONE_RADIUS)
+    bodies.velocity_x.push(26.0)
+    bodies.velocity_y.push(BIG_STONE_REBOUND_VELOCITY_Y)
+    bodies.breaks_loose_s.push(0.0)
+    for chip in 0..CHIP_COUNT {
+        let flies_right = chip % 2 == 0
+        let lift = (0.04 + 0.27 * random_unit(chip, 41)) * std.f32.PI
+        let direction = if flies_right { 0.0 - lift } else { lift - std.f32.PI }
+        let speed = 150.0 + 190.0 * random_unit(chip, 42)
+        bodies.x.push(BLOW_X + (if flies_right { 12.0 } else { -12.0 }) + 10.0 * (random_unit(chip, 40) - 0.5))
+        bodies.y.push(BLOW_Y - 3.0)
+        bodies.radius.push(chip_radius(chip))
+        bodies.velocity_x.push(speed * std.f32.cos(direction))
+        bodies.velocity_y.push(speed * std.f32.sin(direction))
+        bodies.breaks_loose_s.push(0.0)
+    }
+    bodies
+}
+
+priv fn shiver_y(bodies: Bodies, i: u64, now_s: f32) -> f32 {
+    if now_s >= bodies.breaks_loose_s[i] { return 0.0 }
+    let distance = length(bodies.x[i] - BLOW_X, bodies.y[i] - BLOW_Y)
+    let since_s = now_s - distance / 900.0
+    if since_s <= 0.0 { return 0.0 }
+    2.4 * std.f32.exp(0.0 - since_s * 7.0 - distance / 160.0) * std.f32.sin(since_s * 48.0)
+}
+
+priv fn inverse_mass_or_zero_while_frozen(radius: f32, is_loose: bool) -> f32 { if is_loose { 1.0 / (radius * radius) } else { 0.0 } }
+
+priv fn collide(mut bodies: Bodies, i: u64, j: u64, now_s: f32) {
+    let i_is_loose = now_s >= bodies.breaks_loose_s[i]
+    let j_is_loose = now_s >= bodies.breaks_loose_s[j]
+    if !i_is_loose && !j_is_loose { return }
+    let apart_x = bodies.x[j] - bodies.x[i]
+    let touching = (bodies.radius[i] + bodies.radius[j]) * 0.94
+    if std.f32.abs(apart_x) >= touching { return }
+    let apart_y = bodies.y[j] - bodies.y[i]
+    let distance = length(apart_x, apart_y)
+    if distance >= touching || distance < 0.01 { return }
+    let normal_x = apart_x / distance
+    let normal_y = apart_y / distance
+    let i_inverse_mass = inverse_mass_or_zero_while_frozen(bodies.radius[i], i_is_loose)
+    let j_inverse_mass = inverse_mass_or_zero_while_frozen(bodies.radius[j], j_is_loose)
+    let push_apart = 0.3 * (touching - distance) / (i_inverse_mass + j_inverse_mass)
+    bodies.x[i] = bodies.x[i] - normal_x * push_apart * i_inverse_mass
+    bodies.y[i] = bodies.y[i] - normal_y * push_apart * i_inverse_mass
+    bodies.x[j] = bodies.x[j] + normal_x * push_apart * j_inverse_mass
+    bodies.y[j] = bodies.y[j] + normal_y * push_apart * j_inverse_mass
+    let i_velocity_x: f32 = if i_is_loose { bodies.velocity_x[i] } else { 0.0 }
+    let i_velocity_y: f32 = if i_is_loose { bodies.velocity_y[i] } else { 0.0 }
+    let j_velocity_x: f32 = if j_is_loose { bodies.velocity_x[j] } else { 0.0 }
+    let j_velocity_y: f32 = if j_is_loose { bodies.velocity_y[j] } else { 0.0 }
+    let separating_speed = (j_velocity_x - i_velocity_x) * normal_x + (j_velocity_y - i_velocity_y) * normal_y
+    if separating_speed >= 0.0 { return }
+    let impulse = -1.35 * separating_speed / (i_inverse_mass + j_inverse_mass)
+    if i_is_loose {
+        bodies.velocity_x[i] = bodies.velocity_x[i] - normal_x * impulse * i_inverse_mass
+        bodies.velocity_y[i] = bodies.velocity_y[i] - normal_y * impulse * i_inverse_mass
+    }
+    if j_is_loose {
+        bodies.velocity_x[j] = bodies.velocity_x[j] + normal_x * impulse * j_inverse_mass
+        bodies.velocity_y[j] = bodies.velocity_y[j] + normal_y * impulse * j_inverse_mass
+    }
+}
+
+priv fn collapse_places_by_frame_then_body(stones: Vec<LetterStone>) -> Vec<Point> {
+    let bodies = bodies_at_blow(stones)
+    let body_count = bodies.x.len()
+    let first_chip = stones.len() + 1
+    let places: Vec<Point> = Vec.with_capacity(body_count * COLLAPSE_FRAME_COUNT)
+    let step_s: f32 = 1.0 / (COLLAPSE_FRAMES_PER_S * STEPS_PER_COLLAPSE_FRAME.to_f32())
+    for frame in 0..COLLAPSE_FRAME_COUNT {
+        let frame_s = frame.to_f32() / COLLAPSE_FRAMES_PER_S
+        for i in 0..body_count { places.push(Point { x: bodies.x[i], y: bodies.y[i] + shiver_y(bodies, i, frame_s) }) }
+        for step in 0..STEPS_PER_COLLAPSE_FRAME {
+            let now_s = frame_s + step.to_f32() * step_s
+            for i in 0..body_count {
+                if now_s < bodies.breaks_loose_s[i] { continue }
+                bodies.velocity_y[i] = bodies.velocity_y[i] + GRAVITY * step_s
+                bodies.x[i] = bodies.x[i] + bodies.velocity_x[i] * step_s
+                bodies.y[i] = bodies.y[i] + bodies.velocity_y[i] * step_s
+            }
+            for i in 0..first_chip { for j in i + 1..first_chip { collide(mut bodies, i, j, now_s) } }
+        }
+    }
+    places
+}
+
+priv fn slow_motion_clock_s(since_blow_s: f32) -> f32 {
+    let speeding_up_s = std.f32.min(std.f32.max(since_blow_s - 0.4, 0.0), 0.4)
+    0.36 * since_blow_s + 0.55 * speeding_up_s * speeding_up_s + 0.44 * std.f32.max(since_blow_s - 0.8, 0.0)
+}
+
+priv fn LetterStone.place_at(stone: LetterStone, now_s: f32) -> Option<Point> {
+    let until_rest_s = stone.lands_s - now_s
+    if until_rest_s <= 0.0 { return .Some(Point { x: stone.x, y: stone.y }) }
+    let small_bounce_s = stone.bounce_s * 0.45
+    if until_rest_s < small_bounce_s {
+        return .Some(Point { x: stone.x + stone.bounce_from_x * 0.25 * until_rest_s / small_bounce_s, y: stone.y - 0.5 * GRAVITY * until_rest_s * (small_bounce_s - until_rest_s) })
+    }
+    let until_small_bounce_s = until_rest_s - small_bounce_s
+    if until_small_bounce_s < stone.bounce_s {
+        return .Some(Point { x: stone.x + stone.bounce_from_x * (0.25 + 0.75 * until_small_bounce_s / stone.bounce_s), y: stone.y - 0.5 * GRAVITY * until_small_bounce_s * (stone.bounce_s - until_small_bounce_s) })
+    }
+    let until_first_bounce_s = until_small_bounce_s - stone.bounce_s
+    let y = stone.y - FALL_SPEED * until_first_bounce_s
+    if y < -30.0 { return .None }
+    .Some(Point { x: stone.x + stone.bounce_from_x - 20.0 * until_first_bounce_s, y })
+}
+
+priv fn big_stone_before_blow(now_s: f32) -> Option<Point> {
+    let until_blow_s = BLOW_S - now_s
+    if until_blow_s > 0.7 { return .None }
+    .Some(Point { x: BLOW_X - 26.0 * until_blow_s, y: BLOW_Y - BIG_STONE_RADIUS - BIG_STONE_SPEED * until_blow_s })
+}
+
+priv fn Shower.body_count(shower: Shower) -> u64 { shower.stones.len() + 1 + CHIP_COUNT }
+
+priv fn Shower.place_in_collapse(shower: Shower, body: u64, since_blow_s: f32) -> Option<Point> {
+    let frame_position = slow_motion_clock_s(since_blow_s) * COLLAPSE_FRAMES_PER_S
+    let frame = frame_position.to_u64()
+    if frame + 1 >= COLLAPSE_FRAME_COUNT { return .None }
+    let before = shower.collapse_by_frame_then_body[frame * shower.body_count() + body]
+    let after = shower.collapse_by_frame_then_body[(frame + 1) * shower.body_count() + body]
+    let share = frame_position - frame.to_f32()
+    .Some(Point { x: before.x + (after.x - before.x) * share, y: before.y + (after.y - before.y) * share })
+}
+
+priv fn Shower.place_at(shower: Shower, body: u64, now_s: f32) -> Option<Point> {
+    let big_stone = shower.stones.len()
+    if now_s >= BLOW_S { shower.place_in_collapse(body, now_s - BLOW_S) }
+    else if body < big_stone { shower.stones[body].place_at(now_s) }
+    else if body == big_stone { big_stone_before_blow(now_s) }
+    else { .None }
+}
+
+priv fn ice_towards(cosine: f32, sine: f32, shaded: ui.Color) -> ui.Color {
+    bloodshot.mix_color(shaded, LIT_ICE, ui.clamp01(0.55 - 0.42 * cosine - 0.62 * sine))
+}
+
+priv fn draw_stone(mut stage: bloodshot.Stage, center: Point, radius: f32, moved: Point, shape: u64) {
+    let stretch_y = std.f32.abs(moved.y)
+    if center.x + radius < 0.0 || center.x - radius > 600.0 || center.y + radius + stretch_y < 0.0 || center.y - radius - stretch_y > 200.0 { return }
+    let corners: [Point; 9] = [center; 9]
+    let inks: [ui.Color; 9] = [LIT_ICE; 9]
+    let turned = random_unit(shape, 90) * std.f32.TAU
+    for i in 0..STONE_CORNERS {
+        let angle = turned + i.to_f32() / STONE_CORNERS.to_f32() * std.f32.TAU
+        let cosine = std.f32.cos(angle)
+        let sine = std.f32.sin(angle)
+        let corner_radius = radius * (0.94 + 0.14 * random_unit(shape * STONE_CORNERS + i, 91))
+        let stretch_along_way: f32 = if cosine * moved.x + sine * moved.y > 0.0 { 0.5 } else { -0.5 }
+        corners[i] = Point { x: center.x + cosine * corner_radius + moved.x * stretch_along_way, y: center.y + sine * corner_radius + moved.y * stretch_along_way }
+        inks[i] = ice_towards(cosine, sine, SHADED_ICE)
+    }
+    for i in 1..STONE_CORNERS - 1 {
+        let inner_edges: u32 = 0u32
+        if i > 1 { inner_edges = inner_edges | ui.engine.TRI_SHARP_AB }
+        if i < STONE_CORNERS - 2 { inner_edges = inner_edges | ui.engine.TRI_SHARP_CA }
+        stage.tri(ui.engine.tri_inst(corners[0].x, corners[0].y, corners[i].x, corners[i].y, corners[i + 1].x, corners[i + 1].y, inks[0], inks[i], inks[i + 1], 1.0, ui.engine.NO_CLIP, inner_edges))
+    }
+}
+
+priv fn big_stone_edge(angle: f32) -> f32 { 0.96 + 0.045 * std.f32.sin(angle * 3.0 + 1.0) + 0.025 * std.f32.sin(angle * 7.0) }
+
+priv fn draw_big_stone_shell(mut stage: bloodshot.Stage, center: Point, radius: f32, shaded: ui.Color) {
+    for i in 0..BIG_STONE_CORNERS {
+        let start = i.to_f32() / BIG_STONE_CORNERS.to_f32() * std.f32.TAU
+        let end = (i + 1).to_f32() / BIG_STONE_CORNERS.to_f32() * std.f32.TAU
+        let start_radius = radius * big_stone_edge(start)
+        let end_radius = radius * big_stone_edge(end)
+        stage.tri(ui.engine.tri_inst(
+            center.x, center.y
+            center.x + start_radius * std.f32.cos(start), center.y + start_radius * std.f32.sin(start)
+            center.x + end_radius * std.f32.cos(end), center.y + end_radius * std.f32.sin(end)
+            bloodshot.mix_color(shaded, LIT_ICE, 0.6), ice_towards(std.f32.cos(start), std.f32.sin(start), shaded), ice_towards(std.f32.cos(end), std.f32.sin(end), shaded)
+            1.0, ui.engine.NO_CLIP, ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_CA
+        ))
+    }
+}
+
+priv fn draw_big_stone(mut stage: bloodshot.Stage, center: Point) {
+    let white_heart_center = Point { x: center.x - 1.6, y: center.y - 2.0 }
+    let white_heart_shade = bloodshot.mix_color(SHADED_ICE, LIT_ICE, 0.45)
+    draw_big_stone_shell(mut stage, center, BIG_STONE_RADIUS, SHADED_ICE)
+    draw_big_stone_shell(mut stage, white_heart_center, BIG_STONE_RADIUS * 0.72, white_heart_shade)
+}
+
+priv fn Shower.draw_body(shower: Shower, mut stage: bloodshot.Stage, body: u64, now_s: f32) {
+    let .Some(place) = shower.place_at(body, now_s) else { return }
+    let big_stone = shower.stones.len()
+    if body == big_stone { draw_big_stone(mut stage, place); return }
+    let moved = Point { x: 0.0, y: 0.0 }
+    if shower.place_at(body, now_s - 0.024) is .Some(earlier) { moved = Point { x: place.x - earlier.x, y: place.y - earlier.y } }
+    let radius = if body < big_stone { shower.stones[body].radius } else { chip_radius(body - big_stone - 1) }
+    draw_stone(mut stage, place, radius, moved, body)
+}
+
+impl bloodshot.Painter for Shower {
+    fn draw(shower: Shower, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut view: ui.View<bloodshot.PreviewMsg>) {
+        let film_s = (sample.t_ns.to_f64() / 1.0e9).to_f32()
+        let night = view.style(ui.Style { bg: .Some(NIGHT) })
+        view.stack("root", ui.Box { style: night, w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut _view =>
+            let big_stone = shower.stones.len()
+            for overlapping_turn_start_s in [LOOP_S, 0.0, 0.0 - LOOP_S] {
+                let now_s = film_s - overlapping_turn_start_s
+                for chip in big_stone + 1..shower.body_count() { shower.draw_body(mut stage, chip, now_s) }
+                for body in 0..big_stone + 1 { shower.draw_body(mut stage, body, now_s) }
+            }
+        }
+    }
+}
+
+priv fn new_shower() -> Shower {
+    let stones = fill_letters(hagel_spine())
+    schedule_landings(mut stones)
+    let places = collapse_places_by_frame_then_body(stones)
+    Shower { stones: move stones, collapse_by_frame_then_body: move places }
+}
+
+priv fn hail_shower_scene() -> bloodshot.Scene<Shower> needs { bloodshot.TextHost } fails { bloodshot.Error } {
+    let sequence = bloodshot.Seq.new()
+    let _ = sequence.beat("shower")
+    let duration_ns = bloodshot.ms(LOOP_MS)
+    sequence.seek(duration_ns)
+    bloodshot.Scene<Shower> {
+        title: "hagel, the shower", duration_ns, tl: sequence.compile_timeline()?
+        spec: bloodshot.CanvasSpec {
+            width_px: bloodshot.EvenPx(1200u32), height_px: bloodshot.EvenPx(400u32), fps: bloodshot.Fps(25u32)
+            shutter_deg: bloodshot.ShutterDeg(0u16)
+            ..bloodshot.CanvasSpec.hd1080p60()
+        }
+        rig: new_shower()
+        audio: []
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        let args = std.os.args()
+        let params = try { bloodshot.FilmParams.parse(args)? } catch { unknown => return cli.report(unknown) }
+        try {
+            params.apply_cli_overrides()?
+            match params.finish()? {
+                .Some(options) => bloodshot.run_scene_cli(hail_shower_scene()?, options)
+                .None => 0u8
+            }
+        } catch {
+            error => { std.sys.Stdio.eprintln("hail_shower: ${error.detail}"); 1u8 }
+        }
+    }
+}
+
+test "hail_shower: the whole word stands still for two seconds before the blow" {
+    let shower = new_shower()
+    assert BLOW_S - LATEST_LANDING_S >= 2.0
+    for stone in shower.stones { assert stone.lands_s <= LATEST_LANDING_S }
+}
+
+test "hail_shower: nothing is left in the picture when the next word begins to land" {
+    let shower = new_shower()
+    for body in 0..shower.body_count() {
+        let is_out_of_picture = match shower.place_at(body, LOOP_S + 0.35) {
+            .Some(place) => place.y > 200.0 || place.x < 0.0 || place.x > 600.0
+            .None => true
+        }
+        assert is_out_of_picture
+    }
+}

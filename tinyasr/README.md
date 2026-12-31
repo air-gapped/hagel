@@ -1,80 +1,108 @@
 # TinyASR
 
-Speech to text in 75 languages, with word times and subtitles. You can name the language or let it be guessed.
+Turns speech into text in 75 languages, with subtitles and the time of each word. The API is OpenAI's.
 
-## Use
+## Start it
 
-[The front page](../README.md#start) has more on starting.
+```sh
+podman run --rm -p 127.0.0.1:8080:8080 ghcr.io/air-gapped/hagel/tinyasr:0.1
+```
 
-    podman run --rm --read-only --memory 1024m -p 127.0.0.1:8080:8080 ghcr.io/air-gapped/hagel/tinyasr:0.1
-    curl http://127.0.0.1:8080/v1/audio/transcriptions -F file=@speech.wav -F language=sv
+To keep it running, see [Run it for real](../docs/run.md).
 
-It answers `{"text":"…"}`. The call is OpenAI's, with these fields:
+## Turn a recording into text
 
-| Field | Values |
+`speech.wav` is a recording of your own, in WAV or FLAC. For MP3, M4A, Ogg, WebM and films, [add FFmpeg](../docs/ffmpeg.md).
+
+```sh
+curl http://127.0.0.1:8080/v1/audio/transcriptions \
+  -F file=@speech.wav
+```
+
+The answer is `{"text":"…"}`.
+
+## Choose the language
+
+TinyASR guesses the language from up to 30 seconds of speech. If you know it, say so:
+
+```sh
+curl http://127.0.0.1:8080/v1/audio/transcriptions \
+  -F file=@speech.wav -F language=en
+```
+
+The `Content-Language` header of the answer says which language it was.
+
+If your recordings are only in a few languages, start TinyASR with `-e HAGEL_LANGUAGES=sv,en,no`. It then guesses among those, and takes the first when it hears no speech. A caller can still name any language.
+
+## Get subtitles
+
+```sh
+curl http://127.0.0.1:8080/v1/audio/transcriptions \
+  -F file=@speech.wav -F response_format=srt
+```
+
+Use `vtt` for WebVTT, and `text` for the text alone.
+
+## Get the time of each word
+
+```sh
+curl http://127.0.0.1:8080/v1/audio/transcriptions \
+  -F file=@speech.wav \
+  -F response_format=verbose_json \
+  -F 'timestamp_granularities[]=word'
+```
+
+The answer has `segments` and `words`, with `start` and `end` in seconds.
+## See what it missed
+
+`verbose_json` also has `unheard`: the places where TinyASR heard a voice but found no words. Listen to those yourself.
+
+```json
+{"unheard": [{"start": 5.92, "end": 11.82}]}
+```
+
+Every answer, in any format, has the sum of them in seconds in the `X-Unheard-Seconds` header. Gaps under 1.4 seconds and wrong words are not marked.
+
+## What fits in a call
+
+| | At most |
 |---|---|
-| `file` | WAV or FLAC. With [FFmpeg](../docs/ffmpeg.md) also MP3, M4A, Ogg, WebM and the first sound track of an MP4 or WebM film. The bytes decide the kind |
-| `language` | [a code](#languages), or left out |
-| `response_format` | `json` (default), `text`, `srt`, `vtt`, `verbose_json` |
-| `timestamp_granularities[]` | `word` or `segment`, only with `verbose_json` |
-| `model` | `tinyasr`, or left out |
+| One recording | 30 minutes, 8 to 192 kHz |
+| One call | 25 MB |
+| Work on one call | 300 seconds, then status 400 |
 
-A `prompt`, a temperature other than 0 and `stream` get status 400. Every answer has the language in the `Content-Language` header.
+25 MB is about 13 minutes of WAV at 16 kHz mono, so send longer recordings as FLAC in that form. Unpacked, a FLAC file may be 192 MB.
 
-    curl http://127.0.0.1:8080/v1/audio/transcriptions -F file=@speech.wav \
-      -F response_format=verbose_json -F 'timestamp_granularities[]=word'
+TinyASR works on two calls at once, of which one can be longer than five seconds. With a single CPU it works on one. Short calls go first, but a long one never stands back for more than five seconds.
 
-`verbose_json` gives `language`, `duration`, `segments` (`id`, `start`, `end`, `text`), `words` if you asked for them, and `unheard`. Times are seconds from the start. The words are as heard; `text` and the subtitles also have capitals and full stops.
+`prompt`, a temperature other than 0 and `stream` get status 400.
 
-`unheard` lists where TinyASR heard a voice for at least 1.4 seconds but found no words, even after trying again. `"unheard":[{"start":5.92,"end":11.82}]` tells you to listen to that part yourself. Shorter gaps and wrong words are not marked.
+## How fast it is
 
-Every answer, in any format, also has the sum of them in the `X-Unheard-Seconds` header: `X-Unheard-Seconds: 5.9`, or `0.0` when nothing was missed.
+Six minutes of speech took 11 seconds in Swedish, 12 in Danish and 7 in Russian. Measured on 2026-12-31, on four performance cores of an Intel Core Ultra 9 285H. Unclear speech takes longer, since TinyASR tries again where it finds no words.
 
 ## Languages
 
-    af am ar as az ba be bg bn bs ckb cs da de el en es et fa fi
-    fr gu he hi hr hu hy id is it ja ka kk km kn ko ku ky lo lt
-    lv mk ml mn mr ms my nl nn no or pa pl pt ro ru si sk sl sq
-    sr sv ta te tg th tk tr tt uk ur uz vi yue zh
+```text
+af am ar as az ba be bg bn bs ckb cs da de el en es et fa fi
+fr gu he hi hr hu hy id is it ja ka kk km kn ko ku ky lo lt
+lv mk ml mn mr ms my nl nn no or pa pl pt ro ru si sk sl sq
+sr sv ta te tg th tk tr tt uk ur uz vi yue zh
+```
 
-It also takes these variants.
+Some have variants:
 
-    ar-EG ar-Levantine ar-Gulf ar-IQ ar-MA ar-DZ ar-TN ar-LY ar-SD ar-YE ar-MR
-    hi-Deva mr-Deva ja-Hira ja-Kana ku-Kurmanji ku-Sorani no-Bokmål no-Nynorsk
-    sr_latn uz-Latn uz-Latin-Russian uz-Cyrl zh-Hans zh-Hant
+```text
+ar-EG ar-Levantine ar-Gulf ar-IQ ar-MA ar-DZ ar-TN ar-LY ar-SD
+ar-YE ar-MR hi-Deva mr-Deva ja-Hira ja-Kana ku-Kurmanji
+ku-Sorani no-Bokmål no-Nynorsk sr_latn uz-Latn
+uz-Latin-Russian uz-Cyrl zh-Hans zh-Hant
+```
 
-Upper or lower case does not matter, and of other codes the first part counts: `sv-SE` is `sv`. An unknown code gets status 400 with the whole list.
+Of other codes the first part counts, so `sv-SE` is `sv`. An unknown code gets status 400 with the whole list.
 
-Without `language` it is guessed from up to 30 seconds of speech, also when there is little to go by. `HAGEL_LANGUAGES=sv,en,no` limits the guesses to those. The first of them is also the answer for silence, which else is `en`. A caller may still name any language.
-The request log has `language` and `language_source`: `named`, `configured` (only one to choose from), `guessed`, or `fallback` (no speech to guess from).
+## Where it comes from
 
-## Limits
+The models are TinyASR's, published by Telegram, which does not make or endorse this program. [MODEL](MODEL) names the exact files, and [THIRD-PARTY.md](THIRD-PARTY.md) says what we adapted.
 
-[The front page](../README.md#limits) says what a caller gets when a limit is reached.
-
-| What | Limit |
-|---|---|
-| One call | 25 MB, about 13 minutes of WAV at 16 kHz mono. Send longer recordings as FLAC |
-| Sound | 30 minutes, 8 to 192 kHz. Channels are averaged |
-| FLAC, unpacked | 192 MB. Use 16 kHz mono for long recordings |
-| Work on one call | 300 seconds, then status 400. Split long recordings on a slow machine |
-| Calls held | 52 MB together, and 4 MB more for calls up to 1 MB |
-| Answers | 8 MB each, 24 MB together |
-| Calls waiting | 19, and 19 more for short ones. A short one waits 30 seconds at most, a long one 120 |
-| Time to send a call | 60 seconds, and 5 without a byte |
-| Time to read an answer | 60 seconds, and 10 without reading any of it |
-| Open connections | 45, of which 5 are kept free |
-
-It works on two calls at once, of which one can be long, or on one call with a single CPU. A call is short up to five seconds of WAV or FLAC. Short ones go first, until a long one has waited five seconds.
-
-The time depends on the length and on how clear the speech is, since speech it misses is tried again. Six minutes of speech took 11 seconds in Swedish, 12 in Danish and 7 in Russian (2026-12-31, four performance cores of an Intel Core Ultra 9 285H).
-
-## Build
-
-[The front page](../README.md#build) has the steps. The program holds 36 recognizers as one GGUF file, the language finder and the voice detector. TinyASR has 38, but the other two (`bn` and `en-fa`) only have languages that these have. [MODEL](MODEL) says where they come from, and `scripts/models.sh` fetches and converts them.
-
-The tests listen to the clips in [speech](speech/ORIGIN), which are free to share. [test-burst.sh](test-burst.sh) sends 16 calls at once to a built program with FFmpeg.
-
-## Thanks
-
-The models are TinyASR's, published by Telegram, which does not make or endorse this program. See [THIRD-PARTY.md](THIRD-PARTY.md) and [NOTICE](NOTICE).
+To build the program yourself, see [Build and change it](../docs/build.md).

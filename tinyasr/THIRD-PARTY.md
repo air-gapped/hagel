@@ -1,24 +1,22 @@
-# TinyASR
+# What TinyASR takes from others
 
-The engine and converter adapt [blood-stt](https://github.com/forktheseguys/blood-stt) at
-`5c70afacc55d8e1ecfcc932de71646c5c40f0d4b` under the Apache License 2.0.
-[NOTICE](NOTICE) credits the original port and its source. We changed the
-weight reader and packing, feature extraction, Zipformer and Zapformer,
-numerical kernels, language and text handling, ONNX reader, voice detection
-and recording splitter. See Blood's THIRD-PARTY-NOTICES.md for its runtime.
+[MODEL](MODEL) names the three files inside the program and their licences.
 
-The finder adapts TinyASR’s src/lid and src/kernels.rs (Apache-2.0), using
-the same packed matrix operations as the recognizers.
+## blood-stt
 
-The pause and context rules in the engine follow TinyASR's file.rs. The log
-and trigonometric approximations use polynomial coefficients from Arm
-Optimized Routines (logf and sincosf, MIT OR Apache-2.0 WITH
-LLVM-exception), Copyright Arm Limited.
+The engine and the converter adapt [blood-stt](https://github.com/forktheseguys/blood-stt) at `5c70afacc55d8e1ecfcc932de71646c5c40f0d4b`, under the Apache License 2.0. [NOTICE](NOTICE) credits the original port and its source.
 
-[MODEL](MODEL) identifies the three embedded files and their licences. The
-recognizers' authors report training mainly on
-[YODAS v3](https://huggingface.co/datasets/espnet/yodas3) (CC BY 3.0).
-Telegram does not make or endorse this program.
+We changed the weight reader and packing, feature extraction, Zipformer and Zapformer, numerical kernels, language and text handling, ONNX reader, voice detection and recording splitter. For Blood's runtime, see Blood's own THIRD-PARTY-NOTICES.md.
+
+## TinyASR
+
+The language finder adapts TinyASR's src/lid and src/kernels.rs (Apache-2.0), with the same packed matrix operations as the recognizers. The rules for pauses and context follow its file.rs.
+
+The recognizers' authors report training mainly on [YODAS v3](https://huggingface.co/datasets/espnet/yodas3) (CC BY 3.0). Telegram does not make or endorse this program.
+
+## Arm Optimized Routines
+
+The approximations of the logarithm and of sine and cosine use polynomial coefficients from logf and sincosf (MIT OR Apache-2.0 WITH LLVM-exception), Copyright Arm Limited.
 
 ## Silero VAD
 

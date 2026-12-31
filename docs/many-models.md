@@ -1,48 +1,83 @@
 # Add a program
 
-1. Make a folder named for the program, with a `package.blood` of its own, and add the folder to `workspace.blood`.
-   Take [Lupe's](../lupe-multilingual-reranker-small/package.blood) as the pattern. Blood keeps `cpu.c` only with `allow_ffi: true`.
-   To fetch media, do as [EmbeddingGemma 2](../embeddinggemma-2/build.sh) does.
+For you who want one more model in hagel. Lupe is the smallest of the three programs, so take it as the pattern. PROGRAM below is the name of your folder.
 
-2. Write the model reader and the work it does. The shared GGUF reader takes F32, Q8_0 and BF16.
-   It names an unsupported kind when opening the file, and `Model.require_tensors` a tensor that is missing. The shared sums need an output width that is a multiple of 16,
-   and 8-bit rows whose length is a multiple of 32. They drop the rest without a word.
-   Work out memory and scratch sizes from the model's own shapes. The server counts the body and answer separately.
+## 1. Make the folder
 
-3. Write `main` after [Lupe's](../lupe-multilingual-reranker-small/main.blood), the smallest of the three. It opens the built-in model and hands it to the shared server.
-   A program with no model passes an empty range with no mappings.
-   All that a program tells the server about itself is in `ProgramConfig` in [server.blood](../shared/server.blood). Lupe fills it in [limits.blood](../lupe-multilingual-reranker-small/limits.blood), and says there which calls are short.
-   Give the most memory the program takes at rest, for a short call and for a long one. Then it works on no more calls at once than the container's memory limit has room for.
-   The start line in the log shows the program's settings, so none of them may hold a secret.
+Give it a [package.blood](../lupe-multilingual-reranker-small/package.blood) of its own, and add the folder to `workspace.blood`. Keep `allow_ffi: true`, or Blood leaves out `cpu.c`, which checks the processor.
 
-4. Answer the calls with a `CallHandler`, also in [server.blood](../shared/server.blood). [Lupe's](../lupe-multilingual-reranker-small/serve.blood) is the pattern.
-   At useful breaks, ask if the work should stop. Set aside the bytes of the answer before you make it.
-   [TinyASR](../tinyasr/serve.blood) shows how to read a form, cap the workers and put short calls first. Each worker can still use the full thread pool.
-   The worker finishes before the server opens the answer stream. Streaming words as they are made needs a separate service.
+## 2. Read the model and do the work
 
-5. Put a `build.sh` in the program folder. The root scripts read it with `program` set to the folder name.
-   Set `binary` to the default file name in `dist/`. Set `test_model` if tests need a model file to run.
-   Write `build_program` to take the build mode (empty or `media`), verify the checksums, call `build_bare`
-   with the output path for the bare program, and add the selected model files in the order `main` expects.
-   Write `model_sources`, which gives `scripts/models.sh` a line with checksum, file and address for each file to fetch,
-   and `convert_model` if they must be converted. Name the revision in `MODEL`, and add the program to the workflow's list.
-   Write `answers_a_call`, which sends one real call to a started image and fails unless the answer is right.
-   If it links in more than Blood and musl, write `take_program_texts` to bring those licence texts to the image.
-   Keep the file names and checksums with the program. See [the EmbeddingGemma 2 build](../embeddinggemma-2/build.sh).
+The shared reader takes GGUF files with F32, Q8_0 and BF16. Ask for the tensors you need with `Model.require_tensors`, so that a missing one is named.
 
-6. Put `deploy.yaml`, `MODEL`, `README.md` and the model's own `LICENSE` in the program folder. Put the name and tag of the media build's image
-   on one plain `image:` line in the manifest. For a program with one build, use its only image name.
-   If there are two builds, set `media_binary` in the program's `build.sh` to the media file name in `dist/`.
-   The image of the text build then gets `-text` at the end of its name. Say which files each image holds in `MODEL`.
-   List the model files, build modes and calls on the program's page.
-   Link the page from the root README.
-   Each program holds one model.
+**The shared sums drop what does not fit, without a word.** The output width must be a multiple of 16, and the length of 8-bit rows a multiple of 32.
 
-7. From the workspace root, run `blood check`, `blood lint --dead` and `BLOOD_JOBS=3 blood test --release`.
-   Keep known answers in the program's tests and check them at the same tolerances.
-   Run `./build.sh PROGRAM` and, if it takes media, `./build.sh PROGRAM media`.
-   Start each build and try its calls. Check that `/v1/models` gives the expected model and `/health` answers while it works.
-   A later change must not make it slower. Alternate old and new for ten pairs: a short call on one core,
-   a long one on eight, and eight short ones at a time. More than 2% slower in the middle pair stops the change.
-   If the machine is not quiet enough for that, compare counted instructions with `blood profile --compare`.
-   From a clean commit, run `./image.sh PROGRAM` and, if there are two builds, `./image.sh PROGRAM media`.
+Work out the memory you need from the model's own shapes.
+
+## 3. Tell the server about it
+
+Write `main` after [Lupe's](../lupe-multilingual-reranker-small/main.blood). It opens the model and hands it to the shared server.
+
+What the server must know stands in `ProgramConfig`, in [server.blood](../shared/server.blood). Lupe fills it in [limits.blood](../lupe-multilingual-reranker-small/limits.blood), where it also says which calls are short.
+
+Give the most memory the program takes at rest, for a short call and for a long one. The server then works on no more calls at once than there is room for.
+
+The log shows every setting when the program starts, so none may hold a secret.
+
+## 4. Answer the calls
+
+Write a `CallHandler` after [Lupe's](../lupe-multilingual-reranker-small/serve.blood).
+
+- At useful breaks, ask if the work should stop.
+- Set aside the bytes of the answer before you make it.
+
+For more, see these two:
+
+- [TinyASR](../tinyasr/serve.blood) reads a form, limits its workers and lets short calls go first.
+- [EmbeddingGemma 2](../embeddinggemma-2/build.sh) fetches media.
+
+## 5. Make it build
+
+Write a `build.sh` in the folder. The scripts in the root read these from it:
+
+| Name | What it is |
+|---|---|
+| `binary` | the file's name in `dist/` |
+| `media_binary` | the same for a media build, if there is one |
+| `test_model` | the model file the tests need, if any |
+| `model_sources` | prints checksum, file and address of each model file |
+| `convert_model` | converts them, if needed |
+| `build_program` | checks the files, builds, and adds the model |
+| `answers_a_call` | asks a started image and checks the answer |
+| `take_program_texts` | brings more licence texts, if needed |
+
+`build_program` calls `build_bare`, and adds the model files in the order `main` expects them. The [build of EmbeddingGemma 2](../embeddinggemma-2/build.sh) shows a media build, and [Lupe's](../lupe-multilingual-reranker-small/build.sh) a model that must be converted.
+
+Then add the program to the list in [the workflow](../.github/workflows/images.yml).
+
+## 6. Put the rest beside it
+
+- `deploy.yaml`, with the image's name and tag on one plain `image:` line.
+- `MODEL`, which names the model, its exact version and the files in each image.
+- `LICENSE`, the model's own.
+- `README.md`, like that of the other programs, with a link from the front page.
+
+## 7. Try it
+
+Put known answers in the program's tests, and [run all tests](build.md#test-it). Then build it:
+
+```sh
+./build.sh PROGRAM
+```
+
+Start it and make its calls. `/v1/models` must name the model, and `/health` must answer while it works. At last make the image, from a clean commit:
+
+```sh
+./image.sh PROGRAM
+```
+
+## Keep it fast
+
+A later change must not make a program slower. Run old and new in turn, ten times each: a short call on one core, a long one on eight, and eight short ones together. If the middle pair is more than 2% slower, the change stops.
+
+If the machine is not quiet enough for that, count instructions with `blood profile --compare`.
