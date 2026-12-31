@@ -174,9 +174,9 @@ test "all ceilings and the cached program fit in the container, however many CPU
     let limit = 1024u64 << 20
     provide { std.sys.Host } { assert std.sys.Fs.read_text("$NAME/deploy.yaml")?.contains("memory: ${limit >> 20}Mi }") }
     let l = load()
-    assert l.places(limit, 165_000_000, 4) == hagel.Places { workers: 4, long: 3 }
-    for cpus in [1u64, 2, 4, 8, 16, 64] {
-        let p = l.places(limit, 165_000_000, cpus)
-        assert l.rest + p.workers * l.long + 165_000_000 + 100_000_000 <= limit
-    }
+    let r = l.room(limit, 165_000_000)
+    assert l.rest + r.bytes + 165_000_000 + 100_000_000 == limit
+    assert r.most(4) == (4, 3)
+    let (calls, _) = r.most(64)
+    assert calls > 4 && calls * l.long <= r.bytes
 }

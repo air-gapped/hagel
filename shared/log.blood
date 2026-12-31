@@ -53,7 +53,7 @@ fn setting(name: str, otherwise: str) -> Setting needs { std.sys.Env } {
     }
 }
 
-fn log_start(settings: [Setting], threads: u64, about: About, places: Places, memory: Option<u64>) needs { std.sys.Clock, std.sys.Stdio } {
+fn log_start(settings: [Setting], threads: u64, about: About, most: (u64, u64), memory: Option<u64>) needs { std.sys.Clock, std.sys.Stdio } {
     let l = hagel.line("info", "start")
     l.text("version", about.version)
     l.text("model", about.name)
@@ -65,8 +65,8 @@ fn log_start(settings: [Setting], threads: u64, about: About, places: Places, me
     l.text("takes", about.takes)
     l.out.push(about.start_fields)
     l.number("threads", threads)
-    l.number("calls_at_once", places.workers)
-    l.number("long_calls_at_once", places.long)
+    l.number("calls_at_once", most.0)
+    l.number("long_calls_at_once", most.1)
     if memory is .Some(limit) { l.number("memory_limit", limit) }
     l.key("limits")
     l.out.push(limits_text(about))

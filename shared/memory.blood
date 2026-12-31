@@ -14,21 +14,29 @@ pub struct Load {
 /// Left free for what nobody has counted.
 const SPARE: u64 = 100_000_000
 
-/// So many calls are worked on at once, and so many of them may be long.
-@derive(Copy, Eq, Show)
-pub struct Places { pub workers: u64, pub long: u64 }
+/// What the work on calls may take together. Without a memory limit there is no end to it.
+@derive(Copy)
+pub struct WorkRoom { pub bytes: u64 = std.u64.MAX, pub short: u64 = 0, pub long: u64 = 0 }
 
-/// At least one call is worked on, however small the limit. Long calls leave a worker to short ones.
-pub fn Load.places(load: Load, limit: u64, model: u64, workers: u64) -> Places {
-    let room = std.u64.saturating_sub(limit, model + load.rest + SPARE)
-    // One of them may always be long.
-    let first = std.u64.saturating_sub(load.long, load.short)
-    let most = std.num.max(1u64, std.num.min(workers, std.u64.saturating_sub(room, first) / std.num.max(1u64, load.short)))
-    let long = std.num.max(1u64, most - 1)
-    if load.long > load.short {
-        long = std.num.max(1u64, std.num.min(long, std.u64.saturating_sub(room, most * load.short) / (load.long - load.short)))
-    }
-    Places { workers: most, long }
+pub fn Load.room(load: Load, limit: u64, model: u64) -> WorkRoom {
+    WorkRoom { bytes: std.u64.saturating_sub(limit, model + load.rest + SPARE), short: load.short, long: load.long }
+}
+
+/// May one more call start beside work of so many bytes? A long one leaves room for a short one, and short ones for a
+/// long one, so that neither can lock out the other. One call can always be worked on, however small the limit.
+pub fn WorkRoom.fits(r: WorkRoom, work: u64, longs: u64, long: bool) -> bool {
+    if work == 0 { return true }
+    let more = if long { r.long + if longs > 0 { r.short } else { 0 } } else { r.short + if longs == 0 { r.long } else { 0 } }
+    work + more <= r.bytes
+}
+
+/// The most calls at once, and the most long ones, for the log.
+pub fn WorkRoom.most(r: WorkRoom, workers: u64) -> (u64, u64) {
+    let (calls, work) = (1u64, r.long)
+    while calls < workers && r.fits(work, 1, false) { calls += 1; work += r.short }
+    let (longs, work) = (1u64, r.long)
+    while longs + 1 < workers && r.fits(work, longs, true) { longs += 1; work += r.long }
+    (calls, longs)
 }
 
 /// All that these limits let in, with answers of so many bytes: bodies, answers, their copies and the connections.
@@ -94,11 +102,34 @@ test "the lowest memory limit counts, its own or one above it" {
 test "no more calls are worked on than the limit has room for, and always one" {
     let load = Load { rest: 200_000_000, short: 10_000_000, long: 110_000_000 }
     // 400 MB are left for work.
-    assert load.places(1_000_000_000, 300_000_000, 4) == Places { workers: 4, long: 3 }
-    assert load.places(1_000_000_000, 300_000_000, 16) == Places { workers: 16, long: 2 }
-    assert load.places(1_000_000_000, 300_000_000, 1) == Places { workers: 1, long: 1 }
-    assert load.places(100, 300_000_000, 16) == Places { workers: 1, long: 1 }
+    let r = load.room(1_000_000_000, 300_000_000)
+    assert r.bytes == 400_000_000
+    assert r.most(4) == (4, 3)
+    assert r.most(16) == (16, 3)
+    assert r.most(1) == (1, 1)
+    assert load.room(100, 300_000_000).most(16) == (1, 1)
     // Where a short call takes as much as a long one, there are fewer of both.
-    let same = Load { rest: 200_000_000, short: 100_000_000, long: 100_000_000 }
-    assert same.places(1_000_000_000, 300_000_000, 16) == Places { workers: 4, long: 3 }
+    assert WorkRoom { bytes: 400_000_000, short: 100_000_000, long: 100_000_000 }.most(16) == (4, 3)
+    assert WorkRoom {}.most(16) == (16, 15)
+}
+
+test "in any order of calls the work stays within its room, and neither kind locks out the other" (seed: u64) {
+    for r in [WorkRoom { bytes: 400, short: 10, long: 110 }, WorkRoom { bytes: 400, short: 100, long: 100 }, WorkRoom { bytes: 230, short: 10, long: 110 }] {
+        let (shorts, longs) = (0u64, 0u64)
+        let turn = seed + 1
+        for _ in 0..2000 {
+            turn = turn * 48_271 % 2_147_483_647
+            let work = shorts * r.short + longs * r.long
+            match turn / 7 % 4 {
+                0 => if shorts > 0 { shorts -= 1 }
+                1 => if longs > 0 { longs -= 1 }
+                2 => if r.fits(work, longs, false) { shorts += 1 }
+                _ => if r.fits(work, longs, true) { longs += 1 }
+            }
+            let work = shorts * r.short + longs * r.long
+            assert work <= r.bytes
+            assert longs > 0 || r.fits(work, longs, true)
+            assert shorts > 0 || r.fits(work, longs, false)
+        }
+    }
 }

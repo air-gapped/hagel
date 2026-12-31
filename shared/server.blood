@@ -125,7 +125,7 @@ layer OnWorker(free: std.sync.Mutex<Vec<std.ReadMap>>, from: u64, to: u64, paths
         let bytes = req.rx.len()
         let path = path_of(paths, req.route_id)
         defer held.with({ mut h =>
-            if h.callers.any({ c => c.conn == meta.conn_id && c.long }) { h.long -= 1 }
+            h.worked(h.callers.any({ c => c.conn == meta.conn_id && c.long }))
             h.done(meta.conn_id, bytes)
         })
         meters.working.inc()
@@ -245,9 +245,9 @@ pub fn serve(free: std.sync.Mutex<Vec<std.ReadMap>>, from: u64, to: u64, about: 
     let limits = about.limits
     let workers = std.num.min(about.max_workers, std.num.min(threads, http.WorkerPool.max_workers()))
     let memory = memory_limit()
-    let places = Places { workers, long: std.num.max(1u64, workers - 1) }
-    if about.load is .Some(load) && memory is .Some(limit) { places = load.places(limit, to - from, workers) }
-    workers = places.workers
+    let room = if about.load is .Some(load) && memory is .Some(limit) { load.room(limit, to - from) } else { WorkRoom {} }
+    let most = room.most(workers)
+    workers = most.0
     let pool = open_pool(workers, about) catch {
         _ => {
             log_error("cannot start the worker")
@@ -266,8 +266,8 @@ pub fn serve(free: std.sync.Mutex<Vec<std.ReadMap>>, from: u64, to: u64, about: 
     defer signals.close() ?? ()
     let (server, handle) = http.BoundServer.bind(server_config(limits, ip.bits(), port.to_u16(), about.drain_ms))?
     defer handle.release()
-    log_start(settings, threads, about, places, memory)
-    let held = std.sync.Mutex.new(Held { limits: limits.clone(), most_long: places.long })
+    log_start(settings, threads, about, most, memory)
+    let held = std.sync.Mutex.new(Held { limits: limits.clone(), room })
     defer { let _ = std.sync.Mutex.into_inner(move held) }
     answer_calls(move server, signals, pool, free, from, to, about, meters, held, workers)?
     let l = line("info", "stop")

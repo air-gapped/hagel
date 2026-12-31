@@ -111,9 +111,11 @@ pub struct Held {
     pub turned_away: Vec<(http.ConnId, http.Response)> = []
     /// Pool refusals already counted and logged, by connection and fd.
     pub pool_refused: Vec<(http.ConnId, i32)> = []
-    /// Long calls being worked on, and the most there may be.
+    /// Long calls being worked on.
     pub long: u64 = 0
-    pub most_long: u64 = std.u64.MAX
+    /// The memory for work, and how much of it the calls being worked on may need.
+    pub room: WorkRoom = WorkRoom {}
+    pub work: u64 = 0
     /// Who is behind each call that waits or is worked on.
     pub callers: Vec<Caller> = []
     /// Answers being made or not read yet.
@@ -178,14 +180,16 @@ pub fn Held.queue(mut h: Held, move one: Waiting) {
     } else { h.waiting.push(move one) }
 }
 
-fn Held.ready(h: Held, w: Waiting, room: bool, now: u64) -> bool { (room || w.kind is .Short) && !h.past_wait(w, now) && !h.is_gone(w.meta.conn_id) }
+fn Held.ready(h: Held, w: Waiting, room: bool, now: u64) -> bool { (room || w.kind is .Short) && h.room.fits(h.work, h.long, !(w.kind is .Short)) && !h.past_wait(w, now) && !h.is_gone(w.meta.conn_id) }
 
 /// The next call to work on: long ones only while another worker is left for short ones.
 pub fn Held.next(mut h: Held, workers: u64, now: u64) -> Option<Waiting> {
-    let room = h.long == 0 || (h.long + 1 < workers && h.long < h.most_long)
+    let room = h.long == 0 || h.long + 1 < workers
     let old = h.waiting.find_index({ w => h.short_first && !(w.kind is .Short) && std.u64.saturating_sub(now, w.meta.start_ns) >= LONG_TURN_NS && h.ready(w, room, now) })
     let i = if old is .Some(first) { first } else { h.waiting.find_index({ w => h.ready(w, room, now) })? }
-    if !(h.waiting[i].kind is .Short) { h.long += 1 }
+    let long = !(h.waiting[i].kind is .Short)
+    if long { h.long += 1 }
+    h.work += if long { h.room.long } else { h.room.short }
     if h.limits.work_ns > 0 {
         let conn = h.waiting[i].conn
         for j in 0..h.callers.len() { if h.callers[j].conn == conn { h.callers[j].until_ns = now + h.limits.work_ns } }
@@ -226,6 +230,12 @@ pub fn Held.is_gone(h: Held, conn: http.ConnId) -> bool { h.callers.any({ c => c
 pub fn Held.overdue(mut h: Held, now: u64) { for i in 0..h.callers.len() { if h.callers[i].until_ns > 0 && now > h.callers[i].until_ns { h.callers[i].late = true } } }
 
 pub fn Held.hang_up(mut h: Held, fd: i32) { for i in 0..h.callers.len() { if h.callers[i].fd == fd { h.callers[i].gone = true } } }
+
+/// The work on this call is over, or never began.
+pub fn Held.worked(mut h: Held, long: bool) {
+    if long { h.long -= 1 }
+    h.work -= if long { h.room.long } else { h.room.short }
+}
 
 pub fn Held.done(mut h: Held, conn: http.ConnId, bytes: u64) {
     h.total -= weight(bytes)
@@ -496,7 +506,7 @@ fn start_waiting(held: std.sync.Mutex<Held>, workers: u64, reactor_id: u64, now:
         let bytes = req.rx.len()
         if http.WorkerLane.try_submit(reactor_id, conn, meta, move req, move body) is .Err(_) {
             held.with({ mut h =>
-                if !(kind is .Short) { h.long -= 1 }
+                h.worked(!(kind is .Short))
                 if !h.is_gone(conn) { h.turned_away.push((conn, overloaded(h.refusal_param))) }
                 h.done(conn, bytes)
             })

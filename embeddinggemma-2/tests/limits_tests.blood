@@ -1051,16 +1051,13 @@ test "all ceilings and the cached program leave at least 100 MB in the container
     for media in [false, true] {
         let l = load(media, limits_for(media))
         // On 4 CPUs three long calls work, and one short one. More CPUs do not take more than the limit.
-        assert l.places(limit, 867_000_000, 4) == hagel.Places { workers: 4, long: 3 }
-        for cpus in [1u64, 2, 4, 8, 16, 64] {
-            let p = l.places(limit, 867_000_000, cpus)
-            let all = l.rest + p.long * l.long + (p.workers - p.long) * l.short
-            assert cpus > 4 || all <= 1_400_000_000
-            assert all + 867_000_000 + 100_000_000 <= limit
-        }
-        assert l.places(limit, 867_000_000, 16) == hagel.Places { workers: 16, long: 1 }
+        let r = l.room(limit, 867_000_000)
+        assert l.rest + r.bytes + 867_000_000 + 100_000_000 == limit
+        assert l.rest + 3 * l.long + l.short <= 1_400_000_000
+        assert r.most(4) == (4, 3)
+        assert r.most(16) == (16, 3)
         // With ffmpeg the limit is 2700 MiB.
-        assert load(media, limits_for(media), true).places(2700 << 20, 867_000_000, 4) == hagel.Places { workers: 4, long: 3 }
+        assert load(media, limits_for(media), true).room(2700 << 20, 867_000_000).most(4) == (4, 3)
     }
 }
 
