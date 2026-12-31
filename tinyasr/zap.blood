@@ -250,7 +250,7 @@ priv fn Layer.forward(layer: Layer, weights: [u8], mut rows: [f32], frames: u64,
     if layer.feed_forward2 is .Some(feed_forward) { feed_forward.add_to(weights, mut rows, frames) }
     for i in 0..rows.len() { rows[i] = before[i] + LAYER_CHANGE_SHARE * (rows[i] - before[i]) }
     layer.norm.apply(mut rows, width)
-    for i in 0..rows.len() { rows[i] = rows[i].clamp(-LARGEST_ACTIVATION, LARGEST_ACTIVATION) }
+    hagel.clamp_all(mut rows, -LARGEST_ACTIVATION, LARGEST_ACTIVATION)
 }
 
 priv fn Stack.forward_unless_stopped(stack: Stack, weights: [u8], mut rows: [f32], frames: u64, should_stop: () -> bool) -> bool needs { std.tasks.Tasks } {

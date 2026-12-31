@@ -27,3 +27,14 @@ test "shares for a single score" {
 test "shares for widely separated scores" {
     check_shares([-200.0f32, -200.0, -200.0, -200.0, -200.0, -200.0, -200.0, 0.0], 0, 8)
 }
+
+test "a whole list is clamped to the bits std clamps each number to" {
+    let numbers = [std.f32.NAN, -std.f32.NAN, std.f32.INFINITY, -std.f32.INFINITY, -0.0f32, 0.0, 1.0, -1.0, 1.0000001, -1.0000001, 0.99999994, 1.0e-39, -1.0e-39, 2.5, -2.5, 3.0e38, -3.0e38, 0.5, -0.5]
+    for (low, high) in [(-1.0f32, 1.0f32), (0.0f32, 1.0f32), (-0.0f32, 0.0f32), (0.0f32, -0.0f32), (-1.0f32, -0.0f32), (-std.f32.INFINITY, std.f32.INFINITY), (0.5f32, 0.5f32)] {
+        for length in 0..numbers.len() + 1 {
+            let clamped = numbers[..length].to_vec()
+            clamp_all(mut clamped, low, high)
+            for i in 0..length { assert clamped[i].to_bits() == std.num.clamp(numbers[i], low, high).to_bits() }
+        }
+    }
+}

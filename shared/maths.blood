@@ -224,6 +224,13 @@ pub fn gelu_then_multiply(mut values: [f32], factors: [f32]) requires values.len
 @inline(always)
 pub fn add_to(mut sum: [f32], addend: [f32]) requires sum.len() == addend.len() { for i in 0..sum.len() { sum[i] = sum[i] + addend[i] } }
 
+pub fn clamp_all(mut values: [f32], low: f32, high: f32) requires low <= high {
+    for i in 0..values.len() {
+        let x = values[i]
+        values[i] = if x < low { low } else if x > high { high } else { x }
+    }
+}
+
 pub fn copy_to(mut to: [f32], from: [f32]) requires to.len() == from.len() { for i in 0..to.len() { to[i] = from[i] } }
 
 priv fn dot_four_by_two(queries: [f32], query_step: u64, keys: [f32], key_step: u64, head_size: u64) -> [f32; 8] {

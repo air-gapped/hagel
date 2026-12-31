@@ -37,16 +37,12 @@ priv fn audio_matrix(model_file: [u8], tensor: hagel.Tensor) -> Vec<f32> {
     values
 }
 
-priv fn clamp_all(mut values: [f32], low: f32, high: f32) {
-    for i in 0..values.len() { values[i] = std.num.clamp(values[i], low, high) }
-}
-
 priv fn audio_number(model_file: [u8], model: hagel.Model, name: str) -> f32 { hagel.read_f32(model_file, model.tensors[model.tensor_index(name)].offset) }
 
 pub fn audio_clamped_multiply(model_file: [u8], model: hagel.Model, name: str, mut input: [f32], row_count: u64, mut multiply_scratch: hagel.MultiplyScratch, mut output: [f32]) needs { std.tasks.Tasks } {
-    clamp_all(mut input, audio_number(model_file, model, "$name.input_min"), audio_number(model_file, model, "$name.input_max"))
+    hagel.clamp_all(mut input, audio_number(model_file, model, "$name.input_min"), audio_number(model_file, model, "$name.input_max"))
     hagel.multiply_matrix(model_file, model.tensors[model.tensor_index("$name.weight")], input, row_count, mut multiply_scratch, mut output)
-    clamp_all(mut output, audio_number(model_file, model, "$name.output_min"), audio_number(model_file, model, "$name.output_max"))
+    hagel.clamp_all(mut output, audio_number(model_file, model, "$name.output_min"), audio_number(model_file, model, "$name.output_max"))
 }
 
 pub fn audio_visible_tokens(query: u64, token_count: u64) -> (u64, u64) {
@@ -149,7 +145,7 @@ priv fn audio_norm(model_file: [u8], model: hagel.Model, name: str, mut values: 
 }
 
 priv fn audio_clamped_norm(model_file: [u8], model: hagel.Model, name: str, mut values: [f32]) needs { std.tasks.Tasks } {
-    clamp_all(mut values, -AUDIO_VALUE_LIMIT, AUDIO_VALUE_LIMIT)
+    hagel.clamp_all(mut values, -AUDIO_VALUE_LIMIT, AUDIO_VALUE_LIMIT)
     audio_norm(model_file, model, name, mut values)
 }
 
