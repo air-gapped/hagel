@@ -1,0 +1,50 @@
+namespace lupe
+
+test "lupe splits on space marks and finds ordinary added words before normalization" {
+    provide { std.sys.Host } {
+        let model_file = std.sys.Fs.read("models/lupe-multilingual-reranker-small-Q8_0.gguf")?
+        let model = hagel.open_model(model_file)?
+        let tokenizer = open_tokenizer(model_file, model)
+        let cases: Vec<(str, Vec<u32>)> = [
+            ("", []),
+            ("  two  spaces ", [235248u32, 1378, 235248, 14130, 235248]),
+            ("a\nb\n\n\nc", [476u32, 108, 518, 110, 498]),
+            ("\t\ttab", [255969u32, 6684]),
+            ("▁already", [3303u32]),
+            ("▁▁a", [139u32, 476]),
+            ("<unused7>[@BOS@]", [14u32, 6]),
+            ("</s> <h1>x</h1>", [213u32, 235248, 185, 1141, 192]),
+            ("> </", [1562u32, 2692]),
+            ("x<eos>y", [1141u32, 235322, 96396, 235313, 235267]),
+        ]
+        for example in cases {
+            assert tokenize_one_past(model_file, tokenizer, model, std.bytes.of_str(example.0)) == example.1
+        }
+        for word in ["<pad>", "<eos>", "<bos>", "<unk>", "<mask>", "<start_of_turn>", "<end_of_turn>"] {
+            let ids = tokenize_one_past(model_file, tokenizer, model, std.bytes.of_str("x${word}y"))
+            assert ids.len() > 2
+            for id in ids { assert id > 4 && id != 106 && id != 107 }
+        }
+    }
+}
+
+test "lupe pairs keep the question and trim the end of the passage" {
+    assert join_pair([9u32, 10], [11u32, 12], 6) == [2u32, 9, 10, 1, 11, 1]
+    assert join_pair([], [], 3) == [2u32, 1, 1]
+}
+
+test "lupe stops one token past the limit without changing the prefix" {
+    provide { std.sys.Host } {
+        let model_file = std.sys.Fs.read("models/lupe-multilingual-reranker-small-Q8_0.gguf")?
+        let model = hagel.open_model(model_file)?
+        let tokenizer = open_tokenizer(model_file, model)
+        for word in ["a", "abCdef", "🧊", "中文", " z", "<unused7>", " 雪▁a\n"] {
+            let text = word.repeat(60_000 / word.len())
+            let text_bytes = std.bytes.of_str(text)
+            let all_ids = tokenize_one_past(model_file, tokenizer, model, text_bytes, text_bytes.len())
+            for limit in [1u64, 256, 512] {
+                assert tokenize_one_past(model_file, tokenizer, model, text_bytes, limit) == all_ids[..limit + 1]
+            }
+        }
+    }
+}

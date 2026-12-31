@@ -1,0 +1,12 @@
+namespace lupe_converter
+
+test "q8 blocks keep the step in f16 and round ties away from zero" {
+    let source = std.bytes.Bytes.new()
+    for weight in [127.0f32, 0.5, -0.5, 0.49999997, -0.49999997, -63.5, 3.0] { source.push_u32_le(weight.to_bits()) }
+    source.resize(2 * Q8_BLOCK_WEIGHTS * F32_BYTES, 0)
+    let blocks = std.bytes.Bytes.new()
+    write_q8_blocks(source.view_of(), mut blocks)
+    assert blocks.len() == 2 * Q8_BLOCK_BYTES
+    assert blocks.view_of()[..9] == [0u8, 0x3c, 127, 1, 255, 0, 0, 192, 3]
+    assert blocks.view_of()[9..] == [0u8; 59]
+}

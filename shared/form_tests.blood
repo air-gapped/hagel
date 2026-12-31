@@ -1,0 +1,40 @@
+namespace hagel
+
+priv const FORM_TYPE: str = "multipart/form-data; boundary=\"abc\""
+priv const FILE_PART: str = "--abc\r\nContent-Disposition: form-data; name=\"file\"; filename=\"å; \\\"one\\\".wav\"\r\n\r\n"
+
+test "multipart keeps binary file bounds and later fields" {
+    let sound = "abc\r\n--abcX\r\n--abc--more"
+    let body = "$FILE_PART$sound\r\n--abc\r\nContent-Disposition: form-data; name=language\r\n\r\nsv\r\n--abc--\r\n"
+    let form = read_form(FORM_TYPE, body)?
+    assert body[form.file_start..form.file_end] == sound
+    assert form.fields == [("language", "sv")]
+}
+
+test "multipart needs one nonempty file and a closing boundary" {
+    let end = "\r\n--abc--"
+    for body in ["--abc\r\nContent-Disposition: form-data; name=x\r\n\r\nx$end",
+        "${FILE_PART}a\r\n${FILE_PART}b$end", "$FILE_PART$end", "${FILE_PART}a\r\n--abc-"] {
+        assert (try read_form(FORM_TYPE, body)) is .Err(_)
+    }
+}
+
+priv fn part(name: str, value: str) -> str { "--abc\r\nContent-Disposition: form-data; name=$name\r\n\r\n$value\r\n" }
+
+priv fn refusal(parts: str, kind: str = FORM_TYPE) -> str {
+    match try read_form(kind, "$parts--abc--") { .Ok(_) => "", .Err(w) => w.message.clone() }
+}
+
+test "a recording in another field is told where it belongs" {
+    let long = std.text.repeat("x", 8193)
+    let (sv, file, prompt) = (part("language", "sv"), part("file", "abc"), part("prompt", long))
+    for parts in [part("audio; filename=\"a.wav\"", long), "${part("audio", long)}$sv", "$sv${part("File", long)}", part("audio", "short"), sv.clone()] {
+        assert refusal(parts).contains("the recording in the field \"file\"")
+    }
+    assert refusal(sv, "application/json").contains("the recording in the field \"file\"")
+    // With a file there, a text field that is too long is just that, whichever comes first.
+    for parts in ["$file$prompt", "$prompt$file"] { assert refusal(parts).contains("at most 8192 b") }
+    assert refusal("${part("prompt", long[1..])}$file") == ""
+    assert refusal("$file$file") == "send only one file"
+    assert refusal(part("file", "")) == "the file is empty"
+}

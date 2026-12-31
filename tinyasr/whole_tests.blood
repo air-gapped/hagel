@@ -1,0 +1,28 @@
+namespace tinyasr
+
+test "pieces are cut at the longest silence" {
+    let speech: Vec<bool> = []
+    for i in 0..1500u64 { speech.push(i >= 100 && !(i >= 400 && i < 410) && !(i >= 500 && i < 530) && i < 1400) }
+    assert cut_at_pauses(speech, 0, speech.len()) == [(0, 510), (510, 1112), (1112, 1500)]
+    assert cut_at_pauses(speech, 0, 400) == [(0, 400)]
+    assert unheard_gaps([], speech, 40, 400) == [(0, 40, 400)]
+    assert unheard_gaps([], speech, 40, speech.len()) == [(0, 40, 510), (0, 510, 1112), (0, 1112, 1500)]
+    assert cut_at_pauses([false, false], 0, 2) == []
+}
+
+test "only retry enough unheard voice and separate the speakers" {
+    let speech = Vec.filled<bool>(110, true)
+    for i in 35..65u64 { speech[i] = false }
+    assert unheard_gaps([], speech, 0, 34, 1) == []
+    assert unheard_gaps([], speech, 0, 35, 1) == [(0, 0, 35)]
+    assert unheard_gaps([], speech, 0, 110, 1) == [(0, 0, 50), (0, 50, 110)]
+    assert frames_to_hear(speech, 50, 100, 2, true) == (57, 110)
+}
+
+test "own long pauses without decoding them" {
+    let speech = Vec.filled<bool>(4000, false)
+    for i in 1000..1100u64 { speech[i] = true }
+    assert cut_at_pauses(speech, 0, speech.len()) == [(0, 4000)]
+    assert frames_to_hear(speech, 0, 4000, 0) == (950, 1138)
+    assert frames_to_hear(speech, 990, 1110, 1) == (990, 1110)
+}
