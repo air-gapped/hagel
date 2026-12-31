@@ -116,6 +116,10 @@ pub layer Transcriptions(engine: Engine, vad: tinyasr.vad.Vad, codes: Vec<str>, 
 }
 
 pub fn transcribe_call(engine: Engine, model: [u8], vad: tinyasr.vad.Vad, codes: Vec<str>, pieces_at_once: u64, call: hagel.Call, content_type: str, body: [u8], guesser: LanguageGuesser, ffmpeg_path: str = "") -> hagel.CallResult needs { std.tasks.Tasks, hagel.Decoder } {
+    if model.len() != engine.model_bytes {
+        let message = "the model file is not the one this server opened"
+        return hagel.CallResult { response: hagel.error_response(500, hagel.Refusal.new(message, "model")), logged_error: message }
+    }
     let form = hagel.read_form(content_type, body) catch { refusal => return bad_request_result(refusal) }
     let options = parse_options(form.fields, codes) catch { refusal => return bad_request_result(refusal) }
     if !call.try_reserve_answer(MAX_ANSWER_BYTES) { return hagel.CallResult { response: hagel.overloaded_response("file") } }

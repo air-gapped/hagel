@@ -88,7 +88,7 @@ priv fn recognize(engine: Engine, file: [u8], sound: [f32], speech: [bool], code
     for route in engine.routes {
         if route.code != code { continue }
         if should_stop() { return words }
-        if sound.len() == 0 || file.len() != engine.model_bytes { return words }
+        if sound.len() == 0 { return words }
         let model = engine.models[route.model]
         let language = route.language
         let weights = file[route.weights_at..]

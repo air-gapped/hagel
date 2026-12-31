@@ -110,6 +110,9 @@ fn recordings(files: [(str,str)], missed: str = "") needs { hagel.Decoder, std.s
         let logged = "{\"request\":1${done.comma_led_log_json}}"
         assert (std.json.Cursor.new(logged).field("unheard_seconds")?.as_f64()? - 5.9).abs() < 0.000001
     }
+    let wrong_model = transcribe_call(engine, model[1..], vad, codes, width, call, "multipart/form-data; boundary=a", upload("tinyasr/speech/sv.wav", "sv")?, guesser)
+    traffic_lock.with({ mut traffic => traffic.answers.clear() })
+    assert wrong_model.response.status == 500 && wrong_model.logged_error.contains("not the one this server opened")
     for (file, first) in files {
         let path = if first != "" { "tinyasr/speech/$file" } else { "embeddinggemma-2/tests/sound/silence.flac" }
         let lang = if first != "" { std.text.split(file, ".")[0].clone() } else { "en" }
