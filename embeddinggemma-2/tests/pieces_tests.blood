@@ -158,11 +158,11 @@ fn retry_case(traffic_lock: std.sync.Mutex<hagel.Traffic>) needs { hagel.Decoder
         let v = sparse_index(mut c, hagel.Opened { id: one.id, size: one.size }, "url", { => false })?
         let work = v.check_work("url")?
         let zeros = Vec.filled(one.size, 0u8)
-        put(c.input, 0, zeros, "url")?
+        put(c.input_file, 0, zeros, "url")?
         v.more[0] = [Span { start: 0, end: one.size }]
         let (_, frames) = collect_frames(mut c, v, "url", { => false }, mut work, { move rgb, _, _ => move rgb })?
         assert frames.len() == 2
-        put(c.input, 0, zeros, "url")?
+        put(c.input_file, 0, zeros, "url")?
         v.more[0] = [Span { start: 0, end: 0 }]
         assert (try collect_frames(mut c, v, "url", { => false }, mut work, { move rgb, _, _ => move rgb })).ok() is .None
     }
@@ -199,7 +199,7 @@ fn offset_cases(traffic_lock: std.sync.Mutex<hagel.Traffic>) needs { hagel.Decod
                 hagel.Refusal { message, .. } => message
                 _ => ?
             }
-            LocalHost.close(c.input)
+            LocalHost.close(c.input_file)
             assert why == "the MP4 index is broken or cut short"
         }
     }

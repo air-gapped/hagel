@@ -83,7 +83,7 @@ fn sound_wav(rate: u32, channels: u16, bits: u16, kind: u16, pcm: [u8]) -> Vec<u
 }
 
 fn sound_refusal(file: [u8], most: u64) -> str {
-    try { let _ = hagel.read_sound(file, most, embeddinggemma_2.parts.MAX_SOUND_SECONDS)?; "" } catch { hagel.WrongSound { say } => say }
+    try { let _ = hagel.read_sound(file, most, embeddinggemma_2.parts.MAX_SOUND_SECONDS)?; "" } catch { hagel.WrongSound { message } => message }
 }
 
 test "sound WAV reads all widths and averages three channels" {

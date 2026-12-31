@@ -66,8 +66,8 @@ fn fill_pieces(film: hagel.Opened, fd: i32, move wanted_spans: Vec<Span>, param:
 
 fn sparse_index(mut child: hagel.Child, film: hagel.Opened, param: str, should_stop: || -> bool, prior_pixels: u64 = 0) -> Movie needs { hagel.Decoder, LocalHost, hagel.Media } fails { hagel.NoMedia, hagel.Refusal } {
     if film.disk.fd >= 0 {
-        child.input = LocalHost.pin(film.disk.fd, child.landlock)
-        if child.input < 0 { fail hagel.Refusal.new("cannot open this film. Use a non-executable file", param) }
+        child.input_file = LocalHost.pin(film.disk.fd, child.has_landlock)
+        if child.input_file < 0 { fail hagel.Refusal.new("cannot open this film. Use a non-executable file", param) }
     }
     let movie = indexed_pieces(mut child, film, param, should_stop, prior_pixels) catch {
         NeedList { reason, native } => {
@@ -96,9 +96,9 @@ fn indexed_pieces(mut child: hagel.Child, film: hagel.Opened, param: str, should
     }
     let plan = Plan { is_remote: film.disk.fd < 0 }
     if plan.is_remote {
-        child.input = LocalHost.sparse(film.size)
-        if child.input < 0 { fail hagel.Refusal.new("cannot open the video in memory", param) }
-        put(child.input, 0, head, param)?
+        child.input_file = LocalHost.sparse(film.size)
+        if child.input_file < 0 { fail hagel.Refusal.new("cannot open the video in memory", param) }
+        put(child.input_file, 0, head, param)?
     }
     let (box_start, box_count) = (0u64, 0u64)
     let index_box: Vec<u8> = []
@@ -114,7 +114,7 @@ fn indexed_pieces(mut child: hagel.Child, film: hagel.Opened, param: str, should
             let span = pages(box_start, box_start + header.len(), film.size)
             let page = Vec.filled(span.end - span.start, 0u8)
             hagel.Media.read(film, span.start, mut page, should_stop)?
-            put(child.input, span.start, page, param)?
+            put(child.input_file, span.start, page, param)?
             for j in 0..header.len() { header[j] = page[box_start - span.start + j] }
         } else { hagel.Media.read(film, box_start, mut header, should_stop)? }
         let box_bytes = number(header, 0, 4, true)
@@ -131,7 +131,7 @@ fn indexed_pieces(mut child: hagel.Child, film: hagel.Opened, param: str, should
             for j in 0..known { index_box[j] = head[box_start + j] }
             if known < box_bytes {
                 hagel.Media.read(film, box_start + known, mut index_box[known..], should_stop)?
-                if plan.is_remote { put(child.input, box_start + known, index_box[known..], param)? }
+                if plan.is_remote { put(child.input_file, box_start + known, index_box[known..], param)? }
             }
         }
         box_start += box_bytes
@@ -145,7 +145,7 @@ fn indexed_pieces(mut child: hagel.Child, film: hagel.Opened, param: str, should
         let span = plan.sample_spans[i]
         if plan.wanted[i] && span.end > head.len() { spans_to_fetch.push(Span { start: std.num.max(head.len(), span.start), end: span.end }) }
     }
-    fill_pieces(film, child.input, move spans_to_fetch, param, should_stop)?
+    fill_pieces(film, child.input_file, move spans_to_fetch, param, should_stop)?
     movie.source = .Some(film)
     movie.more = move plan.more
     movie

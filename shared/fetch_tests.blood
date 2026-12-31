@@ -126,10 +126,10 @@ fn cases(plain: str, secure: str, settings0: FetchSettings, other: FetchSettings
     traffic_lock.with({ mut traffic => traffic.total_bytes = traffic.limits.max_all_calls_bytes })
     provide { Fetch(settings, traffic_lock, slots) } { rejected("$plain/whole", 503) }
     traffic_lock.with({ mut traffic => traffic.total_bytes = 0 })
-    settings.total_ms = 500
+    settings.total_timeout_ms = 500
     provide { Fetch(settings, traffic_lock, slots) } { rejected("$plain/wait3", 504) }
-    settings.total_ms = 1600
-    settings.idle_ms = 1200
+    settings.total_timeout_ms = 1600
+    settings.idle_timeout_ms = 1200
     provide { Fetch(settings, traffic_lock, slots) } { rejected("$plain/idle", 504) }
     provide { Fetch(settings, traffic_lock, slots) } { rejected("$plain/drip", 504) }
 }
@@ -163,19 +163,19 @@ fn busy_call(plain: str, settings: FetchSettings, traffic_lock: std.sync.Mutex<T
 
 test "fetch requires roots at startup only for HTTPS, even in a scratch image" {
     provide { std.sys.Env.Test, std.sys.TlsRoots.Empty, std.sys.Process.Test, std.sys.MemFs(), std.sys.Stdio.Capture } {
-        assert FetchSettings.env().hosts == ""
+        assert FetchSettings.env().allowed_hosts == ""
         std.sys.Env.Test.set("HAGEL_MEDIA_HOSTS", "http://store")
-        assert FetchSettings.env().hosts == "http://store"
+        assert FetchSettings.env().allowed_hosts == "http://store"
         assert std.sys.Stdio.Capture.stderr_text()? == ""
         std.sys.Env.Test.set("HAGEL_MEDIA_HOSTS", "http://store,bucket")
-        assert FetchSettings.env().hosts == ""
+        assert FetchSettings.env().allowed_hosts == ""
         assert std.sys.Stdio.Capture.stderr_text()?.contains("HAGEL_MEDIA_CA")
         std.sys.Fs.write("/empty", b"")?
         std.sys.Fs.write("/broken", b"not a PEM")?
         for key in ["SSL_CERT_FILE", "HAGEL_MEDIA_CA"] {
             for empty in ["/empty", "/broken", "/no-such-ca.pem"] {
                 std.sys.Env.Test.set(key, empty)
-                assert FetchSettings.env().hosts == ""
+                assert FetchSettings.env().allowed_hosts == ""
                 assert std.sys.Stdio.Capture.stderr_text()?.contains(key)
             }
         }

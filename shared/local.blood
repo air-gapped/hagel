@@ -9,58 +9,58 @@ pub shareable service LocalIO {
     fn read(file: DiskFile, at: u64, mut into: [u8]) -> i32;
 }
 
-struct LocalEntry { id: u64, file: DiskFile, param: str }
-struct Directory { files: Vec<LocalEntry> = [], used: u64 = 0, local: u64 = 0 }
+struct LocalEntry { id: u64, disk_file: DiskFile, param: str }
+struct Directory { files: Vec<LocalEntry> = [], read_bytes: u64 = 0, charged_bytes: u64 = 0 }
 
 fn unavailable(param: str) -> NoMedia { NoMedia { status: 400, message: "cannot read this media file", param: param.clone() } }
 
 fn close_local(move state: std.sync.Mutex<Directory>, traffic_lock: std.sync.Mutex<Traffic>) needs { LocalIO } {
-    let dir = std.sync.Mutex.into_inner(move state)
-    traffic_lock.with({ mut traffic => traffic.total_bytes -= dir.local })
-    for entry in dir.files { LocalIO.close(entry.file.fd) }
+    let local_files = std.sync.Mutex.into_inner(move state)
+    traffic_lock.with({ mut traffic => traffic.total_bytes -= local_files.charged_bytes })
+    for file in local_files.files { LocalIO.close(file.disk_file.fd) }
 }
 
-pub layer Local(root: str, folder: i32, traffic_lock: std.sync.Mutex<Traffic>): Media needs { LocalIO, Media } {
+pub layer Local(root: str, root_fd: i32, traffic_lock: std.sync.Mutex<Traffic>): Media needs { LocalIO, Media } {
     let state: std.sync.Mutex<Directory> = std.sync.Mutex.new(Directory {})
     defer close_local(move state, traffic_lock)
 
-    fn open(address: str, param: str, gone: || -> bool) -> Opened fails { NoMedia } {
-        if !address.starts_with("file:") { return Media.open(address, param, gone)? }
-        if folder < 0 || gone() || !address.starts_with("file:///") || address.contains("?") || address.contains("#") { fail unavailable(param) }
+    fn open(address: str, param: str, should_stop: || -> bool) -> Opened fails { NoMedia } {
+        if !address.starts_with("file:") { return Media.open(address, param, should_stop)? }
+        if root_fd < 0 || should_stop() || !address.starts_with("file:///") || address.contains("?") || address.contains("#") { fail unavailable(param) }
         let path = ""
         std.enc.push_percent_decode(mut path, address[7..]) catch { _ => fail unavailable(param) }
-        let prefix = if root.ends_with("/") { root.clone() } else { "$root/" }
-        if !path.starts_with(prefix) { fail unavailable(param) }
+        let root_prefix = if root.ends_with("/") { root.clone() } else { "$root/" }
+        if !path.starts_with(root_prefix) { fail unavailable(param) }
         let file = DiskFile {}
-        if LocalIO.open(folder, path[prefix.len()..], mut file) != 0 { fail unavailable(param) }
+        if LocalIO.open(root_fd, path[root_prefix.len()..], mut file) != 0 { fail unavailable(param) }
         let id = std.sync.next_unique_id()
-        state.with({ mut s => s.files.push(LocalEntry { id, file, param: param.clone() }) })
+        state.with({ mut local_files => local_files.files.push(LocalEntry { id, disk_file: file, param: param.clone() }) })
         Opened { id, size: file.size, disk: file }
     }
-    fn read(one: Opened, from: u64, mut into: [u8], gone: || -> bool) fails { NoMedia } {
-        let n = into.len()
-        let (room, found) = state.with({ mut s =>
-            let room = n <= 64 * 1024 * 1024 - s.used
-            if room { s.used += n }
-            (room, s.files.find_index({ e => e.id == one.id }).map({ move i => s.files[i].clone() }))
+    fn read(media: Opened, offset: u64, mut into: [u8], should_stop: || -> bool) fails { NoMedia } {
+        let byte_count = into.len()
+        let (has_room, found) = state.with({ mut local_files =>
+            let has_room = byte_count <= MAX_CALL_MEDIA_BYTES - local_files.read_bytes
+            if has_room { local_files.read_bytes += byte_count }
+            (has_room, local_files.files.find_index({ file => file.id == media.id }).map({ move position => local_files.files[position].clone() }))
         })
-        if !room { fail NoMedia { status: 400, message: "more than 64 MB of media in one call", param: "input" } }
-        let .Some(entry) = found else { return Media.read(one, from, mut into, gone)? }
-        state.with({ mut s => try charge(traffic_lock, mut s.local, n, entry.param) })?
-        if gone() || LocalIO.read(entry.file, from, mut into) != 0 { fail unavailable(entry.param) }
+        if !has_room { fail NoMedia { status: 400, message: "more than 64 MB of media in one call", param: "input" } }
+        let .Some(file) = found else { return Media.read(media, offset, mut into, should_stop)? }
+        state.with({ mut local_files => try charge(traffic_lock, mut local_files.charged_bytes, byte_count, file.param) })?
+        if should_stop() || LocalIO.read(file.disk_file, offset, mut into) != 0 { fail unavailable(file.param) }
     }
-    fn close(one: Opened) {
-        let fd = state.with({ mut s =>
-            let .Some(i) = s.files.find_index({ e => e.id == one.id }) else { return Option<LocalEntry>.None }
-            s.files.try_remove(i)
+    fn close(media: Opened) {
+        let closed = state.with({ mut local_files =>
+            let .Some(position) = local_files.files.find_index({ file => file.id == media.id }) else { return Option<LocalEntry>.None }
+            local_files.files.try_remove(position)
         })
-        if fd is .Some(entry) { LocalIO.close(entry.file.fd) } else { Media.close(one) }
+        if closed is .Some(file) { LocalIO.close(file.disk_file.fd) } else { Media.close(media) }
     }
 }
 
 pub layer Offline: Media {
-    fn open(_address: str, param: str, _gone: || -> bool) -> Opened fails { NoMedia } { fail unavailable(param) }
-    fn read(_one: Opened, _from: u64, mut _into: [u8], _gone: || -> bool) fails { NoMedia } { fail unavailable("input") }
-    fn close(_one: Opened) {}
+    fn open(_address: str, param: str, _should_stop: || -> bool) -> Opened fails { NoMedia } { fail unavailable(param) }
+    fn read(_media: Opened, _offset: u64, mut _into: [u8], _should_stop: || -> bool) fails { NoMedia } { fail unavailable("input") }
+    fn close(_media: Opened) {}
 }
-pub fn Call.media_budget(c: Call) -> view std.sync.Mutex<Traffic> from { c } { c.traffic_lock }
+pub fn Call.media_budget(call: Call) -> view std.sync.Mutex<Traffic> from { call } { call.traffic_lock }

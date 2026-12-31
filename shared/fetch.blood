@@ -1,239 +1,244 @@
 namespace hagel
 
 pub struct FetchSettings {
-    pub hosts: str = ""
-    pub places: u64 = 4
-    roots: tls.TrustStore = tls.TrustStore.new()
-    pub total_ms: u64 = 30_000
-    pub idle_ms: u64 = 3_000
+    pub allowed_hosts: str = ""
+    pub max_calls_fetching: u64 = 4
+    trusted_roots: tls.TrustStore = tls.TrustStore.new()
+    pub total_timeout_ms: u64 = 30_000
+    pub idle_timeout_ms: u64 = 3_000
 }
 
 /// Read once before listening. The scratch image has no roots unless the owner mounts them.
 pub fn FetchSettings.env() -> FetchSettings needs { std.sys.Env, std.sys.TlsRoots, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
-    let hosts = std.sys.Env.var("HAGEL_MEDIA_HOSTS") ?? ""
-    if hosts.split(",").any({ s => s.trim() != "" && !s.trim().starts_with("http://") }) {
-        let key = if std.sys.Env.var("HAGEL_MEDIA_CA") is .Some(_) { "HAGEL_MEDIA_CA" } else { "SSL_CERT_FILE" }
-        let roots = match std.sys.Env.var(key) {
+    let allowed_hosts = std.sys.Env.var("HAGEL_MEDIA_HOSTS") ?? ""
+    if allowed_hosts.split(",").any({ host => host.trim() != "" && !host.trim().starts_with("http://") }) {
+        let certificates_setting = if std.sys.Env.var("HAGEL_MEDIA_CA") is .Some(_) { "HAGEL_MEDIA_CA" } else { "SSL_CERT_FILE" }
+        let trusted_roots = match std.sys.Env.var(certificates_setting) {
             .Some(path) => tls.TrustStore.from_pem(std.sys.Fs.read(path) ?? []) ?? tls.TrustStore.new()
             .None => tls.TrustStore.system() ?? tls.TrustStore.new()
         }
-        if roots.len() == 0 {
-            std.sys.Stdio.eprintln("HTTPS media needs trusted certificates. Set $key to a valid PEM file (HAGEL_MEDIA_CA takes precedence).")
+        if trusted_roots.len() == 0 {
+            std.sys.Stdio.eprintln("HTTPS media needs trusted certificates. Set $certificates_setting to a valid PEM file (HAGEL_MEDIA_CA takes precedence).")
             std.sys.Process.exit(2)
             return FetchSettings {}
         }
-        return FetchSettings { hosts, roots }
+        return FetchSettings { allowed_hosts, trusted_roots }
     }
-    FetchSettings { hosts }
+    FetchSettings { allowed_hosts }
 }
 
-struct Destination { url: http.Url, addr: std.sys.SocketAddr, name: tls.ServerName }
+struct Destination { url: http.Url, addr: std.sys.SocketAddr, server_name: tls.ServerName }
 
 fn refused(param: str, message: str, status: u16 = 400) -> NoMedia {
     NoMedia { status, message: message.clone(), param: param.clone() }
 }
 
-fn local4(ip: u32) -> bool { ip == 0 || ip == 0x6464_64c8 || ip >> 24 == 127 || ip >> 16 == 0xa9fe }
+fn local4(bits: u32) -> bool { bits == 0 || bits == 0x6464_64c8 || bits >> 24 == 127 || bits >> 16 == 0xa9fe }
 
 fn local_ip(ip: std.sys.IpAddr) -> bool {
     match ip {
-        .V4(v) => local4(v.bits())
-        .V6(v) => {
-            let prefix = v.lo >> 32
-            if v.hi == 0xfd00_0ec2_0000_0000 && v.lo == 0x254 { return true }
-            if v.hi >> 54 == 0x3fa || (v.hi == 0 && v.lo <= 1) { return true }
-            if v.hi >> 48 == 0x2002 { return local4((v.hi >> 16).to_u32()) }
-            let embedded = (v.hi == 0 && (prefix == 0 || prefix == 0xffff || prefix == 0xffff0000))
-                || v.hi == 0x0064_ff9b_0000_0000 || v.hi >> 16 == 0x0064_ff9b_0001
-            embedded && local4(v.lo.to_u32())
+        .V4(address) => local4(address.bits())
+        .V6(address) => {
+            let upper_low_bits = address.lo >> 32
+            if address.hi == 0xfd00_0ec2_0000_0000 && address.lo == 0x254 { return true }
+            if address.hi >> 54 == 0x3fa || (address.hi == 0 && address.lo <= 1) { return true }
+            if address.hi >> 48 == 0x2002 { return local4((address.hi >> 16).to_u32()) }
+            let holds_ipv4 = (address.hi == 0 && (upper_low_bits == 0 || upper_low_bits == 0xffff || upper_low_bits == 0xffff0000))
+                || address.hi == 0x0064_ff9b_0000_0000 || address.hi >> 16 == 0x0064_ff9b_0001
+            holds_ipv4 && local4(address.lo.to_u32())
         }
     }
 }
 
-fn destination(address: str, hosts: str, param: str) -> Destination needs { std.sys.Dns } fails { NoMedia } {
-    if hosts.trim() == "" { fail refused(param, "set HAGEL_MEDIA_HOSTS to allow media addresses") }
+fn destination(address: str, allowed_hosts: str, param: str) -> Destination needs { std.sys.Dns } fails { NoMedia } {
+    if allowed_hosts.trim() == "" { fail refused(param, "set HAGEL_MEDIA_HOSTS to allow media addresses") }
     let url = http.parse_url(address) ?? fail refused(param, "expected an http or https address without a user name")
-    checked(move url, hosts, param)?
+    checked(move url, allowed_hosts, param)?
 }
 
-fn checked(move url: http.Url, hosts: str, param: str) -> Destination needs { std.sys.Dns } fails { NoMedia } {
-    let key = if url.scheme is .Https { url.host.clone() } else { "http://${url.host}" }
-    let explicit = "$key:${url.port}"
-    let default_port = url.port == http.default_port(url.scheme)
-    if !hosts.split(",").any({ entry =>
-        entry.trim().eq_ignore_ascii_case(explicit) || (default_port && entry.trim().eq_ignore_ascii_case(key))
+fn checked(move url: http.Url, allowed_hosts: str, param: str) -> Destination needs { std.sys.Dns } fails { NoMedia } {
+    let host_entry = if url.scheme is .Https { url.host.clone() } else { "http://${url.host}" }
+    let host_and_port = "$host_entry:${url.port}"
+    let is_default_port = url.port == http.default_port(url.scheme)
+    if !allowed_hosts.split(",").any({ entry =>
+        entry.trim().eq_ignore_ascii_case(host_and_port) || (is_default_port && entry.trim().eq_ignore_ascii_case(host_entry))
     }) {
         fail refused(param, "media host is not in HAGEL_MEDIA_HOSTS")
     }
-    let name = tls.ServerName.parse(url.host) ?? fail refused(param, "invalid media host")
-    let addr: std.sys.SocketAddr = match name {
+    let server_name = tls.ServerName.parse(url.host) ?? fail refused(param, "invalid media host")
+    let addr: std.sys.SocketAddr = match server_name {
         .Ip4 { addr } => .V4 { ip: std.sys.Ipv4Addr.from_bits(addr), port: url.port }
         .Ip6 { hi, lo } => .V6 { ip: std.sys.Ipv6Addr { hi, lo }, port: url.port }
         _ => {
-            let missing = refused(param, "could not resolve media host", 502)
-            let answers = std.sys.Dns.resolve(url.host) ?? fail missing
+            let not_resolved = refused(param, "could not resolve media host", 502)
+            let answers = std.sys.Dns.resolve(url.host) ?? fail not_resolved
             let first: Option<std.sys.SocketAddr> = .None
             for answer in answers {
-                let ip = std.sys.IpAddr.parse(answer) ?? fail missing
+                let ip = std.sys.IpAddr.parse(answer) ?? fail not_resolved
                 if local_ip(ip) { fail refused(param, "media host resolves to a local address") }
                 if first is .None {
                     first = .Some(match ip {
-                        .V4(v) => .V4 { ip: v, port: url.port }
-                        .V6(v) => .V6 { ip: v, port: url.port }
+                        .V4(address) => .V4 { ip: address, port: url.port }
+                        .V6(address) => .V6 { ip: address, port: url.port }
                     })
                 }
             }
-            first ?? fail missing
+            first ?? fail not_resolved
         }
     }
-    Destination { url, addr, name }
+    Destination { url, addr, server_name }
 }
 
-const WHOLE: u64 = 20 * 1024 * 1024
+pub const MAX_CALL_MEDIA_BYTES: u64 = 64 * 1024 * 1024
+const MAX_REPLY_HEAD_BYTES: u64 = 65536
+const READ_BYTES: u64 = 65536
+const CONNECT_TIMEOUT_MS: u64 = 3000
+const MAX_REDIRECTS: u64 = 3
+const MAX_WHOLE_FILE_BYTES: u64 = 20 * 1024 * 1024
 /// No real file is larger. A host that says so must not make a caller's sums overflow, since a trap ends the server.
-const LARGEST: u64 = 1 << 50
-const SLOW: str = "media host took too long"
-const CHANGED: str = "media file changed or the server cannot send pieces"
+const MAX_CLAIMED_FILE_BYTES: u64 = 1 << 50
+const TOOK_TOO_LONG: str = "media host took too long"
+const FILE_CHANGED: str = "media file changed or the server cannot send pieces"
 const BAD_REPLY: str = "invalid or incomplete response from media host"
-const TOO_BIG: str = "media host sent a whole file larger than 20 MB"
-const BUSY: str = "no room to fetch media, try again later"
+const WHOLE_FILE_TOO_LARGE: str = "media host sent a whole file larger than 20 MB"
+const NO_ROOM_TO_FETCH: str = "no room to fetch media, try again later"
 
 struct Remote {
     id: u64
     param: str
-    original: str
-    dest: Destination
+    shown_address: str
+    destination: Destination
     size: u64 = 0
-    tag: str = ""
+    etag: str = ""
     redirects: u64 = 0
-    cached: u64 = 0
+    cached_bytes: u64 = 0
     body: std.bytes.Bytes = std.bytes.Bytes.new()
 }
 
-struct Transfers { opens: u64 = 0, files: Vec<Remote> = [], used: u64 = 0, until: u64 }
+struct Transfers { open_files: u64 = 0, files: Vec<Remote> = [], charged_bytes: u64 = 0, deadline_ns: u64 }
 
-fn finish_fetch(move state: std.sync.Mutex<Transfers>, traffic_lock: std.sync.Mutex<Traffic>, slots: std.sync.Mutex<u64>) {
-    let s = std.sync.Mutex.into_inner(move state)
-    if s.opens > 0 { slots.with({ mut n => n -= 1 }) }
-    let used = s.used
+fn finish_fetch(move state: std.sync.Mutex<Transfers>, traffic_lock: std.sync.Mutex<Traffic>, calls_fetching: std.sync.Mutex<u64>) {
+    let transfers = std.sync.Mutex.into_inner(move state)
+    if transfers.open_files > 0 { calls_fetching.with({ mut calls => calls -= 1 }) }
+    let used = transfers.charged_bytes
     traffic_lock.with({ mut traffic => traffic.total_bytes -= used })
 }
 
-fn charge(traffic_lock: std.sync.Mutex<Traffic>, mut used: u64, n: u64, param: str) fails { NoMedia } {
-    if n > 64 * 1024 * 1024 - used { fail refused(param, "more than 64 MB of media in one call") }
+fn charge(traffic_lock: std.sync.Mutex<Traffic>, mut charged_bytes: u64, bytes: u64, param: str) fails { NoMedia } {
+    if bytes > MAX_CALL_MEDIA_BYTES - charged_bytes { fail refused(param, "more than 64 MB of media in one call") }
     if !traffic_lock.with({ mut traffic =>
-        if n > std.u64.saturating_sub(traffic.limits.max_all_calls_bytes, traffic.total_bytes) { return false }
-        traffic.total_bytes += n
+        if bytes > std.u64.saturating_sub(traffic.limits.max_all_calls_bytes, traffic.total_bytes) { return false }
+        traffic.total_bytes += bytes
         true
-    }) { fail refused(param, BUSY, 503) }
-    used += n
+    }) { fail refused(param, NO_ROOM_TO_FETCH, 503) }
+    charged_bytes += bytes
 }
 
 /// Provide once per call inside the worker. No lock spans I/O.
 /// Pieces can outlive close in the caller's file, so keep their charge until the scope ends.
 /// The program chooses who does the encryption by the tls.Tls it provides.
-pub layer Fetch(settings: FetchSettings, traffic_lock: std.sync.Mutex<Traffic>, slots: std.sync.Mutex<u64>): Media needs { std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
+pub layer Fetch(settings: FetchSettings, traffic_lock: std.sync.Mutex<Traffic>, calls_fetching: std.sync.Mutex<u64>): Media needs { std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
     let state: std.sync.Mutex<Transfers> = start_fetch(settings)
-    defer finish_fetch(move state, traffic_lock, slots)
+    defer finish_fetch(move state, traffic_lock, calls_fetching)
 
-    fn open(address: str, param: str, gone: || -> bool) -> Opened fails { NoMedia } {
-        if !state.with({ mut s =>
-            if s.opens == 0 && !slots.with({ mut n =>
-                if n >= settings.places { return false }
-                n += 1
+    fn open(address: str, param: str, should_stop: || -> bool) -> Opened fails { NoMedia } {
+        if !state.with({ mut transfers =>
+            if transfers.open_files == 0 && !calls_fetching.with({ mut calls =>
+                if calls >= settings.max_calls_fetching { return false }
+                calls += 1
                 true
             }) { return false }
-            s.opens += 1
+            transfers.open_files += 1
             true
-        }) { fail refused(param, BUSY, 503) }
-        errdefer release_open(state, slots)
-        let _ = deadline(state.with({ mut s => s.until }), 3000, param, gone)?
+        }) { fail refused(param, NO_ROOM_TO_FETCH, 503) }
+        errdefer release_open(state, calls_fetching)
+        let _ = deadline(state.with({ mut transfers => transfers.deadline_ns }), CONNECT_TIMEOUT_MS, param, should_stop)?
         let id = std.sync.next_unique_id()
-        let dest = destination(address, settings.hosts, param)?
-        let end = dest.url.target.find("?") ?? dest.url.target.len()
-        let original = if end <= 1024 { " (${dest.url.host}${dest.url.target[..end]})" } else { "" }
-        let file = Remote { id, param: param.clone(), original, dest: move dest }
+        let destination = destination(address, settings.allowed_hosts, param)?
+        let query_start = destination.url.target.find("?") ?? destination.url.target.len()
+        let shown_address = if query_start <= 1024 { " (${destination.url.host}${destination.url.target[..query_start]})" } else { "" }
+        let file = Remote { id, param: param.clone(), shown_address, destination: move destination }
         let probe: [u8; 1] = [0]
-        errdefer release_cache(traffic_lock, state, file.cached)
-        transfer(settings, traffic_lock, state, mut file, 0, mut probe, gone)?
+        errdefer release_cache(traffic_lock, state, file.cached_bytes)
+        transfer(settings, traffic_lock, state, mut file, 0, mut probe, should_stop)?
         let size = file.size
-        state.with({ mut s => s.files.push(move file) })
+        state.with({ mut transfers => transfers.files.push(move file) })
         Opened { id, size }
     }
 
-    fn read(one: Opened, from: u64, mut into: [u8], gone: || -> bool) fails { NoMedia } {
-        let file = state.with({ mut s => take_remote(mut s, one.id) })
+    fn read(media: Opened, offset: u64, mut into: [u8], should_stop: || -> bool) fails { NoMedia } {
+        let file = state.with({ mut transfers => take_remote(mut transfers, media.id) })
             ?? fail refused("input", "media file is closed")
-        defer state.with({ mut s => s.files.push(move file) })
-        if from > file.size || into.len() > file.size - from { fail refused(file.param, "read past end of media") }
-        if gone() { fail refused(file.param, CALLER_HUNG_UP) }
+        defer state.with({ mut transfers => transfers.files.push(move file) })
+        if offset > file.size || into.len() > file.size - offset { fail refused(file.param, "read past end of media") }
+        if should_stop() { fail refused(file.param, CALLER_HUNG_UP) }
         if into.len() == 0 { return }
-        let n = into.len()
-        state.with({ mut s => try charge(traffic_lock, mut s.used, n, file.param) })?
-        if file.tag == "" {
-            for j in 0..n { into[j] = file.body.byte(from + j) }
+        let byte_count = into.len()
+        state.with({ mut transfers => try charge(traffic_lock, mut transfers.charged_bytes, byte_count, file.param) })?
+        if file.etag == "" {
+            for i in 0..byte_count { into[i] = file.body.byte(offset + i) }
             return
         }
-        transfer(settings, traffic_lock, state, mut file, from, mut into, gone)?
+        transfer(settings, traffic_lock, state, mut file, offset, mut into, should_stop)?
     }
 
-    fn close(one: Opened) {
-        if state.with({ mut s => take_remote(mut s, one.id) }) is .Some(file) {
-            release_cache(traffic_lock, state, file.cached)
-            release_open(state, slots)
+    fn close(media: Opened) {
+        if state.with({ mut transfers => take_remote(mut transfers, media.id) }) is .Some(file) {
+            release_cache(traffic_lock, state, file.cached_bytes)
+            release_open(state, calls_fetching)
         }
     }
 }
 
 fn release_cache(traffic_lock: std.sync.Mutex<Traffic>, state: std.sync.Mutex<Transfers>, bytes: u64) {
     if bytes == 0 { return }
-    state.with({ mut s => s.used -= bytes })
+    state.with({ mut transfers => transfers.charged_bytes -= bytes })
     traffic_lock.with({ mut traffic => traffic.total_bytes -= bytes })
 }
 
-fn release_open(state: std.sync.Mutex<Transfers>, slots: std.sync.Mutex<u64>) {
-    state.with({ mut s =>
-        s.opens -= 1
-        if s.opens == 0 { slots.with({ mut n => n -= 1 }) }
+fn release_open(state: std.sync.Mutex<Transfers>, calls_fetching: std.sync.Mutex<u64>) {
+    state.with({ mut transfers =>
+        transfers.open_files -= 1
+        if transfers.open_files == 0 { calls_fetching.with({ mut calls => calls -= 1 }) }
     })
 }
 
-fn deadline(until: u64, ms: u64, param: str, gone: || -> bool) -> u64 needs { std.sys.Clock } fails { NoMedia } {
-    if gone() { fail refused(param, CALLER_HUNG_UP) }
-    let now = std.sys.Clock.now()
-    if now >= until { fail refused(param, SLOW, 504) }
-    std.num.min<u64>(until, now + ms * 1_000_000)
+fn deadline(deadline_ns: u64, timeout_ms: u64, param: str, should_stop: || -> bool) -> u64 needs { std.sys.Clock } fails { NoMedia } {
+    if should_stop() { fail refused(param, CALLER_HUNG_UP) }
+    let now_ns = std.sys.Clock.now()
+    if now_ns >= deadline_ns { fail refused(param, TOOK_TOO_LONG, 504) }
+    std.num.min<u64>(deadline_ns, now_ns + timeout_ms * 1_000_000)
 }
 
-fn dial(addr: std.sys.SocketAddr, end: u64) -> std.os.Fd needs { std.sys.Clock, std.sys.Net } fails { std.sys.IoError } {
-    let left = std.u64.saturating_sub(end, std.sys.Clock.now())
-    if left == 0 { fail std.sys.io(.TimedOut, "media") }
-    std.sys.Net.connect(addr, .Some(std.os.Timespec { sec: (left / 1_000_000_000).to_i64(), nsec: (left % 1_000_000_000).to_i64() }))?
+fn dial(addr: std.sys.SocketAddr, deadline_ns: u64) -> std.os.Fd needs { std.sys.Clock, std.sys.Net } fails { std.sys.IoError } {
+    let left_ns = std.u64.saturating_sub(deadline_ns, std.sys.Clock.now())
+    if left_ns == 0 { fail std.sys.io(.TimedOut, "media") }
+    std.sys.Net.connect(addr, .Some(std.os.Timespec { sec: (left_ns / 1_000_000_000).to_i64(), nsec: (left_ns % 1_000_000_000).to_i64() }))?
 }
 
-fn connect_media(d: Destination, roots: tls.TrustStore, end: u64, param: str) -> http.Socket
+fn connect_media(destination: Destination, trusted_roots: tls.TrustStore, deadline_ns: u64, param: str) -> http.Socket
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { std.sys.IoError, tls.Error, NoMedia } {
-    if d.url.scheme is .Http { return http.Socket.from_fd(dial(d.addr, end)?)? }
-    if roots.len() == 0 { fail refused(param, "no trusted certificates for media", 502) }
-    let cfg = tls.ClientConfig { server_name: d.name.clone(), roots: roots.clone(), alpn: ["http/1.1"] }
+    if destination.url.scheme is .Http { return http.Socket.from_fd(dial(destination.addr, deadline_ns)?)? }
+    if trusted_roots.len() == 0 { fail refused(param, "no trusted certificates for media", 502) }
+    let tls_config = tls.ClientConfig { server_name: destination.server_name.clone(), roots: trusted_roots.clone(), alpn: ["http/1.1"] }
     let seed = std.sys.Random.bytes(32) ?? fail refused(param, "could not start media TLS", 502)
     defer std.crypto.Wipe.wipe_in_place(mut seed)
-    let fd = dial(d.addr, end)?
+    let fd = dial(destination.addr, deadline_ns)?
     std.sys.Net.set_nonblocking(fd, true) catch { e => { std.sys.Net.close_quiet(move fd); fail e } }
-    let hs = tls.io.Handshake.client_manual(move cfg, move fd, tls.array32(seed), std.sys.Clock.wall())?
-    http.Socket.handshake(move hs, end)?
+    let handshake = tls.io.Handshake.client_manual(move tls_config, move fd, tls.array32(seed), std.sys.Clock.wall())?
+    http.Socket.handshake(move handshake, deadline_ns)?
 }
 
 fn transfer(settings: FetchSettings, traffic_lock: std.sync.Mutex<Traffic>, state: std.sync.Mutex<Transfers>,
-    mut file: Remote, from: u64, mut into: [u8], gone: || -> bool)
+    mut file: Remote, offset: u64, mut into: [u8], should_stop: || -> bool)
     needs { std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { NoMedia } {
-    let problem: Option<NoMedia> = try {
-        get_piece(settings, traffic_lock, state, mut file, from, mut into, gone)?
+    let failure: Option<NoMedia> = try {
+        get_piece(settings, traffic_lock, state, mut file, offset, mut into, should_stop)?
         Option.None
     } catch {
-        std.sys.IoError { kind: .TimedOut, .. } => .Some(refused(file.param, SLOW, 504))
+        std.sys.IoError { kind: .TimedOut, .. } => .Some(refused(file.param, TOOK_TOO_LONG, 504))
         std.sys.IoError { .. } => .Some(refused(file.param, "could not reach or read from media host", 502))
         tls.Error.Cert { .. } | tls.Error.Protocol { .. } | tls.Error.Alert { .. } | tls.Error.Disabled =>
             .Some(refused(file.param, "media requires TLS 1.3 and a trusted certificate", 502))
@@ -241,145 +246,145 @@ fn transfer(settings: FetchSettings, traffic_lock: std.sync.Mutex<Traffic>, stat
         tls.Error.Truncated { .. } | tls.Error.Io { .. } | http.BadReply { .. } | std.io.TooLong { .. } =>
             .Some(refused(file.param, BAD_REPLY, 502))
     }
-    if move problem is .Some(e) {
-        e.message.push(file.original)
-        fail e
+    if move failure is .Some(error) {
+        error.message.push(file.shown_address)
+        fail error
     }
 }
 
 fn get_piece(settings: FetchSettings, traffic_lock: std.sync.Mutex<Traffic>, state: std.sync.Mutex<Transfers>,
-    mut file: Remote, from: u64, mut into: [u8], gone: || -> bool)
+    mut file: Remote, offset: u64, mut into: [u8], should_stop: || -> bool)
     needs { std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
     fails { NoMedia, std.sys.IoError, tls.Error, http.BadReply, std.io.TooLong } {
-    let until = state.with({ mut s => s.until })
-    let p = file.param
-    let last = from + (into.len() - 1)
-    let headers = "Range: bytes=$from-$last\r\nAccept-Encoding: identity\r\n"
-    if file.tag != "" { headers.push("If-Match: ${file.tag}\r\n") }
+    let deadline_ns = state.with({ mut transfers => transfers.deadline_ns })
+    let param = file.param
+    let last_offset = offset + (into.len() - 1)
+    let headers = "Range: bytes=$offset-$last_offset\r\nAccept-Encoding: identity\r\n"
+    if file.etag != "" { headers.push("If-Match: ${file.etag}\r\n") }
     loop {
-        let wire = http.format_request_head(.Get, file.dest.url, "*/*", headers, 0, false)
-            ?? fail refused(p, "invalid media address")
-        let end = deadline(until, 3000, p, gone)?
-        let sock = connect_media(file.dest, settings.roots, end, p)?
-        defer sock.close_before(until)
-        sock.write_all(wire, deadline(until, settings.idle_ms, p, gone)?)?
-        let raw = std.bytes.Bytes.new()
+        let request_head = http.format_request_head(.Get, file.destination.url, "*/*", headers, 0, false)
+            ?? fail refused(param, "invalid media address")
+        let connect_deadline_ns = deadline(deadline_ns, CONNECT_TIMEOUT_MS, param, should_stop)?
+        let socket = connect_media(file.destination, settings.trusted_roots, connect_deadline_ns, param)?
+        defer socket.close_before(deadline_ns)
+        socket.write_all(request_head, deadline(deadline_ns, settings.idle_timeout_ms, param, should_stop)?)?
+        let raw_head = std.bytes.Bytes.new()
         loop {
-            let line = sock.read_line(65536 - raw.len(), deadline(until, settings.idle_ms, p, gone)?)?
-                ?? fail refused(p, BAD_REPLY, 502)
-            raw.push_bytes(line)
-            raw.push_str("\r\n")
-            if raw.len() > 65536 { fail refused(p, BAD_REPLY, 502) }
+            let line = socket.read_line(MAX_REPLY_HEAD_BYTES - raw_head.len(), deadline(deadline_ns, settings.idle_timeout_ms, param, should_stop)?)?
+                ?? fail refused(param, BAD_REPLY, 502)
+            raw_head.push_bytes(line)
+            raw_head.push_str("\r\n")
+            if raw_head.len() > MAX_REPLY_HEAD_BYTES { fail refused(param, BAD_REPLY, 502) }
             if line.len() == 0 { break }
         }
-        let head = http.parse_reply_head(raw, false)?
-        let reply = http.ClientHeaders.new()
+        let head = http.parse_reply_head(raw_head, false)?
+        let reply_headers = http.ClientHeaders.new()
         for line in head.headers.split("\r\n") {
             if line == "" { continue }
-            let pair = line.split_once(":") ?? fail refused(p, BAD_REPLY, 502)
-            reply.append(pair.before, pair.after.trim()) ?? fail refused(p, BAD_REPLY, 502)
+            let header = line.split_once(":") ?? fail refused(param, BAD_REPLY, 502)
+            reply_headers.append(header.before, header.after.trim()) ?? fail refused(param, BAD_REPLY, 502)
         }
-        for key in ["Location", "Content-Encoding", "Content-Range", "ETag"] {
-            if reply.get_all(key).len() > 1 { fail refused(p, BAD_REPLY, 502) }
+        for name in ["Location", "Content-Encoding", "Content-Range", "ETag"] {
+            if reply_headers.get_all(name).len() > 1 { fail refused(param, BAD_REPLY, 502) }
         }
         if http.is_redirect(head.status) {
-            if file.redirects == 3 { fail refused(p, "too many media redirects", 502) }
+            if file.redirects == MAX_REDIRECTS { fail refused(param, "too many media redirects", 502) }
             file.redirects += 1
-            let next = http.resolve_location(file.dest.url, reply.get("Location") ?? "")
-                ?? fail refused(p, "invalid media redirect", 502)
-            if file.dest.url.scheme is .Https && next.scheme is .Http { fail refused(p, "media redirect from https to http") }
-            file.dest = checked(move next, settings.hosts, p)?
+            let redirect_url = http.resolve_location(file.destination.url, reply_headers.get("Location") ?? "")
+                ?? fail refused(param, "invalid media redirect", 502)
+            if file.destination.url.scheme is .Https && redirect_url.scheme is .Http { fail refused(param, "media redirect from https to http") }
+            file.destination = checked(move redirect_url, settings.allowed_hosts, param)?
             continue
         }
-        let whole = head.status == 200 && file.tag == ""
-        if head.status == 412 || (head.status == 200 && !whole) { fail refused(p, CHANGED, 502) }
-        if !whole && head.status != 206 { fail refused(p, "media host returned HTTP ${head.status}", 502) }
-        if !(reply.get("Content-Encoding") ?? "identity").eq_ignore_ascii_case("identity") {
-            fail refused(p, "media host did not send identity encoding", 502)
+        let is_whole_file = head.status == 200 && file.etag == ""
+        if head.status == 412 || (head.status == 200 && !is_whole_file) { fail refused(param, FILE_CHANGED, 502) }
+        if !is_whole_file && head.status != 206 { fail refused(param, "media host returned HTTP ${head.status}", 502) }
+        if !(reply_headers.get("Content-Encoding") ?? "identity").eq_ignore_ascii_case("identity") {
+            fail refused(param, "media host did not send identity encoding", 502)
         }
-        if !whole { check_piece(mut file, reply, from, last)? }
-        let cap = if whole { WHOLE } else { into.len() }
-        let limit = if head.framing is .Sized { len } {
-            if whole && len > WHOLE { fail refused(p, TOO_BIG) }
-            if !whole && len != cap { fail refused(p, BAD_REPLY, 502) }
+        if !is_whole_file { check_piece(mut file, reply_headers, offset, last_offset)? }
+        let max_bytes = if is_whole_file { MAX_WHOLE_FILE_BYTES } else { into.len() }
+        let expected_bytes = if head.framing is .Sized { len } {
+            if is_whole_file && len > MAX_WHOLE_FILE_BYTES { fail refused(param, WHOLE_FILE_TOO_LARGE) }
+            if !is_whole_file && len != max_bytes { fail refused(param, BAD_REPLY, 502) }
             len
-        } else { cap }
-        if whole {
-            state.with({ mut s => try charge(traffic_lock, mut s.used, limit, p) })?
-            file.cached = limit
-            file.body = std.bytes.Bytes.with_capacity(limit)
+        } else { max_bytes }
+        if is_whole_file {
+            state.with({ mut transfers => try charge(traffic_lock, mut transfers.charged_bytes, expected_bytes, param) })?
+            file.cached_bytes = expected_bytes
+            file.body = std.bytes.Bytes.with_capacity(expected_bytes)
         }
-        read_media(mut sock, head.framing, until, settings.idle_ms, p, gone, mut file.body, mut into, whole, limit)?
-        if whole {
+        read_media(mut socket, head.framing, deadline_ns, settings.idle_timeout_ms, param, should_stop, mut file.body, mut into, is_whole_file, expected_bytes)?
+        if is_whole_file {
             file.size = file.body.len()
-            release_cache(traffic_lock, state, file.cached - file.size)
-            file.cached = file.size
+            release_cache(traffic_lock, state, file.cached_bytes - file.size)
+            file.cached_bytes = file.size
         }
         return
     }
 }
 
-fn check_piece(mut file: Remote, reply: http.ClientHeaders, from: u64, last: u64) fails { NoMedia } {
-    let tag = reply.get("ETag") ?? ""
-    if file.tag == "" && (tag == "" || tag.starts_with("W/")) {
+fn check_piece(mut file: Remote, reply_headers: http.ClientHeaders, offset: u64, last_offset: u64) fails { NoMedia } {
+    let etag = reply_headers.get("ETag") ?? ""
+    if file.etag == "" && (etag == "" || etag.starts_with("W/")) {
         fail refused(file.param, "media pieces require a strong ETag", 502)
     }
-    let range = reply.get("Content-Range") ?? ""
-    let prefix = "bytes $from-$last/"
-    let bad = refused(file.param, CHANGED, 502)
-    if !range.starts_with(prefix) { fail bad }
-    let size = std.num.parse_u64(range[prefix.len()..]) ?? fail bad
-    if size > LARGEST { fail bad }
-    if size <= last || (file.tag != "" && (size != file.size || file.tag != tag)) { fail bad }
-    if tag.len() < 2 || !tag.starts_with("\"") || !tag.ends_with("\"") { fail bad }
-    for i in 1..tag.len() - 1 {
-        if tag.byte(i) < 33 || tag.byte(i) == 34 || tag.byte(i) >= 127 { fail bad }
+    let range = reply_headers.get("Content-Range") ?? ""
+    let expected_prefix = "bytes $offset-$last_offset/"
+    let changed = refused(file.param, FILE_CHANGED, 502)
+    if !range.starts_with(expected_prefix) { fail changed }
+    let size = std.num.parse_u64(range[expected_prefix.len()..]) ?? fail changed
+    if size > MAX_CLAIMED_FILE_BYTES { fail changed }
+    if size <= last_offset || (file.etag != "" && (size != file.size || file.etag != etag)) { fail changed }
+    if etag.len() < 2 || !etag.starts_with("\"") || !etag.ends_with("\"") { fail changed }
+    for i in 1..etag.len() - 1 {
+        if etag.byte(i) < 33 || etag.byte(i) == 34 || etag.byte(i) >= 127 { fail changed }
     }
     file.size = size
-    file.tag = tag
+    file.etag = etag
 }
 
-fn read_media(mut sock: http.Socket, framing: http.BodyFraming, until: u64, idle: u64, p: str, gone: || -> bool,
-    mut body: std.bytes.Bytes, mut into: [u8], whole: bool, limit: u64)
+fn read_media(mut socket: http.Socket, framing: http.BodyFraming, deadline_ns: u64, idle_timeout_ms: u64, param: str, should_stop: || -> bool,
+    mut body: std.bytes.Bytes, mut into: [u8], is_whole_file: bool, expected_bytes: u64)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { NoMedia, std.sys.IoError, tls.Error, http.BadReply } {
-    let raw = std.bytes.Bytes.new()
-    let chunk = std.bytes.Bytes.new()
+    let received = std.bytes.Bytes.new()
+    let decoded = std.bytes.Bytes.new()
     let decoder = http.ChunkedDecoder.new()
-    let at = 0u64
-    let bad = refused(p, BAD_REPLY, 502)
+    let filled_bytes = 0u64
+    let bad_reply = refused(param, BAD_REPLY, 502)
     loop {
-        if framing is .Sized { .. } && at == limit { break }
-        raw.clear()
-        let n = sock.read(mut raw, 65536, deadline(until, idle, p, gone)?)?
-        if n == 0 {
+        if framing is .Sized { .. } && filled_bytes == expected_bytes { break }
+        received.clear()
+        let received_bytes = socket.read(mut received, READ_BYTES, deadline(deadline_ns, idle_timeout_ms, param, should_stop)?)?
+        if received_bytes == 0 {
             if framing is .UntilClose { break }
-            fail bad
+            fail bad_reply
         }
         if framing is .Chunked {
-            chunk.clear()
-            let consumed = decoder.feed_bounded(raw, mut chunk, limit - at) catch {
-                http.BodyTooLarge { .. } => if whole { fail refused(p, TOO_BIG) } else { fail bad }
+            decoded.clear()
+            let consumed = decoder.feed_bounded(received, mut decoded, expected_bytes - filled_bytes) catch {
+                http.BodyTooLarge { .. } => if is_whole_file { fail refused(param, WHOLE_FILE_TOO_LARGE) } else { fail bad_reply }
                 _ => ?
             }
-            if consumed != n { fail bad }
-        } else { std.mem.swap(mut raw, mut chunk) }
-        if chunk.len() > limit - at {
-            if whole && !(framing is .Sized { .. }) { fail refused(p, TOO_BIG) }
-            fail bad
+            if consumed != received_bytes { fail bad_reply }
+        } else { std.mem.swap(mut received, mut decoded) }
+        if decoded.len() > expected_bytes - filled_bytes {
+            if is_whole_file && !(framing is .Sized { .. }) { fail refused(param, WHOLE_FILE_TOO_LARGE) }
+            fail bad_reply
         }
-        if whole { body.push_bytes(chunk) }
-        else { for j in 0..chunk.len() { into[at + j] = chunk.byte(j) } }
-        at += chunk.len()
+        if is_whole_file { body.push_bytes(decoded) }
+        else { for i in 0..decoded.len() { into[filled_bytes + i] = decoded.byte(i) } }
+        filled_bytes += decoded.len()
         if decoder.is_done() { break }
     }
-    if !whole && at != limit { fail bad }
+    if !is_whole_file && filled_bytes != expected_bytes { fail bad_reply }
 }
 
 fn start_fetch(settings: FetchSettings) -> std.sync.Mutex<Transfers> needs { std.sys.Clock } {
-    std.sync.Mutex.new(Transfers { until: std.sys.Clock.now() + settings.total_ms * 1_000_000 })
+    std.sync.Mutex.new(Transfers { deadline_ns: std.sys.Clock.now() + settings.total_timeout_ms * 1_000_000 })
 }
 
-fn take_remote(mut s: Transfers, id: u64) -> Option<Remote> {
-    let i = s.files.find_index({ f => f.id == id })?
-    s.files.try_remove(i)
+fn take_remote(mut transfers: Transfers, id: u64) -> Option<Remote> {
+    let position = transfers.files.find_index({ file => file.id == id })?
+    transfers.files.try_remove(position)
 }

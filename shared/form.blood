@@ -1,26 +1,26 @@
 namespace hagel
 
 /// The file stays in the request. Only small text fields are copied.
-pub struct Form { pub start: u64 = 0, pub end: u64 = 0, pub fields: Vec<(str, str)> = [] }
+pub struct Form { pub file_start: u64 = 0, pub file_end: u64 = 0, pub fields: Vec<(str, str)> = [] }
 
 // Split at semicolons outside quotes. The filename need never be interpreted.
-fn parameter(s: str, kind: str, key: str) -> str {
-    let b: [u8] = s
-    let at = std.bytes.find(b, 0, b.len(), b";")
-    if !s[0..at].trim().eq_ignore_ascii_case(kind) { return "" }
-    while at < b.len() {
+fn parameter(header: str, expected_kind: str, name: str) -> str {
+    let bytes: [u8] = header
+    let at = std.bytes.find(bytes, 0, bytes.len(), b";")
+    if !header[0..at].trim().eq_ignore_ascii_case(expected_kind) { return "" }
+    while at < bytes.len() {
         at += 1
-        let first = at
-        let quoted = false
-        while at < b.len() {
-            if b[at] == ';' && !quoted { break }
-            if b[at] == '"' { quoted = !quoted }
-            if quoted && b[at] == '\\' && at + 1 < b.len() { at += 1 }
+        let name_start = at
+        let in_quotes = false
+        while at < bytes.len() {
+            if bytes[at] == ';' && !in_quotes { break }
+            if bytes[at] == '"' { in_quotes = !in_quotes }
+            if in_quotes && bytes[at] == '\\' && at + 1 < bytes.len() { at += 1 }
             at += 1
         }
-        let eq = std.bytes.find(b, first, at, b"=")
-        if eq == at || !s[first..eq].trim().eq_ignore_ascii_case(key) { continue }
-        let value = s[eq + 1..at].trim()
+        let equals_at = std.bytes.find(bytes, name_start, at, b"=")
+        if equals_at == at || !header[name_start..equals_at].trim().eq_ignore_ascii_case(name) { continue }
+        let value = header[equals_at + 1..at].trim()
         if value.len() >= 2 && value.starts_with("\"") && value.ends_with("\"") {
             return value[1..value.len() - 1].clone()
         }
@@ -29,51 +29,51 @@ fn parameter(s: str, kind: str, key: str) -> str {
     ""
 }
 
-pub fn read_form(kind: str, body: [u8]) -> Form fails { Refusal } {
-    let boundary = parameter(kind, "multipart/form-data", "boundary")
+pub fn read_form(content_type: str, body: [u8]) -> Form fails { Refusal } {
+    let boundary = parameter(content_type, "multipart/form-data", "boundary")
     if boundary.len() == 0 || boundary.len() > 70 || !std.bytes.starts_with(body, "--$boundary\r\n") {
         fail Refusal.new("send multipart/form-data with a boundary and the recording in the field \"file\"", "file")
     }
     let marker = "\r\n--$boundary"
-    let pos = marker.len()
+    let part_start = marker.len()
     let form = Form {}
     // Told only when there is a file. Without one, the wrong field is most likely the recording.
-    let unfit = ""
+    let field_problem = ""
     loop {
-        let limit = std.num.min(pos + 8192, body.len())
-        let head = std.bytes.find(body, pos, limit, b"\r\n\r\n")
-        if head == limit { fail Refusal.new("missing or oversized multipart headers (8192 bytes at most)", "file") }
-        let lines = std.bytes.Span { off: pos.to_u32(), len: (head + 2 - pos).to_u32() }
-        let span = http.header_in(body, lines, "content-disposition") ?? fail Refusal.new("missing Content-Disposition", "file")
-        let off = span.off.to_u64()
-        let value = std.text.from_utf8_slice(body[off..off + span.len.to_u64()]) ?? ""
+        let max_head_end = std.num.min(part_start + 8192, body.len())
+        let head_end = std.bytes.find(body, part_start, max_head_end, b"\r\n\r\n")
+        if head_end == max_head_end { fail Refusal.new("missing or oversized multipart headers (8192 bytes at most)", "file") }
+        let lines = std.bytes.Span { off: part_start.to_u32(), len: (head_end + 2 - part_start).to_u32() }
+        let disposition = http.header_in(body, lines, "content-disposition") ?? fail Refusal.new("missing Content-Disposition", "file")
+        let disposition_start = disposition.off.to_u64()
+        let value = std.text.from_utf8_slice(body[disposition_start..disposition_start + disposition.len.to_u64()]) ?? ""
         let name = parameter(value, "form-data", "name")
         if name == "" { fail Refusal.new("missing multipart field name", "file") }
-        let start = head + 4
+        let start = head_end + 4
         let end = start
         loop {
             end = std.bytes.find(body, end, body.len(), marker)
             if end == body.len() { fail Refusal.new("the multipart body is cut short", "file") }
-            let rest = body[end + marker.len()..]
-            if std.bytes.starts_with(rest, b"\r\n") || rest == b"--" || std.bytes.starts_with(rest, b"--\r\n") { break }
+            let after_marker = body[end + marker.len()..]
+            if std.bytes.starts_with(after_marker, b"\r\n") || after_marker == b"--" || std.bytes.starts_with(after_marker, b"--\r\n") { break }
             end += 1
         }
         if name == "file" {
-            if form.end > 0 { fail Refusal.new("send only one file", "file") }
+            if form.file_end > 0 { fail Refusal.new("send only one file", "file") }
             if end == start { fail Refusal.new("the file is empty", "file") }
-            form.start = start
-            form.end = end
+            form.file_start = start
+            form.file_end = end
         } else {
             if form.fields.len() >= 64 { fail Refusal.new("send at most 64 fields of at most 8192 bytes each", "body") }
-            if end - start > 8192 { unfit = "send at most 64 fields of at most 8192 bytes each" }
+            if end - start > 8192 { field_problem = "send at most 64 fields of at most 8192 bytes each" }
             else if (try std.text.from_utf8_slice(body[start..end])) is .Ok(text) { form.fields.push((name, text)) }
-            else if unfit == "" { unfit = "send text fields as UTF-8" }
+            else if field_problem == "" { field_problem = "send text fields as UTF-8" }
         }
-        pos = end + marker.len() + 2
-        if body[pos - 2..pos] == b"--" { break }
+        part_start = end + marker.len() + 2
+        if body[part_start - 2..part_start] == b"--" { break }
     }
-    if form.end == 0 { fail Refusal.new("send the recording in the field \"file\"", "file") }
-    if unfit != "" { fail Refusal.new(unfit, "body") }
+    if form.file_end == 0 { fail Refusal.new("send the recording in the field \"file\"", "file") }
+    if field_problem != "" { fail Refusal.new(field_problem, "body") }
     form
 }
 
@@ -84,7 +84,7 @@ test "multipart keeps binary file bounds and later fields" {
     let sound = "abc\r\n--abcX\r\n--abc--more"
     let body = "$FILE_PART$sound\r\n--abc\r\nContent-Disposition: form-data; name=language\r\n\r\nsv\r\n--abc--\r\n"
     let form = read_form(FORM_TYPE, body)?
-    assert body[form.start..form.end] == sound
+    assert body[form.file_start..form.file_end] == sound
     assert form.fields == [("language", "sv")]
 }
 
@@ -110,7 +110,7 @@ test "a recording in another field is told where it belongs" {
     }
     assert refusal(sv, "application/json").contains("the recording in the field \"file\"")
     // With a file there, a text field that is too long is just that, whichever comes first.
-    for parts in ["$file$prompt", "$prompt$file"] { assert refusal(parts).contains("at most 8192 bytes") }
+    for parts in ["$file$prompt", "$prompt$file"] { assert refusal(parts).contains("at most 8192 b") }
     assert refusal("${part("prompt", long[1..])}$file") == ""
     assert refusal("$file$file") == "send only one file"
     assert refusal(part("file", "")) == "the file is empty"

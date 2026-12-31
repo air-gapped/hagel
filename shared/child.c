@@ -22,14 +22,27 @@
 #include <unistd.h>
 
 struct child {
-    int pid, pipe, input, exe, landlock, wait_ms, absolute;
-    int64_t deadline, end, pts;
-    uint64_t limit;
+    int pid, pipe, input_file, program_file, has_landlock, max_wait_ms, absolute_seek;
+    int64_t child_deadline_ms, call_deadline_ms, pts;
+    uint64_t cgroup_limit_bytes;
 };
-// A child that cannot be shut in ends with one of these. child.blood names them.
-enum { ALONE = 120, OOM, FILES, LIMITS, LANDLOCK, SECCOMP, EXEC };
-static atomic_flag busy = ATOMIC_FLAG_INIT;
-#define MEMORY 400000000UL
+// The numbers here stand in child.blood too.
+enum exit_code { CANNOT_TIE_TO_PARENT = 120, CANNOT_SET_OOM_SCORE, CANNOT_CLOSE_FILES, CANNOT_SET_LIMITS, CANNOT_USE_LANDLOCK, CANNOT_USE_SECCOMP, CANNOT_EXEC };
+enum open_result { OPENED = 0, BUSY = 1, CANNOT_OPEN = -1, NO_MEMORY = -2, OPEN_TIMED_OUT = -3, NOT_STATIC = -4 };
+enum start_what { VERSION_CHECK = -1, SOUND = -3 };
+enum read_result { FINISHED = 0, READ_AGAIN = -1, READ_FAILED = -2, CHILD_TIMED_OUT = -3, CALL_TIMED_OUT = -4 };
+enum { CALL_TIMEOUT_MS = 90000, CHILD_TIMEOUT_MS = 30000, VERSION_CHECK_TIMEOUT_MS = 5000, POLL_MS = 20 };
+#ifndef SYS_landlock_create_ruleset
+#define SYS_landlock_create_ruleset 444
+#define SYS_landlock_add_rule 445
+#define SYS_landlock_restrict_self 446
+#endif
+#ifndef SYS_close_range
+#define SYS_close_range 436
+#endif
+static atomic_flag decoder_in_use = ATOMIC_FLAG_INIT;
+#define LANDLOCK_VERSION 1
+#define CHILD_MEMORY_BYTES 400000000UL
 
 static int64_t now_ms(void) {
     struct timespec t;
@@ -37,7 +50,7 @@ static int64_t now_ms(void) {
     return t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 
-static uint64_t amount(const char *path, const char *key) {
+static uint64_t read_amount(const char *path, const char *key) {
     char buf[4096] = {0};
     int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return UINT64_MAX;
@@ -58,7 +71,7 @@ uint64_t hagel_video_left(uint64_t max, uint64_t used, uint64_t file, uint64_t s
 // What is free under the tightest cgroup v2 limit, others in the group counted. UINT64_MAX says that
 // no limit can be read. The child's own ceiling is then all there is. Nothing is set aside here for
 // hagel's own work: it starts only with room for the child, and memory.blood keeps that room.
-static uint64_t allowance(uint64_t *limit) {
+static uint64_t free_cgroup_memory(uint64_t *limit) {
     *limit = UINT64_MAX;
     uint64_t room = UINT64_MAX;
     char group[4096] = {0}, path[8192];
@@ -73,13 +86,13 @@ static uint64_t allowance(uint64_t *limit) {
     dir[strcspn(dir, "\n")] = 0;
     for (;;) {
         snprintf(path, sizeof path, "/sys/fs/cgroup%s/memory.max", dir);
-        uint64_t max = amount(path, NULL);
+        uint64_t max = read_amount(path, NULL);
         if (max != UINT64_MAX) {
             if (max < *limit) *limit = max;
             snprintf(path, sizeof path, "/sys/fs/cgroup%s/memory.current", dir);
-            uint64_t used = amount(path, NULL);
+            uint64_t used = read_amount(path, NULL);
             snprintf(path, sizeof path, "/sys/fs/cgroup%s/memory.stat", dir);
-            uint64_t left = hagel_video_left(max, used, amount(path, "\nfile "), amount(path, "\nshmem "));
+            uint64_t left = hagel_video_left(max, used, read_amount(path, "\nfile "), read_amount(path, "\nshmem "));
             if (left < room) room = left;
         }
         char *slash = strrchr(dir, '/');
@@ -89,9 +102,9 @@ static uint64_t allowance(uint64_t *limit) {
     return room;
 }
 
-static void ceiling(int resource, uint64_t n) {
+static void set_limit(int resource, uint64_t n) {
     struct rlimit limit = { n, n };
-    if (setrlimit(resource, &limit)) _exit(LIMITS);
+    if (setrlimit(resource, &limit)) _exit(CANNOT_SET_LIMITS);
 }
 
 // A static program needs no other file, so the child may open none.
@@ -106,11 +119,11 @@ static int is_static(int fd) {
 }
 
 // Landlock ABI 1. No paths but the executable itself.
-static void landlock(void) {
+static void allow_only_the_program_file(void) {
     uint64_t handled = (1 << 13) - 1;
-    int rules = syscall(444, &handled, sizeof handled, 0);
+    int rules = syscall(SYS_landlock_create_ruleset, &handled, sizeof handled, 0);
     struct { uint64_t access; int fd; } path = { 5, 3 }; // EXECUTE | READ_FILE
-    if (rules < 0 || syscall(445, rules, 1, &path, 0) || syscall(446, rules, 0)) _exit(LANDLOCK);
+    if (rules < 0 || syscall(SYS_landlock_add_rule, rules, 1, &path, 0) || syscall(SYS_landlock_restrict_self, rules, 0)) _exit(CANNOT_USE_LANDLOCK);
     close(rules);
 }
 
@@ -123,7 +136,7 @@ static void landlock(void) {
 #define ALLOW RET(0x7fff0000)
 #define DENY RET(0x50000 | EPERM)
 #define OK(name) EQ(SYS_##name, 0, 1), ALLOW
-static void seccomp(void) {
+static void allow_only_decoder_calls(void) {
     struct insn { uint16_t code; uint8_t yes, no; uint32_t k; } filter[] = {
         LOAD(4), EQ(0xc000003e, 1, 0), RET(0), LOAD(0),
         // Other fcntl commands can have the kernel signal hagel. ffmpeg 9.1 uses these two.
@@ -144,59 +157,60 @@ static void seccomp(void) {
         EQ(CLONE_THREAD | CLONE_VM, 0, 1), ALLOW, DENY
     };
     struct { unsigned short len; struct insn *ptr; } prog = { sizeof filter / sizeof *filter, filter };
-    if (prctl(PR_SET_SECCOMP, 2, &prog)) _exit(SECCOMP);
+    if (prctl(PR_SET_SECCOMP, 2, &prog)) _exit(CANNOT_USE_SECCOMP);
 }
 
-static void run(int input, int output, int exe, int locked, int parent, char **args) {
+static void run_sandboxed(int input, int output, int program_file, int has_landlock, int parent, char **args) {
     if (prctl(PR_SET_PDEATHSIG, SIGKILL) || getppid() != parent ||
-        prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)) _exit(ALONE);
+        prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)) _exit(CANNOT_TIE_TO_PARENT);
     // When memory ends the kernel must take this child and not hagel. Its threads
     // cost kernel memory that no ceiling below counts.
     int oom = open("/proc/self/oom_score_adj", O_WRONLY | O_CLOEXEC);
-    if (oom < 0 || write(oom, "1000", 4) != 4) _exit(OOM);
+    if (oom < 0 || write(oom, "1000", 4) != 4) _exit(CANNOT_SET_OOM_SCORE);
     close(oom);
-    if (exe < 3) exe = fcntl(exe, F_DUPFD_CLOEXEC, 4);
-    if (exe < 0 || dup2(input, 0) < 0 || dup2(output, 1) < 0 ||
-        (exe != 3 && dup3(exe, 3, O_CLOEXEC) < 0)) _exit(FILES);
+    if (program_file < 3) program_file = fcntl(program_file, F_DUPFD_CLOEXEC, 4);
+    if (program_file < 0 || dup2(input, 0) < 0 || dup2(output, 1) < 0 ||
+        (program_file != 3 && dup3(program_file, 3, O_CLOEXEC) < 0)) _exit(CANNOT_CLOSE_FILES);
     close(2);
-    if (syscall(436, 4, ~0u, 0)) _exit(FILES); // close_range
-    ceiling(RLIMIT_CORE, 0);
-    ceiling(RLIMIT_FSIZE, 0);
-    ceiling(RLIMIT_NOFILE, 32);
-    ceiling(RLIMIT_CPU, 15);
+    if (syscall(SYS_close_range, 4, ~0u, 0)) _exit(CANNOT_CLOSE_FILES);
+    set_limit(RLIMIT_CORE, 0);
+    set_limit(RLIMIT_FSIZE, 0);
+    set_limit(RLIMIT_NOFILE, 32);
+    set_limit(RLIMIT_CPU, 15);
     // glibc uses this for each thread. Its default 8 MiB stacks can crowd out 4K Main 10.
-    ceiling(RLIMIT_STACK, 1UL << 20);
-    ceiling(RLIMIT_AS, MEMORY);
-    if (locked) landlock();
-    seccomp();
+    set_limit(RLIMIT_STACK, 1UL << 20);
+    set_limit(RLIMIT_AS, CHILD_MEMORY_BYTES);
+    if (has_landlock) allow_only_the_program_file();
+    allow_only_decoder_calls();
     char *env[] = { NULL };
     syscall(SYS_execveat, 3, "", args, env, AT_EMPTY_PATH);
-    _exit(EXEC);
+    _exit(CANNOT_EXEC);
 }
 
 // Fetching the pieces counts against the same deadline as waiting and decoding.
-void hagel_video_begin(struct child *c) { c->end = now_ms() + 90000; }
+void hagel_video_begin(struct child *c) { c->call_deadline_ms = now_ms() + CALL_TIMEOUT_MS; }
 
 // Hold one place for the whole call. Return to Blood while waiting so it
 // can notice a hangup. The same sealed file serves all seeks.
 int hagel_video_open(struct child *c, const char *path, size_t len, _Bool probe) {
     char program[4096];
-    if (!len || *path != '/' || len >= sizeof program) return -1;
-    if (!c->end) c->end = now_ms() + (c->wait_ms ? c->wait_ms : probe ? 5000 : 90000);
-    if (now_ms() >= c->end) return -3;
-    if (atomic_flag_test_and_set(&busy)) { poll(NULL, 0, 20); return 1; }
-    if (c->wait_ms) c->end = now_ms() + 30000; // Sound has its own decoding time after waiting.
+    if (!len || *path != '/' || len >= sizeof program) return CANNOT_OPEN;
+    if (!c->call_deadline_ms) c->call_deadline_ms = now_ms() + (c->max_wait_ms ? c->max_wait_ms : probe ? VERSION_CHECK_TIMEOUT_MS : CALL_TIMEOUT_MS);
+    if (now_ms() >= c->call_deadline_ms) return OPEN_TIMED_OUT;
+    if (atomic_flag_test_and_set(&decoder_in_use)) { poll(NULL, 0, POLL_MS); return BUSY; }
+    int is_sound = c->max_wait_ms != 0;
+    if (is_sound) c->call_deadline_ms = now_ms() + CHILD_TIMEOUT_MS;
     memcpy(program, path, len);
     program[len] = 0;
-    uint64_t room = allowance(&c->limit);
+    uint64_t room = free_cgroup_memory(&c->cgroup_limit_bytes);
 
-    // Ask for the ABI version. Any other error than a missing Landlock stops the child, by name.
-    c->landlock = syscall(444, NULL, 0, 1) >= 0 || (errno != ENOSYS && errno != EOPNOTSUPP);
-    c->exe = open(program, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
-    int code = room <= MEMORY ? -2 : c->exe < 0 ? -1 : !is_static(c->exe) ? -4 : 0;
+    // Any other error than a missing Landlock stops the child, by name.
+    c->has_landlock = syscall(SYS_landlock_create_ruleset, NULL, 0, LANDLOCK_VERSION) >= 0 || (errno != ENOSYS && errno != EOPNOTSUPP);
+    c->program_file = open(program, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+    int code = room <= CHILD_MEMORY_BYTES ? NO_MEMORY : c->program_file < 0 ? CANNOT_OPEN : !is_static(c->program_file) ? NOT_STATIC : OPENED;
     if (code) {
-        if (c->exe >= 0) close(c->exe);
-        atomic_flag_clear(&busy);
+        if (c->program_file >= 0) close(c->program_file);
+        atomic_flag_clear(&decoder_in_use);
     }
     return code;
 }
@@ -204,11 +218,11 @@ int hagel_video_open(struct child *c, const char *path, size_t len, _Bool probe)
 void hagel_video_close(int fd) { close(fd); }
 
 int hagel_video_file(struct child *c, const void *file, size_t n) {
-    if (c->input >= 0) close(c->input);
-    c->input = memfd_create("video", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+    if (c->input_file >= 0) close(c->input_file);
+    c->input_file = memfd_create("video", MFD_CLOEXEC | MFD_ALLOW_SEALING);
     // Without the x bit a child cannot run the video as a program.
-    if (c->input < 0 || (n && write(c->input, file, n) != (ssize_t)n) || fchmod(c->input, 0400) ||
-        fcntl(c->input, F_ADD_SEALS, F_SEAL_WRITE | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL)) return -1;
+    if (c->input_file < 0 || (n && write(c->input_file, file, n) != (ssize_t)n) || fchmod(c->input_file, 0400) ||
+        fcntl(c->input_file, F_ADD_SEALS, F_SEAL_WRITE | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL)) return -1;
     return 0;
 }
 
@@ -221,55 +235,54 @@ int hagel_video_start(struct child *c, int64_t timestamp) {
     char *sound[] = { "ffmpeg", "-nostdin", "-v", "quiet", "-threads", "1",
         "-filter_threads", "1", "-max_pixels", "9437184", "-protocol_whitelist", "fd", "-i", "fd:",
         "-map", "0:a:0", "-ac", "1", "-ar", "16000", "-f", "f32le", "pipe:1", NULL };
-    if (timestamp == -1 || timestamp == -3) return hagel_video_launch(c, timestamp == -1 ? probe : sound);
-    return hagel_video_film ? hagel_video_film(c, timestamp, c->absolute, c->pts) : -1;
+    if (timestamp == VERSION_CHECK || timestamp == SOUND) return hagel_video_launch(c, timestamp == VERSION_CHECK ? probe : sound);
+    return hagel_video_film ? hagel_video_film(c, timestamp, c->absolute_seek, c->pts) : -1;
 }
 
 int hagel_video_launch(struct child *c, char **args) {
     int ends[2], parent = getpid();
     int64_t start = now_ms();
-    if (start >= c->end) return -3;
+    if (start >= c->call_deadline_ms) return CHILD_TIMED_OUT;
     // A dup would share the previous decoder's position and file flags.
     char path[64];
-    snprintf(path, sizeof path, "/proc/self/fd/%d", c->input);
+    snprintf(path, sizeof path, "/proc/self/fd/%d", c->input_file);
     int input = open(path, O_RDONLY | O_CLOEXEC);
     if (input < 0) return -1;
     if (pipe2(ends, O_CLOEXEC)) { close(input); return -1; }
     int pid = fork();
-    if (!pid) run(input, ends[1], c->exe, c->landlock, parent, args);
+    if (!pid) run_sandboxed(input, ends[1], c->program_file, c->has_landlock, parent, args);
     close(input);
     close(ends[1]);
     if (pid < 0) { close(ends[0]); return -1; }
     c->pid = pid;
     c->pipe = ends[0];
-    c->deadline = start + 30000;
+    c->child_deadline_ms = start + CHILD_TIMEOUT_MS;
     return 0;
 }
 
-// Positive byte count, zero on successful exit, -1 to poll again, -2 error, -4 call timeout, -3 child timeout
-// or killed, and -120 to -126 when the child could not be shut in or run.
+// A byte count, a read_result, or a negative exit_code.
 int64_t hagel_video_read(struct child *c, void *bytes, size_t n) {
-    if (now_ms() >= c->end) return -4;
-    if (now_ms() >= c->deadline) return -3;
+    if (now_ms() >= c->call_deadline_ms) return CALL_TIMED_OUT;
+    if (now_ms() >= c->child_deadline_ms) return CHILD_TIMED_OUT;
     struct pollfd p = { c->pipe, POLLIN, 0 };
-    int r = poll(&p, 1, 20);
-    if (r <= 0) return !r || errno == EINTR ? -1 : -2;
+    int r = poll(&p, 1, POLL_MS);
+    if (r <= 0) return !r || errno == EINTR ? READ_AGAIN : READ_FAILED;
     ssize_t got = read(c->pipe, bytes, n);
-    if (got < 0) return errno == EINTR ? -1 : -2;
+    if (got < 0) return errno == EINTR ? READ_AGAIN : READ_FAILED;
     if (got) return got;
     int status;
     int pid = waitpid(c->pid, &status, WNOHANG);
-    if (!pid) { poll(NULL, 0, 2); return -1; }
+    if (!pid) { poll(NULL, 0, 2); return READ_AGAIN; }
     if (pid < 0) {
         if (errno == ECHILD) c->pid = 0;
-        return errno == EINTR ? -1 : -2;
+        return errno == EINTR ? READ_AGAIN : READ_FAILED;
     }
     c->pid = 0;
     close(c->pipe);
     c->pipe = -1;
-    if (WIFSIGNALED(status) && (WTERMSIG(status) == SIGXCPU || WTERMSIG(status) == SIGKILL)) return -3;
-    if (WIFEXITED(status) && WEXITSTATUS(status) >= ALONE && WEXITSTATUS(status) <= EXEC) return -WEXITSTATUS(status);
-    return status ? -2 : 0;
+    if (WIFSIGNALED(status) && (WTERMSIG(status) == SIGXCPU || WTERMSIG(status) == SIGKILL)) return CHILD_TIMED_OUT;
+    if (WIFEXITED(status) && WEXITSTATUS(status) >= CANNOT_TIE_TO_PARENT && WEXITSTATUS(status) <= CANNOT_EXEC) return -WEXITSTATUS(status);
+    return status ? READ_FAILED : FINISHED;
 }
 
 void hagel_video_stop(struct child *c) {
@@ -278,7 +291,7 @@ void hagel_video_stop(struct child *c) {
         kill(c->pid, SIGKILL);
         while (waitpid(c->pid, NULL, 0) < 0 && errno == EINTR) {}
     }
-    if (c->input >= 0) close(c->input);
-    close(c->exe);
-    atomic_flag_clear(&busy);
+    if (c->input_file >= 0) close(c->input_file);
+    close(c->program_file);
+    atomic_flag_clear(&decoder_in_use);
 }

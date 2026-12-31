@@ -1,125 +1,129 @@
 namespace hagel
 
-pub struct WrongSound { pub say: str }
+pub struct WrongSound { pub message: str }
 
 pub const SOUND_RATE: u32 = 16000
 pub const MAX_SOUND_RATE: u32 = 192000
+const MIN_SOUND_RATE: u32 = 8000
+
+// Float WAV can hold far smaller numbers, and the processor takes up to a hundred times longer over them.
+const SMALLEST_HEARD: f32 = 1.0e-15f32
 
 fn check_sound_rate(rate: u32) fails { WrongSound } {
-    if rate < 8000 || rate > MAX_SOUND_RATE {
-        fail WrongSound { say: "The sound sample rate must be between 8,000 and 192,000 Hz." }
+    if rate < MIN_SOUND_RATE || rate > MAX_SOUND_RATE {
+        fail WrongSound { message: "The sound sample rate must be between 8,000 and 192,000 Hz." }
     }
 }
 
-fn sound_too_long(most_seconds: u64) -> WrongSound {
-    WrongSound { say: "The sound is longer than $most_seconds seconds. Cut it to $most_seconds seconds or less." }
+fn sound_too_long(max_seconds: u64) -> WrongSound {
+    WrongSound { message: "The sound is longer than $max_seconds seconds. Cut it to $max_seconds seconds or less." }
 }
 
 // The WAV decoder has no probe or size limit. Walk just the chunk sizes and the
 // fmt fields needed to bound its allocation, leaving format validation to audio.
-fn wav_length(file: [u8], most_seconds: u64) -> (u64, u32, Option<u64>) fails { WrongSound } {
+fn wav_length(file: [u8], max_seconds: u64) -> (u64, u32, Option<u64>) fails { WrongSound } {
     let riff = std.bytes.load_u32_le(file, 4)
     let streamed = riff == std.u32.MAX
     let declared_end = if streamed { file.len() } else { 8 + riff.to_u64() }
     let end = std.num.min(declared_end, file.len())
-    let cut = "The WAV file is cut off."
-    if declared_end - end > 1 { fail WrongSound { say: cut.clone() } }
-    let at = 12u64
-    let rate = 0u32
-    let align = 0u64
-    let size = 0u64
+    let cut_off = "The WAV file is cut off."
+    if declared_end - end > 1 { fail WrongSound { message: cut_off.clone() } }
+    let chunk_start = 12u64
+    let sample_rate = 0u32
+    let frame_bytes = 0u64
+    let data_bytes = 0u64
     let saw_format = false
     let saw_data = false
-    let pad: Option<u64> = .None
-    while at < end {
-        if end - at < 8 { fail WrongSound { say: cut.clone() } }
-        let tag = file[at..at + 4]
-        let bytes = std.bytes.load_u32_le(file, at + 4).to_u64()
-        let body = at + 8
-        let left = end - body
-        if std.bytes.eq(tag, b"data") {
-            if streamed && bytes == std.u32.MAX_U64 && !saw_data {
+    let missing_pad_at: Option<u64> = .None
+    while chunk_start < end {
+        if end - chunk_start < 8 { fail WrongSound { message: cut_off.clone() } }
+        let chunk_kind = file[chunk_start..chunk_start + 4]
+        let chunk_bytes = std.bytes.load_u32_le(file, chunk_start + 4).to_u64()
+        let chunk_data = chunk_start + 8
+        let left_bytes = end - chunk_data
+        if std.bytes.eq(chunk_kind, b"data") {
+            if streamed && chunk_bytes == std.u32.MAX_U64 && !saw_data {
                 saw_data = true
-                size = left
+                data_bytes = left_bytes
                 break
             }
             saw_data = true
-            size = bytes
+            data_bytes = chunk_bytes
             // Some writers leave out the pad after the last, odd data chunk.
-            if bytes % 2 == 1 && bytes == left { pad = .Some(end) }
+            if chunk_bytes % 2 == 1 && chunk_bytes == left_bytes { missing_pad_at = .Some(end) }
         }
-        let padded = bytes + bytes % 2
-        if padded > left && pad is .None { fail WrongSound { say: cut.clone() } }
-        if std.bytes.eq(tag, b"fmt ") {
-            if bytes < 16 { fail WrongSound { say: cut.clone() } }
+        let padded_bytes = chunk_bytes + chunk_bytes % 2
+        if padded_bytes > left_bytes && missing_pad_at is .None { fail WrongSound { message: cut_off.clone() } }
+        if std.bytes.eq(chunk_kind, b"fmt ") {
+            if chunk_bytes < 16 { fail WrongSound { message: cut_off.clone() } }
             saw_format = true
-            rate = std.bytes.load_u32_le(file, body + 4)
-            align = std.bytes.load_u16_le(file, body + 12).to_u64()
+            sample_rate = std.bytes.load_u32_le(file, chunk_data + 4)
+            frame_bytes = std.bytes.load_u16_le(file, chunk_data + 12).to_u64()
         }
-        at = body + padded
+        chunk_start = chunk_data + padded_bytes
     }
-    if declared_end > end && pad is .None { fail WrongSound { say: cut.clone() } }
-    if !saw_format || !saw_data || align == 0 {
-        fail WrongSound { say: "The WAV file has a missing or invalid format or data chunk." }
+    if declared_end > end && missing_pad_at is .None { fail WrongSound { message: cut_off.clone() } }
+    if !saw_format || !saw_data || frame_bytes == 0 {
+        fail WrongSound { message: "The WAV file has a missing or invalid format or data chunk." }
     }
-    check_sound_rate(rate)?
-    if size == 0 { fail WrongSound { say: "The WAV file has no samples." } }
-    if size % align != 0 { fail WrongSound { say: cut.clone() } }
-    let frames = size / align
-    let hz = rate.to_u64()
+    check_sound_rate(sample_rate)?
+    if data_bytes == 0 { fail WrongSound { message: "The WAV file has no samples." } }
+    if data_bytes % frame_bytes != 0 { fail WrongSound { message: cut_off.clone() } }
+    let frames = data_bytes / frame_bytes
+    let frames_per_second = sample_rate.to_u64()
     // Compare the ceiling in seconds, without multiplying a caller-supplied limit.
-    if frames / hz + (if frames % hz == 0 { 0u64 } else { 1u64 }) > most_seconds {
-        fail sound_too_long(most_seconds)
+    if frames / frames_per_second + (if frames % frames_per_second == 0 { 0u64 } else { 1u64 }) > max_seconds {
+        fail sound_too_long(max_seconds)
     }
-    (frames, rate, pad)
+    (frames, sample_rate, missing_pad_at)
 }
 
-fn wrong_flac(error: flac.Error, most_seconds: u64) -> WrongSound {
+fn wrong_flac(error: flac.Error, max_seconds: u64) -> WrongSound {
     match error {
-        .OutputTooLarge => sound_too_long(most_seconds)
-        .Truncated => WrongSound { say: "The FLAC file is cut off or has no samples." }
-        .ChecksumMismatch => WrongSound { say: "The FLAC file has a bad checksum." }
-        .Unsupported => WrongSound { say: "The FLAC file uses an unsupported format." }
-        _ => WrongSound { say: "The FLAC file is invalid or cut off." }
+        .OutputTooLarge => sound_too_long(max_seconds)
+        .Truncated => WrongSound { message: "The FLAC file is cut off or has no samples." }
+        .ChecksumMismatch => WrongSound { message: "The FLAC file has a bad checksum." }
+        .Unsupported => WrongSound { message: "The FLAC file uses an unsupported format." }
+        _ => WrongSound { message: "The FLAC file is invalid or cut off." }
     }
 }
 
-fn expanded_sound(expand: u64) -> WrongSound {
-    WrongSound { say: "FLAC expands beyond $expand bytes (PCM plus mono floats). Use 16 kHz mono or split the sound." }
+fn expanded_sound(max_expanded_bytes: u64) -> WrongSound {
+    WrongSound { message: "FLAC expands beyond $max_expanded_bytes bytes (PCM plus mono floats). Use 16 kHz mono or split the sound." }
 }
 
-fn read_flac_sound(file: [u8], most_seconds: u64, reserve_seconds: u64, expand: u64) -> (Vec<f32>, u32) fails { WrongSound } {
-    let info = flac.probe(file) catch { error => fail wrong_flac(error, most_seconds) }
-    let rate = info.format.sample_rate
-    check_sound_rate(rate)?
+fn read_flac_sound(file: [u8], max_seconds: u64, reserve_seconds: u64, max_expanded_bytes: u64) -> (Vec<f32>, u32) fails { WrongSound } {
+    let info = flac.probe(file) catch { error => fail wrong_flac(error, max_seconds) }
+    let sample_rate = info.format.sample_rate
+    check_sound_rate(sample_rate)?
     let channels = info.format.channels.to_u64()
     let bits = info.format.bits_per_sample.to_u64()
-    let width = (bits + 7) / 8
-    let stride = width * channels
-    let bytes_per_second = stride * rate.to_u64()
-    let timed = std.num.min(most_seconds, std.u64.MAX / bytes_per_second) * bytes_per_second
+    let sample_bytes = (bits + 7) / 8
+    let frame_bytes = sample_bytes * channels
+    let bytes_per_second = frame_bytes * sample_rate.to_u64()
+    let max_pcm_bytes_by_time = std.num.min(max_seconds, std.u64.MAX / bytes_per_second) * bytes_per_second
     // PCM and mono floats coexist. A very small FLAC can expand to gigabytes.
-    let limit = std.num.min(timed, expand / (stride + 4) * stride)
+    let max_pcm_bytes = std.num.min(max_pcm_bytes_by_time, max_expanded_bytes / (frame_bytes + 4) * frame_bytes)
     // The limit checks STREAMINFO before decoding, and each frame when the count is unknown.
-    let declared = info.samples_per_channel
-    if declared > timed / stride { fail sound_too_long(most_seconds) }
-    if declared > limit / stride { fail expanded_sound(expand) }
+    let declared_frames = info.samples_per_channel
+    if declared_frames > max_pcm_bytes_by_time / frame_bytes { fail sound_too_long(max_seconds) }
+    if declared_frames > max_pcm_bytes / frame_bytes { fail expanded_sound(max_expanded_bytes) }
     // Keep a small file from growing its PCM buffer by doubling.
-    let pcm: Vec<u8> = Vec.with_capacity(if declared == 0 {
-        std.num.min(limit, reserve_seconds * bytes_per_second)
-    } else { declared * stride })
-    let _ = flac.decode_into(file, limit, mut pcm) catch { error => {
-        if error is .OutputTooLarge && limit < timed { fail expanded_sound(expand) }
-        fail wrong_flac(error, most_seconds)
+    let pcm: Vec<u8> = Vec.with_capacity(if declared_frames == 0 {
+        std.num.min(max_pcm_bytes, reserve_seconds * bytes_per_second)
+    } else { declared_frames * frame_bytes })
+    let _ = flac.decode_into(file, max_pcm_bytes, mut pcm) catch { error => {
+        if error is .OutputTooLarge && max_pcm_bytes < max_pcm_bytes_by_time { fail expanded_sound(max_expanded_bytes) }
+        fail wrong_flac(error, max_seconds)
     } }
-    let count = pcm.len() / stride
-    let samples: Vec<f32> = Vec.with_capacity(count)
-    let scale = (1u64 << (bits - 1)).to_f64() * channels.to_f64()
-    for i in 0..count {
+    let frame_count = pcm.len() / frame_bytes
+    let samples: Vec<f32> = Vec.with_capacity(frame_count)
+    let full_scale = (1u64 << (bits - 1)).to_f64() * channels.to_f64()
+    for frame in 0..frame_count {
         let sum = 0i64
-        for c in 0..channels {
-            let at = i * stride + c * width
-            let sample = match width {
+        for channel in 0..channels {
+            let at = frame * frame_bytes + channel * sample_bytes
+            let sample = match sample_bytes {
                 1 => pcm[at].to_i8().to_i64()
                 2 => std.bytes.load_i16_le(pcm, at).to_i64()
                 3 => std.bytes.load_i24_le(pcm, at).to_i64()
@@ -127,68 +131,68 @@ fn read_flac_sound(file: [u8], most_seconds: u64, reserve_seconds: u64, expand: 
             }
             sum += sample
         }
-        samples.push((sum.to_f64() / scale).to_f32())
+        samples.push((sum.to_f64() / full_scale).to_f32())
     }
-    (samples, rate)
+    (samples, sample_rate)
 }
 
-fn sound_magic(file: [u8], mark: [u8]) -> bool {
-    file.len() >= mark.len() && std.bytes.eq(file[0..mark.len()], mark)
+fn sound_magic(file: [u8], magic: [u8]) -> bool {
+    file.len() >= magic.len() && std.bytes.eq(file[0..magic.len()], magic)
 }
 
 fn is_wav(file: [u8]) -> bool {
     file.len() >= 12 && sound_magic(file, b"RIFF") && std.bytes.eq(file[8..12], b"WAVE")
 }
 
-fn mono_length(frames: u64, rate: u32) -> u64 {
-    let hz = rate.to_u64()
-    (frames * SOUND_RATE.to_u64() + hz - 1) / hz
+fn mono_length(frames: u64, sample_rate: u32) -> u64 {
+    let frames_per_second = sample_rate.to_u64()
+    (frames * SOUND_RATE.to_u64() + frames_per_second - 1) / frames_per_second
 }
 
 /// The number of samples at 16,000 Hz. A FLAC without a sample count must be read to find it.
-pub fn sound_length(file: [u8], most_seconds: u64) -> Option<u64> fails { WrongSound } {
+pub fn sound_length(file: [u8], max_seconds: u64) -> Option<u64> fails { WrongSound } {
     if is_wav(file) {
-        let (frames, rate, _) = wav_length(file, most_seconds)?
-        return .Some(mono_length(frames, rate))
+        let (frames, sample_rate, _) = wav_length(file, max_seconds)?
+        return .Some(mono_length(frames, sample_rate))
     }
     if sound_magic(file, b"fLaC") {
-        let info = flac.probe(file) catch { error => fail wrong_flac(error, most_seconds) }
-        let rate = info.format.sample_rate
+        let info = flac.probe(file) catch { error => fail wrong_flac(error, max_seconds) }
+        let sample_rate = info.format.sample_rate
         let frames = info.samples_per_channel
-        check_sound_rate(rate)?
-        let hz = rate.to_u64()
-        if (frames + hz - 1) / hz > most_seconds { fail sound_too_long(most_seconds) }
-        if frames > 0 { return .Some(mono_length(frames, rate)) }
+        check_sound_rate(sample_rate)?
+        let frames_per_second = sample_rate.to_u64()
+        if (frames + frames_per_second - 1) / frames_per_second > max_seconds { fail sound_too_long(max_seconds) }
+        if frames > 0 { return .Some(mono_length(frames, sample_rate)) }
     }
     .None
 }
 
 /// Read WAV or native FLAC, average channels and convert to 16,000 Hz.
-pub fn read_sound(file: [u8], most_seconds: u64, reserve_seconds: u64) -> Vec<f32> fails { WrongSound } {
-    read_sound_for(file, most_seconds, reserve_seconds, std.u64.MAX, { => false })?
+pub fn read_sound(file: [u8], max_seconds: u64, reserve_seconds: u64) -> Vec<f32> fails { WrongSound } {
+    read_sound_for(file, max_seconds, reserve_seconds, std.u64.MAX, { => false })?
 }
 
-pub fn read_sound_for(file: [u8], most_seconds: u64, reserve_seconds: u64, expand: u64, gone: || -> bool) -> Vec<f32> fails { WrongSound } {
-    if file.len() == 0 { fail WrongSound { say: "The sound file is empty. Send WAV or FLAC." } }
-    let (samples, rate) = if sound_magic(file, b"fLaC") {
-        read_flac_sound(file, most_seconds, reserve_seconds, expand)?
+pub fn read_sound_for(file: [u8], max_seconds: u64, reserve_seconds: u64, max_expanded_bytes: u64, should_stop: || -> bool) -> Vec<f32> fails { WrongSound } {
+    if file.len() == 0 { fail WrongSound { message: "The sound file is empty. Send WAV or FLAC." } }
+    let (samples, sample_rate) = if sound_magic(file, b"fLaC") {
+        read_flac_sound(file, max_seconds, reserve_seconds, max_expanded_bytes)?
     } else if is_wav(file) {
-        let (_, _, pad) = wav_length(file, most_seconds)?
-        let fixed: Vec<u8> = if pad is .Some(end) {
-            let bytes: Vec<u8> = Vec.with_capacity(end + 1)
-            bytes.push_bytes(file[0..end])
-            bytes.push(0)
-            std.bytes.store_u32_le_slice(mut bytes, 4, (end + 1 - 8).to_u32())
-            bytes
+        let (_, _, missing_pad_at) = wav_length(file, max_seconds)?
+        let padded_file: Vec<u8> = if missing_pad_at is .Some(end) {
+            let padded: Vec<u8> = Vec.with_capacity(end + 1)
+            padded.push_bytes(file[0..end])
+            padded.push(0)
+            std.bytes.store_u32_le_slice(mut padded, 4, (end + 1 - 8).to_u32())
+            padded
         } else { [] }
-        let clip = audio.decode_wav_mono(if fixed.len() > 0 { fixed.view_of() } else { file }) catch {
-            audio.Error { detail } => fail WrongSound { say: "Cannot read WAV: ${detail}." }
+        let clip = audio.decode_wav_mono(if padded_file.len() > 0 { padded_file.view_of() } else { file }) catch {
+            audio.Error { detail } => fail WrongSound { message: "Cannot read WAV: ${detail}." }
         }
         (move clip.samples, clip.sample_rate)
     } else {
         if (file.len() < 12 && sound_magic(file, b"RIFF"))
             || (file.len() < 4 && (sound_magic(b"RIFF", file) || sound_magic(b"fLaC", file))) {
-            fail WrongSound { say: "The sound header is cut off. Send WAV or FLAC." }
+            fail WrongSound { message: "The sound header is cut off. Send WAV or FLAC." }
         }
         let kind = if sound_magic(file, b"ID3") || (file.len() >= 2 && file[0] == 255 && (file[1] & 230) == 226) {
             "MP3"
@@ -199,17 +203,15 @@ pub fn read_sound_for(file: [u8], most_seconds: u64, reserve_seconds: u64, expan
         } else if sound_magic(file, [26u8, 69, 223, 163]) {
             "WebM/Matroska"
         } else {
-            fail WrongSound { say: "Unrecognized sound format. Send WAV or FLAC. Set HAGEL_FFMPEG to a static ffmpeg with sound for other formats." }
+            fail WrongSound { message: "Unrecognized sound format. Send WAV or FLAC. Set HAGEL_FFMPEG to a static ffmpeg with sound for other formats." }
         }
-        fail WrongSound { say: "The file is $kind. Send WAV or FLAC. Set HAGEL_FFMPEG to a static ffmpeg with sound for other formats." }
+        fail WrongSound { message: "The file is $kind. Send WAV or FLAC. Set HAGEL_FFMPEG to a static ffmpeg with sound for other formats." }
     }
-    // Float WAV can hold numbers far below the step of any whole-number format. They cannot be heard,
-    // and the processor takes up to a hundred times longer over them.
-    for i in 0..samples.len() { if samples[i].abs() < 1.0e-15f32 { samples[i] = 0.0f32 } }
-    if rate != SOUND_RATE {
-        let length = mono_length(samples.len(), rate)
-        let out = resample_sound(samples, rate, length, gone)
-        samples = move out
+    for i in 0..samples.len() { if samples[i].abs() < SMALLEST_HEARD { samples[i] = 0.0f32 } }
+    if sample_rate != SOUND_RATE {
+        let length = mono_length(samples.len(), sample_rate)
+        let resampled = resample_sound(samples, sample_rate, length, should_stop)
+        samples = move resampled
     }
     for i in 0..samples.len() { samples[i] = std.num.clamp(samples[i], -1.0f32, 1.0f32) }
     samples
@@ -219,7 +221,7 @@ test "bound FLAC expansion before allocating" {
     provide { std.sys.Host } {
         let file = std.sys.Fs.read("embeddinggemma-2/tests/sound/silence.flac")?
         let .Err(w) = try read_sound_for(file, 1800, 1800, 1024, { => false }) else { assert false; return }
-        assert w.say.contains("1024")
+        assert w.message.contains("1024")
     }
 }
 
@@ -242,42 +244,42 @@ test "resampling stops when the caller leaves" {
 }
 
 /// Only the bytes select the reader. A damaged native file never gets a second decoder.
-pub fn decode_sound(file: [u8], path: str, most: u64, expand: u64, gone: || -> bool, wait_ms: u64 = 90000) -> Vec<f32> needs { Decoder } fails { WrongSound, NoRoom } {
-    if path == "" || is_wav(file) || sound_magic(file, b"fLaC") {
-        return read_sound_for(file, most, most, expand, gone)?
+pub fn decode_sound(file: [u8], ffmpeg_path: str, max_seconds: u64, max_expanded_bytes: u64, should_stop: || -> bool, max_wait_ms: u64 = 90000) -> Vec<f32> needs { Decoder } fails { WrongSound, NoRoom } {
+    if ffmpeg_path == "" || is_wav(file) || sound_magic(file, b"fLaC") {
+        return read_sound_for(file, max_seconds, max_seconds, max_expanded_bytes, should_stop)?
     }
     // The film admission gate fails fast. Sound waits on the single child instead.
-    let c = Child { wait_ms: std.num.max(1u64, wait_ms).to_i32() }
-    open_decoder(mut c, path, gone) catch {
-        Refusal { message, .. } => fail WrongSound { say: if message == CALLER_HUNG_UP { CALLER_HUNG_UP } else { "Cannot open ffmpeg for this sound." } }
+    let child = Child { max_wait_ms: std.num.max(1u64, max_wait_ms).to_i32() }
+    open_decoder(mut child, ffmpeg_path, should_stop) catch {
+        Refusal { message, .. } => fail WrongSound { message: if message == CALLER_HUNG_UP { CALLER_HUNG_UP } else { "Cannot open ffmpeg for this sound." } }
         _ => ?
     }
-    defer Decoder.stop(mut c)
-    if Decoder.file(mut c, file) != 0 || Decoder.start(mut c, -3) != 0 {
-        fail WrongSound { say: "Cannot start ffmpeg for this sound." }
+    defer Decoder.stop(mut child)
+    if Decoder.file(mut child, file) != 0 || Decoder.start(mut child, START_SOUND) != 0 {
+        fail WrongSound { message: "Cannot start ffmpeg for this sound." }
     }
     // Count actual mono f32le samples, including one split between pipe reads.
-    let limit = most * SOUND_RATE.to_u64()
-    let samples: Vec<f32> = Vec.with_capacity(limit)
-    let buf = Vec.filled(65536, 0u8)
-    let tail = 0u64
+    let max_samples = max_seconds * SOUND_RATE.to_u64()
+    let samples: Vec<f32> = Vec.with_capacity(max_samples)
+    let buffer = Vec.filled(65536, 0u8)
+    let split_sample_bytes = 0u64
     loop {
-        if gone() { fail WrongSound { say: CALLER_HUNG_UP } }
-        let n = Decoder.read(mut c, mut buf[tail..])
-        if n == -1 { continue }
-        if n < 0 || (n == 0 && (tail != 0 || samples.is_empty())) {
-            fail WrongSound { say: "ffmpeg could not decode this sound." }
+        if should_stop() { fail WrongSound { message: CALLER_HUNG_UP } }
+        let read_bytes = Decoder.read(mut child, mut buffer[split_sample_bytes..])
+        if read_bytes == READ_AGAIN { continue }
+        if read_bytes < 0 || (read_bytes == 0 && (split_sample_bytes != 0 || samples.is_empty())) {
+            fail WrongSound { message: "ffmpeg could not decode this sound." }
         }
-        if n == 0 { return samples }
-        let bytes = tail + n.to_u64()
-        if bytes > (limit - samples.len()) * 4 { fail sound_too_long(most) }
-        for i in 0..bytes / 4 {
-            let x = std.f32.from_bits(std.bytes.load_u32_le(buf, i * 4))
-            if !x.is_finite() { fail WrongSound { say: "Invalid sound sample." } }
-            samples.push(if x.abs() < 1.0e-15f32 { 0.0f32 } else { std.num.clamp(x, -1.0f32, 1.0f32) })
+        if read_bytes == 0 { return samples }
+        let buffered_bytes = split_sample_bytes + read_bytes.to_u64()
+        if buffered_bytes > (max_samples - samples.len()) * 4 { fail sound_too_long(max_seconds) }
+        for i in 0..buffered_bytes / 4 {
+            let sample = std.f32.from_bits(std.bytes.load_u32_le(buffer, i * 4))
+            if !sample.is_finite() { fail WrongSound { message: "Invalid sound sample." } }
+            samples.push(if sample.abs() < SMALLEST_HEARD { 0.0f32 } else { std.num.clamp(sample, -1.0f32, 1.0f32) })
         }
-        tail = bytes % 4
-        for i in 0..tail { buf[i] = buf[bytes - tail + i] }
+        split_sample_bytes = buffered_bytes % 4
+        for i in 0..split_sample_bytes { buffer[i] = buffer[buffered_bytes - split_sample_bytes + i] }
     }
 }
 
@@ -289,7 +291,7 @@ test "the sound pipe counts decoded samples and accepts a film soundtrack" {
         for name in ["mp3.mp3", "m4a.m4a", "mp4.mp4", "opus.ogg", "vorbis.ogg", "webm.webm", "vwebm.webm"] {
             let file = std.sys.Fs.read("$root/$name")?
             let why = try { let _ = decode_sound(file, path, 2, std.u64.MAX, { => false })?; "" } catch {
-                WrongSound { say } => say
+                WrongSound { message } => message
                 _ => ?
             }
             assert why.contains("longer than 2 seconds")
@@ -315,6 +317,6 @@ test "native sound never opens the configured decoder" {
             assert decode_sound(file, "/missing", 3, std.u64.MAX, { => false })? == read_sound(file, 3, 3)?
         }
         let .Err(w) = try read_sound(b"ID3", 4, 4) else { assert false; return }
-        assert w.say.contains("WAV or FLAC") && w.say.contains("HAGEL_FFMPEG")
+        assert w.message.contains("WAV or FLAC") && w.message.contains("HAGEL_FFMPEG")
     }
 }

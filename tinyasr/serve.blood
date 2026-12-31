@@ -89,7 +89,7 @@ pub layer SoundKinds: hagel.CallClassifier {
         if look_for_media { return .Long }
         let body = req.body_bytes()
         let f = hagel.read_form(req.header("content-type") ?? "", body) ?? return .Long
-        let n = hagel.sound_length(body[f.start..f.end], MAX_SECONDS) ?? return .Long
+        let n = hagel.sound_length(body[f.file_start..f.file_end], MAX_SECONDS) ?? return .Long
         if n is .Some(samples) && samples <= SHORT_SECONDS * 16000 { .Short } else { .Long }
     }
 }
@@ -116,9 +116,9 @@ fn answer(e: Engine, b: [u8], vad: tinyasr.vad.Vad, codes: Vec<str>, width: u64,
     if !call.try_reserve_answer(ANSWER) { return hagel.CallResult { response: hagel.overloaded_response("file") } }
     if call.should_stop() { return stopped(call) }
     let wait_ms = std.u64.saturating_sub(LONG_WAIT_NS, call.waited_ns) / 1_000_000
-    let x = hagel.decode_sound(body[f.start..f.end], ffmpeg, MAX_SECONDS, EXPAND, { => call.should_stop() }, wait_ms) catch {
+    let x = hagel.decode_sound(body[f.file_start..f.file_end], ffmpeg, MAX_SECONDS, EXPAND, { => call.should_stop() }, wait_ms) catch {
         hagel.NoRoom {} => return hagel.CallResult { response: hagel.overloaded_response("file") }
-        hagel.WrongSound { say } => return rejected(hagel.Refusal.new(say, "file"))
+        hagel.WrongSound { message } => return rejected(hagel.Refusal.new(message, "file"))
     }
     let ps = probabilities(vad, x, call)
     if call.should_stop() { return stopped(call) }

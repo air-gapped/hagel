@@ -56,14 +56,14 @@ fn prepare_videos(mut child: hagel.Child, mut pictures: Vec<Picture>, mut inputs
     let input_index = 0u64
     for i in 0..pictures.len() {
         if pictures[i].movie is .Some(movie) {
-            child.input = inputs[input_index]
+            child.input_file = inputs[input_index]
             inputs[input_index] = -1
             input_index += 1
             let (size, grids) = collect_frames(mut child, movie, pictures[i].param, should_stop, mut decoded_pixels, { move rgb, width, height => fit_rgb(move rgb, width, height, FRAME_BUDGET) })?
             pictures[i].size = size
             pictures[i].grids = move grids
-            hagel.Decoder.close(child.input)
-            child.input = -1
+            hagel.Decoder.close(child.input_file)
+            child.input_file = -1
         }
     }
 }
@@ -79,7 +79,7 @@ fn read_exact(mut child: hagel.Child, mut bytes: [u8], param: str, should_stop: 
 
 fn collect_frames(mut child: hagel.Child, movie: Movie, param: str, should_stop: || -> bool, mut decoded_pixels: u64, prepare: |move Vec<u8>, u64, u64| -> Vec<u8>) -> ((u32, u32), Vec<Vec<u8>>) needs { hagel.Decoder, LocalHost, hagel.Media } fails { hagel.Refusal, hagel.NoMedia } {
     check_film(movie.disk, param)?
-    child.absolute = if movie.absolute { 1 } else { 0 }
+    child.absolute_seek = if movie.absolute { 1 } else { 0 }
     let (width, height) = movie.size
     let frames: Vec<Vec<u8>> = []
     // PPM is packed RGB with the oriented dimensions in front. A quarter
@@ -127,7 +127,7 @@ fn collect_frames(mut child: hagel.Child, movie: Movie, param: str, should_stop:
                 let .Some(film) = movie.source else { fail hagel.Refusal.new(message, refused_param) }
                 if child.pid != 0 || should_stop() || movie.more[pick].is_empty() { fail hagel.Refusal.new(message, refused_param) }
                 decoded_pixels = movie.check_work(param, decoded_pixels)?
-                fill_pieces(film, child.input, movie.more[pick].clone(), param, should_stop)?
+                fill_pieces(film, child.input_file, movie.more[pick].clone(), param, should_stop)?
                 if should_stop() { fail hagel.Refusal.new(hagel.CALLER_HUNG_UP, "") }
                 let restart_code = hagel.Decoder.start(mut child, seek_us)
                 if restart_code == -3 { fail video_timeout(param) }

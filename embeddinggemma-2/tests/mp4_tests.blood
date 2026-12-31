@@ -388,7 +388,7 @@ layer EndedDecoder(code: i64): hagel.Decoder {
     fn enter(mut _c: hagel.Child, _workers: u64) -> bool { true }
     fn leave() {}
     fn close(_fd: i32) {}
-    fn open(mut _c: hagel.Child, _path: [u8], _probe: bool) -> i32 { if code == -4 && _probe { -4 } else { _c.limit = 1_399_996_416; 0 } }
+    fn open(mut _c: hagel.Child, _path: [u8], _probe: bool) -> i32 { if code == -4 && _probe { -4 } else { _c.cgroup_limit_bytes = 1_399_996_416; 0 } }
     fn file(mut _c: hagel.Child, _bytes: [u8]) -> i32 { 0 }
     fn start(mut _c: hagel.Child, _timestamp: i64) -> i32 { 0 }
     fn read(mut _c: hagel.Child, mut _bytes: [u8]) -> i64 { code }
@@ -425,9 +425,9 @@ test "MP4 names the step that stopped ffmpeg at startup and how it is shut in" {
         // What the kernel makes of 1400M.
         assert Result.err(try hagel.probe_ffmpeg("/ffmpeg", 1_000_000_000)) is .Some(err) && err.message.contains("-version")
     }
-    let line = hagel.decoder_fields(hagel.Child { landlock: 1 })
+    let line = hagel.decoder_fields(hagel.Child { has_landlock: 1 })
     assert line.contains("\"ffmpeg_landlock\":true") && line.contains("no cgroup v2 limit")
-    assert !hagel.decoder_fields(hagel.Child { limit: 1 }).contains("no cgroup v2 limit")
+    assert !hagel.decoder_fields(hagel.Child { cgroup_limit_bytes: 1 }).contains("no cgroup v2 limit")
 }
 
 /// Position of a box's size field.
