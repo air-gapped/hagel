@@ -543,3 +543,15 @@ test "a caller who hangs up while a sound waits for ffmpeg or is decoded by it g
         }
     }
 }
+
+test "a broken picture in the call is refused at its own part" {
+    provide { VideoDecoder, std.sys.Host, std.tasks.PoolTasks } {
+        let (model_file, model) = read_text_then_media_model()?
+        let body = message([text_part("a"), TEST_PICTURE])
+        let param = try { let _ = read_request(model_file, model, open_tokenizer(model_file, model), body, { => false }, "", { _ => true })?; "" } catch {
+            hagel.Refusal { param, .. } => param
+            _ => ?
+        }
+        assert param == "input[0].content[1].image_url.url"
+    }
+}

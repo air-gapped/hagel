@@ -206,7 +206,7 @@ priv fn add_message_media_and_get_ids(model_file: [u8], model: hagel.Model, toke
         }
         match move part {
             .Picture(file) => {
-                let picture = open_picture(move file, ids.len() + 1, PICTURE_TOKEN_BUDGET, if address_param == "" { "input" } else { address_param })?
+                let picture = open_picture(move file, ids.len() + 1, PICTURE_TOKEN_BUDGET, if address_param == "" { "$part_param.image_url.url" } else { address_param })?
                 request.add_picture(mut ids, move picture, PICTURE_TOKEN)?
             }
             .Sound(file) => request.add_sound(mut ids, move file, if address_param == "" { "$part_param.input_audio.data" } else { address_param }, ffmpeg_path, should_stop)?
