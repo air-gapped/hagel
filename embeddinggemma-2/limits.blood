@@ -20,7 +20,7 @@ const LIMITS: hagel.Limits = hagel.Limits {
 
 const MAX_MEDIA_BODY_BYTES: u64 = 20_000_000
 
-fn limits_for(media: bool) -> hagel.Limits { if media { hagel.Limits { max_body_bytes: MAX_MEDIA_BODY_BYTES, ..LIMITS } } else { LIMITS } }
+fn limits_for(takes_media: bool) -> hagel.Limits { if takes_media { hagel.Limits { max_body_bytes: MAX_MEDIA_BODY_BYTES, ..LIMITS } } else { LIMITS } }
 
 const TEXT_WORK_BYTES: u64 = 269_000_000
 const VISION_WORK_BYTES: u64 = 268_000_000
@@ -31,12 +31,12 @@ const BYTES_PER_F32: u64 = 4
 const BYTES_PER_TOKEN_ID: u64 = 4
 const GROWING_LIST_FACTOR: u64 = 2
 
-priv fn long_call_work_bytes(media: bool, limits: hagel.Limits) -> u64 {
-    if !media { return TEXT_WORK_BYTES }
+priv fn long_call_work_bytes(takes_media: bool, limits: hagel.Limits) -> u64 {
+    if !takes_media { return TEXT_WORK_BYTES }
     let most_file_bytes_in_base64_body = limits.max_body_bytes * 3 / 4
     let samples = embeddinggemma_2.parts.MAX_SOUND_SECONDS * hagel.SOUND_RATE.to_u64()
     let sample_bytes = samples * BYTES_PER_F32
-    let spectrum_bytes = sound_frames(samples) * SOUND_BAND_COUNT * BYTES_PER_F32
+    let spectrum_bytes = spectrum_frame_count(samples) * SOUND_BAND_COUNT * BYTES_PER_F32
     let token_row_bytes = MAX_TOKENS * HIDDEN_WIDTH * BYTES_PER_F32
     let one_picture_beside_sound = VISION_WORK_BYTES + sample_bytes
     let unpack_sound = SOUND_UNPACK_WORK_BYTES + token_row_bytes
@@ -47,31 +47,31 @@ priv fn long_call_work_bytes(media: bool, limits: hagel.Limits) -> u64 {
     std.num.max(TEXT_WORK_BYTES, most_file_bytes_in_base64_body + hungriest_step)
 }
 
-priv fn memory_needs(media: bool, limits: hagel.Limits, ffmpeg: bool = false) -> hagel.MemoryNeeds {
-    let most_tokens_held = MAX_CALL_TOKENS + MAX_BYTES
+priv fn memory_needs(takes_media: bool, limits: hagel.Limits, has_ffmpeg: bool = false) -> hagel.MemoryNeeds {
+    let most_tokens_held = MAX_CALL_TOKENS + MAX_TEXT_BYTES
     let token_list_bytes = BYTES_PER_TOKEN_ID * GROWING_LIST_FACTOR * most_tokens_held
     let most_tokens_in_short_call = MAX_SHORT_CALL_BYTES
     hagel.MemoryNeeds {
-        fixed_bytes: PROGRAM_AT_REST_BYTES + limits.max_server_bytes(answer_size(MAX_TEXTS, EMBEDDING_WIDTH, false)) + if ffmpeg { hagel.CHILD_MEMORY_BYTES } else { 0 }
+        fixed_bytes: PROGRAM_AT_REST_BYTES + limits.max_server_bytes(max_answer_bytes(MAX_TEXTS, EMBEDDING_WIDTH, false)) + if has_ffmpeg { hagel.CHILD_MEMORY_BYTES } else { 0 }
         short_call_bytes: TEXT_WORK_BYTES * most_tokens_in_short_call / MAX_TOKENS + token_list_bytes
-        long_call_bytes: long_call_work_bytes(media, limits) + token_list_bytes
+        long_call_bytes: long_call_work_bytes(takes_media, limits) + token_list_bytes
     }
 }
 
 const MAX_SHORT_CALL_BYTES: u64 = 1024
 
-fn is_long(media: bool, body: [u8]) -> bool {
+fn is_long_call(takes_media: bool, body: [u8]) -> bool {
     if body.len() > MAX_SHORT_CALL_BYTES { return true }
     let json_objects = 0u64
     for byte in body { if byte == '{' { json_objects += 1 } }
     let may_hold_media_part = json_objects > 1
-    media && may_hold_media_part
+    takes_media && may_hold_media_part
 }
 
-priv fn classify(media: bool, body: [u8], look_for_media: bool) -> hagel.CallKind {
-    if !is_long(media, body) { .Short } else if look_for_media && media && (try has_media(body)).ok() == .Some(true) { .Media } else { .Long }
+priv fn call_kind(takes_media: bool, body: [u8], look_for_media: bool) -> hagel.CallKind {
+    if !is_long_call(takes_media, body) { .Short } else if look_for_media && takes_media && (try has_media_part(body)).ok() == .Some(true) { .Media } else { .Long }
 }
 
-layer EmbeddingKinds(media: bool): hagel.CallClassifier {
-    fn kind(req: http.Request, look_for_media: bool) -> hagel.CallKind { classify(media, req.body_bytes(), look_for_media) }
+layer EmbeddingCallClassifier(takes_media: bool): hagel.CallClassifier {
+    fn kind(req: http.Request, look_for_media: bool) -> hagel.CallKind { call_kind(takes_media, req.body_bytes(), look_for_media) }
 }

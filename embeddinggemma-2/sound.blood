@@ -13,11 +13,11 @@ const HTK_MEL_BREAK_HZ: f64 = 700.0
 const LOG_FLOOR: f64 = 0.001
 const LEADING_ZERO_SAMPLES: u64 = SOUND_HOP_SAMPLES
 
-fn sound_frames(samples: u64) -> u64 {
+fn spectrum_frame_count(samples: u64) -> u64 {
     if samples <= SOUND_HOP_SAMPLES { 0 } else { (samples - 1) / SOUND_HOP_SAMPLES }
 }
 
-fn sound_rows(frames: u64) -> u64 {
+fn sound_token_count(frames: u64) -> u64 {
     let after_first_halving = (frames + 1) / 2
     (after_first_halving + 1) / 2
 }
@@ -73,8 +73,8 @@ fn fft_of_bit_reversed(mut real: [f64], mut imaginary: [f64], cosines: [f64], si
     }
 }
 
-fn spectrum(samples: [f32]) -> Vec<f32> {
-    let frames = sound_frames(samples.len())
+fn log_mel_spectrum(samples: [f32]) -> Vec<f32> {
+    let frames = spectrum_frame_count(samples.len())
     if frames == 0 { return [] }
     let window = audio.hann_window(SOUND_WINDOW_SAMPLES)
     let bands = mel_bands()

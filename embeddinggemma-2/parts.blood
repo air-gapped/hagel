@@ -3,167 +3,167 @@ namespace embeddinggemma_2.parts
 pub const MAX_PICTURES: u64 = 8
 pub const MAX_VIDEO_FRAMES: u64 = 32
 pub const MAX_SOUNDS: u64 = 1
-// Pass this to read_sound when the file is opened.
 pub const MAX_SOUND_SECONDS: u64 = 30
 
-@derive(Copy) pub enum Access { Inline, Addresses }
-pub enum Part { Address(str, str), Text(str), Picture(Vec<u8>), Sound(Vec<u8>), Video(Vec<Vec<u8>>), Film(Vec<u8>) }
+@derive(Copy) pub enum AddressPolicy { InlineOnly, AddressesAllowed }
+pub enum Part { Address(str, str), Text(str), Picture(Vec<u8>), Sound(Vec<u8>), JpegFrames(Vec<Vec<u8>>), Film(Vec<u8>) }
 
-const CONTENT: str = "input[0].content"
-const JSON_PARTS: str = "send content as valid JSON with a flat list of parts"
-const VIDEO_URL: str = "data:video/jpeg;base64,"
-const VIDEO_FRAMES: str = "send comma-separated base64 JPEG frames as data:video/jpeg;base64,…. Extract them from the video file first."
+const CONTENT_PARAM: str = "input[0].content"
+const FLAT_LIST_NEEDED: str = "send content as valid JSON with a flat list of parts"
+const JPEG_FRAMES_PREFIX: str = "data:video/jpeg;base64,"
+const JPEG_FRAMES_NEEDED: str = "send comma-separated base64 JPEG frames as data:video/jpeg;base64,…. Extract them from the video file first."
 
-/// Reads one message's content in order. The media bytes still hold the original files.
-pub fn read_parts(content: std.json.Cursor, films: bool = false, access: Access = .Inline) -> Vec<Part> fails { hagel.Refusal } {
-    let kind = content.kind() catch { _ => fail hagel.Refusal.new(JSON_PARTS, CONTENT) }
+pub fn read_parts(content: std.json.Cursor, films_enabled: bool = false, address_policy: AddressPolicy = .InlineOnly) -> Vec<Part> fails { hagel.Refusal } {
+    let kind = content.kind() catch { _ => fail hagel.Refusal.new(FLAT_LIST_NEEDED, CONTENT_PARAM) }
     if kind is .Str {
-        let text = content.as_str() catch { _ => fail hagel.Refusal.new("send content as a valid JSON string", CONTENT) }
-        return [Part.Text(move text)]
+        let text = content.as_str() catch { _ => fail hagel.Refusal.new("send content as a valid JSON string", CONTENT_PARAM) }
+        return [.Text(move text)]
     }
-    if !(kind is .Array) { fail hagel.Refusal.new("send content as a string or a list of parts", CONTENT) }
+    if !(kind is .Array) { fail hagel.Refusal.new("send content as a string or a list of parts", CONTENT_PARAM) }
 
-    let each = content
-    let parts: Vec<Part> = Vec.new()
-    let pictures = 0u64
-    let sounds = 0u64
+    let rest = content
+    let parts: Vec<Part> = []
+    let (picture_count, sound_count) = (0u64, 0u64)
     while true {
-        let at = "$CONTENT[${parts.len()}]"
-        let .Some(part) = each.next_elem() catch { _ => fail hagel.Refusal.new(JSON_PARTS, at) } else { break }
-        let kind = part.kind() catch { _ => fail hagel.Refusal.new(JSON_PARTS, at) }
-        if !(kind is .Object) { fail hagel.Refusal.new("send a list of one message with each part as a JSON object with a type", at) }
-        let type = part_string(part, "type", at)?
-        if access is .Addresses && (type == "image_url" || type == "video_url" || type == "audio_url") {
-            let url = part_string(part_object(part, type, "$at.$type")?, "url", "$at.$type")?
-            if !has_prefix(url, "data:") {
-                if type == "image_url" { pictures += 1 }
-                if type == "audio_url" { sounds += 1 }
-                if pictures > MAX_PICTURES || sounds > MAX_SOUNDS { fail hagel.Refusal.new("send at most $MAX_PICTURES pictures and one sound", at) }
-                if type == "video_url" && !films { fail hagel.Refusal.new("video is switched off. Set HAGEL_FFMPEG or send JPEG frames", at) }
-                parts.push(Part.Address(type, url))
+        let param = "$CONTENT_PARAM[${parts.len()}]"
+        let .Some(part) = rest.next_elem() catch { _ => fail hagel.Refusal.new(FLAT_LIST_NEEDED, param) } else { break }
+        let kind = part.kind() catch { _ => fail hagel.Refusal.new(FLAT_LIST_NEEDED, param) }
+        if !(kind is .Object) { fail hagel.Refusal.new("send a list of one message with each part as a JSON object with a type", param) }
+        let type = string_field(part, "type", param)?
+        if address_policy is .AddressesAllowed && (type == "image_url" || type == "video_url" || type == "audio_url") {
+            let url = string_field(object_field(part, type, "$param.$type")?, "url", "$param.$type")?
+            if !starts_with_any_case(url, "data:") {
+                if type == "image_url" { picture_count += 1 }
+                if type == "audio_url" { sound_count += 1 }
+                if picture_count > MAX_PICTURES || sound_count > MAX_SOUNDS { fail hagel.Refusal.new("send at most $MAX_PICTURES pictures and one sound", param) }
+                if type == "video_url" && !films_enabled { fail hagel.Refusal.new("video is switched off. Set HAGEL_FFMPEG or send JPEG frames", param) }
+                parts.push(.Address(type, url))
                 continue
             }
         }
         match type {
-            "text" => parts.push(Part.Text(part_string(part, "text", at)?))
+            "text" => parts.push(.Text(string_field(part, "text", param)?))
             "image_url" => {
-                if pictures >= MAX_PICTURES { fail hagel.Refusal.new("a call may hold at most $MAX_PICTURES pictures. Send the others in calls of their own.", at) }
-                parts.push(Part.Picture(read_image_part(part, "$at.image_url")?))
-                pictures += 1
+                if picture_count >= MAX_PICTURES { fail hagel.Refusal.new("a call may hold at most $MAX_PICTURES pictures. Send the others in calls of their own.", param) }
+                parts.push(.Picture(read_image_part(part, "$param.image_url")?))
+                picture_count += 1
             }
             "input_audio" => {
-                if sounds >= MAX_SOUNDS {
+                if sound_count >= MAX_SOUNDS {
                     let allowed = if MAX_SOUNDS == 1 { "one sound" } else { "$MAX_SOUNDS sounds" }
-                    fail hagel.Refusal.new("a call may hold at most $allowed. Send the others in calls of their own.", at)
+                    fail hagel.Refusal.new("a call may hold at most $allowed. Send the others in calls of their own.", param)
                 }
-                parts.push(Part.Sound(read_audio_part(part, "$at.input_audio", films)?))
-                sounds += 1
+                parts.push(.Sound(read_audio_part(part, "$param.input_audio", films_enabled)?))
+                sound_count += 1
             }
-            "video_url" => parts.push(read_video_part(part, "$at.video_url", films)?)
-            _ => fail hagel.Refusal.new("use text, image_url, input_audio or video_url as the part type", "$at.type")
+            "video_url" => parts.push(read_video_part(part, "$param.video_url", films_enabled)?)
+            _ => fail hagel.Refusal.new("use text, image_url, input_audio or video_url as the part type", "$param.type")
         }
     }
-    if parts.is_empty() { fail hagel.Refusal.new("an input is empty. Send at least one part.", CONTENT) }
+    if parts.is_empty() { fail hagel.Refusal.new("an input is empty. Send at least one part.", CONTENT_PARAM) }
     parts
 }
 
-fn part_string(part: std.json.Cursor, key: str, at: str) -> str fails { hagel.Refusal } {
-    try { part.field(key)?.as_str()? } catch {
-        _ => fail hagel.Refusal.new("send a list of one message. In its content, $key must be a JSON string.", "$at.$key")
+fn string_field(object: std.json.Cursor, key: str, param: str) -> str fails { hagel.Refusal } {
+    try { object.field(key)?.as_str()? } catch {
+        _ => fail hagel.Refusal.new("send a list of one message. In its content, $key must be a JSON string.", "$param.$key")
     }
 }
 
-fn part_object(part: std.json.Cursor, key: str, at: str) -> std.json.Cursor fails { hagel.Refusal } {
+fn object_field(object: std.json.Cursor, key: str, param: str) -> std.json.Cursor fails { hagel.Refusal } {
     let advice = "send a list of one message. In its content, $key must be a JSON object."
-    let value = part.field(key) catch { _ => fail hagel.Refusal.new(advice, at) }
-    let kind = value.kind() catch { _ => fail hagel.Refusal.new("send $key as a JSON object", at) }
-    if !(kind is .Object) { fail hagel.Refusal.new(advice, at) }
+    let value = object.field(key) catch { _ => fail hagel.Refusal.new(advice, param) }
+    let kind = value.kind() catch { _ => fail hagel.Refusal.new("send $key as a JSON object", param) }
+    if !(kind is .Object) { fail hagel.Refusal.new(advice, param) }
     value
 }
 
-fn file_bytes(data: [u8], at: str, advice: str) -> Vec<u8> fails { hagel.Refusal } {
-    if data.len() == 0 { fail hagel.Refusal.new(advice, at) }
-    std.enc.base64_decode_vec(data, .Standard) catch { _ => fail hagel.Refusal.new(advice, at) }
+fn decode_base64_file(base64: [u8], param: str, advice: str) -> Vec<u8> fails { hagel.Refusal } {
+    if base64.is_empty() { fail hagel.Refusal.new(advice, param) }
+    std.enc.base64_decode_vec(base64, .Standard) catch { _ => fail hagel.Refusal.new(advice, param) }
 }
 
-fn has_prefix(bytes: [u8], prefix: str) -> bool {
+fn starts_with_any_case(bytes: [u8], prefix: str) -> bool {
     bytes.len() >= prefix.len() && std.bytes.eq_ignore_ascii_case(bytes, 0, prefix.len(), prefix)
 }
 
-fn read_image_part(part: std.json.Cursor, at: str) -> Vec<u8> fails { hagel.Refusal } {
-    let link = part_object(part, "image_url", at)?
-    let url = part_string(link, "url", at)?
-    picture_bytes(url, "$at.url")?
+fn read_image_part(part: std.json.Cursor, param: str) -> Vec<u8> fails { hagel.Refusal } {
+    let link = object_field(part, "image_url", param)?
+    let url = string_field(link, "url", param)?
+    decode_data_url_picture(url, "$param.url")?
 }
 
-pub fn picture_bytes(bytes: [u8], param: str) -> Vec<u8> fails { hagel.Refusal } {
-    if !has_prefix(bytes, "data:") { fail hagel.Refusal.new("send the picture as data:image/png;base64,…. hagel fetches nothing from the web.", param) }
+pub fn decode_data_url_picture(bytes: [u8], param: str) -> Vec<u8> fails { hagel.Refusal } {
+    if !starts_with_any_case(bytes, "data:") { fail hagel.Refusal.new("send the picture as data:image/png;base64,…. hagel fetches nothing from the web.", param) }
     let comma = std.bytes.find_byte(bytes, 0, bytes.len(), ',')
     if comma == bytes.len() || comma < 12 || !std.bytes.eq_ignore_ascii_case(bytes, comma - 7, comma, ";base64") {
         fail hagel.Refusal.new("a picture's address must have the form data:image/png;base64,…", param)
     }
-    if comma + 1 == bytes.len() { fail hagel.Refusal.new("${embeddinggemma_2.NO_PICTURE}, encoded as base64.", param) }
-    file_bytes(bytes[comma + 1..], param, "the picture's base64 is broken or cut short. Send a whole picture encoded as base64.")?
+    if comma + 1 == bytes.len() { fail hagel.Refusal.new("${embeddinggemma_2.WHOLE_PICTURE_NEEDED}, encoded as base64.", param) }
+    decode_base64_file(bytes[comma + 1..], param, "the picture's base64 is broken or cut short. Send a whole picture encoded as base64.")?
 }
 
-fn read_audio_part(part: std.json.Cursor, at: str, enabled: bool) -> Vec<u8> fails { hagel.Refusal } {
-    let audio = part_object(part, "input_audio", at)?
-    if !enabled {
-        let format = part_string(audio, "format", at) catch {
-            _ => fail hagel.Refusal.new("this server does not take audio without a format string. Send input_audio.format as wav or flac.", "$at.format")
+fn read_audio_part(part: std.json.Cursor, param: str, other_formats_enabled: bool) -> Vec<u8> fails { hagel.Refusal } {
+    let audio = object_field(part, "input_audio", param)?
+    if !other_formats_enabled {
+        let format = string_field(audio, "format", param) catch {
+            _ => fail hagel.Refusal.new("this server does not take audio without a format string. Send input_audio.format as wav or flac.", "$param.format")
         }
         if format != "wav" && format != "flac" {
-            fail hagel.Refusal.new("input_audio.format must be wav or flac. Set HAGEL_FFMPEG to a static ffmpeg with sound for other formats.", "$at.format")
+            fail hagel.Refusal.new("input_audio.format must be wav or flac. Set HAGEL_FFMPEG to a static ffmpeg with sound for other formats.", "$param.format")
         }
     }
-    let data = part_string(audio, "data", at)?
-    file_bytes(data, "$at.data", "send a whole WAV or FLAC file encoded as base64")?
+    let data = string_field(audio, "data", param)?
+    decode_base64_file(data, "$param.data", "send a whole WAV or FLAC file encoded as base64")?
 }
 
-fn read_video_part(part: std.json.Cursor, at: str, films: bool) -> Part fails { hagel.Refusal } {
-    let link = part_object(part, "video_url", at)?
-    let url = part_string(link, "url", at)?
+fn read_video_part(part: std.json.Cursor, param: str, films_enabled: bool) -> Part fails { hagel.Refusal } {
+    let link = object_field(part, "video_url", param)?
+    let url = string_field(link, "url", param)?
     let bytes: [u8] = url
-    let param = "$at.url"
-    if !has_prefix(bytes, "data:") { fail hagel.Refusal.new("this server does not take audio or video from a URL. Send the video frames in the call itself as $VIDEO_URL…. hagel fetches nothing.", param) }
-    if !has_prefix(bytes, VIDEO_URL) {
-        if !films && (has_prefix(bytes, "data:video/mp4;base64,") || has_prefix(bytes, "data:video/quicktime;base64,")) {
-            fail hagel.Refusal.new("MP4 and MOV are switched off here. Set HAGEL_FFMPEG to the full path of ffmpeg at startup, or send comma-separated base64 JPEG frames as $VIDEO_URL…", param)
+    let url_param = "$param.url"
+    if !starts_with_any_case(bytes, "data:") { fail hagel.Refusal.new("this server does not take audio or video from a URL. Send the video frames in the call itself as $JPEG_FRAMES_PREFIX…. hagel fetches nothing.", url_param) }
+    if !starts_with_any_case(bytes, JPEG_FRAMES_PREFIX) {
+        if !films_enabled && (starts_with_any_case(bytes, "data:video/mp4;base64,") || starts_with_any_case(bytes, "data:video/quicktime;base64,")) {
+            fail hagel.Refusal.new("MP4 and MOV are switched off here. Set HAGEL_FFMPEG to the full path of ffmpeg at startup, or send comma-separated base64 JPEG frames as $JPEG_FRAMES_PREFIX…", url_param)
         }
         let comma = std.bytes.find_byte(bytes, 0, bytes.len(), ',')
-        if !films || !has_prefix(bytes, "data:video/") || comma <= "data:video/;base64".len() || comma == bytes.len() || !std.bytes.eq_ignore_ascii_case(bytes, comma - 7, comma, ";base64") {
-            fail hagel.Refusal.new(VIDEO_FRAMES, param)
+        if !films_enabled || !starts_with_any_case(bytes, "data:video/") || comma <= "data:video/;base64".len() || comma == bytes.len() || !std.bytes.eq_ignore_ascii_case(bytes, comma - 7, comma, ";base64") {
+            fail hagel.Refusal.new(JPEG_FRAMES_NEEDED, url_param)
         }
-        return Part.Film(file_bytes(bytes[comma + 1..], param, "send a whole video encoded as base64")?)
+        return .Film(decode_base64_file(bytes[comma + 1..], url_param, "send a whole video encoded as base64")?)
     }
+    .JpegFrames(read_jpeg_frames(bytes[JPEG_FRAMES_PREFIX.len()..], url_param)?)
+}
+
+fn read_jpeg_frames(comma_separated: [u8], param: str) -> Vec<Vec<u8>> fails { hagel.Refusal } {
     let advice = "send one whole base64 JPEG frame between each pair of commas"
-    let start = VIDEO_URL.len()
-    let count = 0u64
+    let end_of_list = comma_separated.len()
+    let (frame_start, sent_count) = (0u64, 0u64)
     while true {
-        let end = std.bytes.find_byte(bytes, start, bytes.len(), ',')
-        if end == start { fail hagel.Refusal.new(advice, param) }
-        count += 1
-        if end == bytes.len() { break }
-        start = end + 1
+        let frame_end = std.bytes.find_byte(comma_separated, frame_start, end_of_list, ',')
+        if frame_end == frame_start { fail hagel.Refusal.new(advice, param) }
+        sent_count += 1
+        if frame_end == end_of_list { break }
+        frame_start = frame_end + 1
     }
 
-    // Keep both ends of a long list and decode only the frames that will be used.
-    let keep = std.num.min(count, MAX_VIDEO_FRAMES)
-    let frames: Vec<Vec<u8>> = Vec.with_capacity(keep)
-    start = VIDEO_URL.len()
-    let index = 0u64
-    for i in 0..keep {
-        let want = if count > keep { i * (count - 1) / (MAX_VIDEO_FRAMES - 1) } else { i }
-        while index < want {
-            start = std.bytes.find_byte(bytes, start, bytes.len(), ',') + 1
-            index += 1
+    let kept_count = std.num.min(sent_count, MAX_VIDEO_FRAMES)
+    let frames: Vec<Vec<u8>> = Vec.with_capacity(kept_count)
+    frame_start = 0
+    let frame_index = 0u64
+    for i in 0..kept_count {
+        let evenly_spread_index = if sent_count > kept_count { i * (sent_count - 1) / (MAX_VIDEO_FRAMES - 1) } else { i }
+        while frame_index < evenly_spread_index {
+            frame_start = std.bytes.find_byte(comma_separated, frame_start, end_of_list, ',') + 1
+            frame_index += 1
         }
-        let end = std.bytes.find_byte(bytes, start, bytes.len(), ',')
-        let frame = file_bytes(bytes[start..end], param, advice)?
-        if !frame.view_of().starts_with(b"\xff\xd8") { fail hagel.Refusal.new(VIDEO_FRAMES, param) }
+        let frame_end = std.bytes.find_byte(comma_separated, frame_start, end_of_list, ',')
+        let frame = decode_base64_file(comma_separated[frame_start..frame_end], param, advice)?
+        if !frame.view_of().starts_with(b"\xff\xd8") { fail hagel.Refusal.new(JPEG_FRAMES_NEEDED, param) }
         frames.push(move frame)
-        start = end + 1
-        index += 1
+        frame_start = frame_end + 1
+        frame_index += 1
     }
-    Part.Video(move frames)
+    frames
 }

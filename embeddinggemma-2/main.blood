@@ -1,77 +1,74 @@
 namespace embeddinggemma_2
 
-/// Stands last in a program file that holds the media model too. Read as a length it would be larger than any file,
-/// and a file without media ends with a length, so neither can be taken for the other.
+// As a little-endian length this is larger than any file, so a program that ends in a length is never taken for one that ends in the mark.
 const MEDIA_MARK: str = "+picture"
+const LENGTH_BYTES: u64 = 8
 
-/// Where the models lie in the program file, from and to; media_at counts from there, and is 0 without the media model.
 @derive(Copy, Eq, Show)
-struct Place { from: u64, to: u64, media_at: u64 }
+struct ModelRange { start: u64, end: u64, media_offset_in_range: u64 }
 
-/// build.sh puts the text model last, then its length in eight bytes; or both models, both lengths, and MEDIA_MARK.
-fn find_models(whole: [u8]) -> Place {
-    let none = Place { from: 0, to: 0, media_at: 0 }
-    if whole.len() < 8 { return none }
-    let end = whole.len() - 8
-    if whole[end..] != std.bytes.of_str(MEDIA_MARK) {
-        let (from, to) = hagel.last_model_range(whole)
-        return Place { from, to, media_at: 0 }
+const NO_MODEL: ModelRange = ModelRange { start: 0, end: 0, media_offset_in_range: 0 }
+
+fn find_model_range(program_file: [u8]) -> ModelRange {
+    if program_file.len() < MEDIA_MARK.len() { return NO_MODEL }
+    let mark_start = program_file.len() - MEDIA_MARK.len()
+    if program_file[mark_start..] != std.bytes.of_str(MEDIA_MARK) {
+        let (start, end) = hagel.last_model_range(program_file)
+        return ModelRange { start, end, media_offset_in_range: 0 }
     }
-    if end < 16 { return none }
-    let (text, media) = (hagel.read_le(whole, end - 16, 8), hagel.read_le(whole, end - 8, 8))
-    end = end - 16
-    if text == 0 || media == 0 || media > end || text > end - media { return none }
-    Place { from: end - media - text, to: end, media_at: text }
+    if mark_start < 2 * LENGTH_BYTES { return NO_MODEL }
+    let models_end = mark_start - 2 * LENGTH_BYTES
+    let text_model_bytes = hagel.read_le(program_file, models_end, LENGTH_BYTES)
+    let media_model_bytes = hagel.read_le(program_file, models_end + LENGTH_BYTES, LENGTH_BYTES)
+    if text_model_bytes == 0 || media_model_bytes == 0 || media_model_bytes > models_end || text_model_bytes > models_end - media_model_bytes { return NO_MODEL }
+    ModelRange { start: models_end - media_model_bytes - text_model_bytes, end: models_end, media_offset_in_range: text_model_bytes }
 }
 
-/// A bare model file, as in the tests, is taken whole.
-fn model_bytes(map: std.ReadMap) -> [u8] from { map } {
-    let whole = map.view_of()
-    if hagel.starts_as_gguf(whole) { return whole }
-    let place = find_models(whole)
-    whole[place.from..place.to]
+fn model_bytes_in(map: std.ReadMap) -> [u8] from { map } {
+    let whole_file = map.view_of()
+    if hagel.starts_as_gguf(whole_file) { return whole_file }
+    let range = find_model_range(whole_file)
+    whole_file[range.start..range.end]
 }
 
-/// One line of JSON per text: the time, the token numbers and the embedding.
-fn print(b: [u8], m: hagel.Model, t: Tokens, texts: [str]) needs { std.sys.Stdio, std.tasks.Tasks } {
+fn print_embeddings(model_file: [u8], model: hagel.Model, tokenizer: Tokenizer, texts: [str]) needs { std.sys.Stdio, std.tasks.Tasks } {
     for text in texts {
-        let ids = tokenize(b, t, m, std.bytes.of_str(text))
-        let start = std.perf.now_ns()
-        let v = embed(b, m, ids)
-        let ms = (std.perf.now_ns() - start).to_f64() / 1000000.0
-        let line = "{\"ms\":$ms,\"tokens\":["
+        let ids = tokenize(model_file, tokenizer, model, std.bytes.of_str(text))
+        let start_ns = std.perf.now_ns()
+        let embedding = embed(model_file, model, ids)
+        let elapsed_ms = (std.perf.now_ns() - start_ns).to_f64() / 1000000.0
+        let line = "{\"ms\":$elapsed_ms,\"tokens\":["
         for i in 0..ids.len() { if i > 0 { line.push(",") }; line.push("${ids[i]}") }
         line.push("],\"embedding\":[")
-        for i in 0..v.len() { if i > 0 { line.push(",") }; line.push("${v[i]}") }
+        for i in 0..embedding.len() { if i > 0 { line.push(",") }; line.push("${embedding[i]}") }
         line.push("]}\n")
         std.sys.Stdio.write_out(line) ?? ()
     }
 }
 
-/// `hagel` serves; `hagel TEXT...` prints the embeddings and ends.
 pub fn main() fails { std.sys.IoError } {
     provide { VideoDecoder, std.sys.Host, tls.awslc.Sys, tls.awslc.Live, std.os.Libc, hagel.LingerOption, std.tasks.PoolTasks, http.SseHub.None, http.PipeLane.None } {
-        let fd = std.sys.Fs.open("/proc/self/exe", std.sys.OpenHow.Read)?
+        let fd = std.sys.Fs.open("/proc/self/exe", .Read)?
         defer std.sys.close_quiet(move fd)
         let maps = hagel.open_map_for_each_worker(fd, std.tasks.Tasks.width())?
-        let place = find_models(maps[0].view_of())
-        let media_at = place.media_at
-        if !hagel.starts_as_gguf(model_bytes(maps[0])) || !hagel.starts_as_gguf(model_bytes(maps[0])[media_at..]) {
+        let model_range = find_model_range(maps[0].view_of())
+        let media_offset = model_range.media_offset_in_range
+        if !hagel.starts_as_gguf(model_bytes_in(maps[0])) || !hagel.starts_as_gguf(model_bytes_in(maps[0])[media_offset..]) {
             hagel.log_error("no model in this file; build with ./build.sh")
             std.sys.Process.exit(2)
         }
-        let model = hagel.open_model(model_bytes(maps[0]), media_at) catch {
+        let model = hagel.open_model(model_bytes_in(maps[0]), media_offset) catch {
             hagel.UnsupportedTensor { name, type_id } => {
                 hagel.log_error("cannot open the model: tensor $name uses unsupported GGUF number kind $type_id")
                 hagel.close_maps(move maps)
                 return std.sys.Process.exit(2)
             }
         }
-        let tokens = open_tokens(model_bytes(maps[0]), model)
-        let texts = std.os.args()
-        if texts.len() == 0 {
-            let free = std.sync.Mutex.new(move maps)
-            let code = serve(free, place, model, tokens) catch {
+        let tokenizer = open_tokenizer(model_bytes_in(maps[0]), model)
+        let texts_to_print = std.os.args()
+        if texts_to_print.is_empty() {
+            let free_maps = std.sync.Mutex.new(move maps)
+            let code = serve(free_maps, model_range, model, tokenizer) catch {
                 std.sys.IoError { kind, path } => {
                     hagel.log_error("cannot serve: ${std.sys.IoError { kind, path: path.clone() }}")
                     1u8
@@ -81,10 +78,10 @@ pub fn main() fails { std.sys.IoError } {
                     1u8
                 }
             }
-            hagel.close_maps(std.sync.Mutex.into_inner(move free))
+            hagel.close_maps(std.sync.Mutex.into_inner(move free_maps))
             std.sys.Process.exit(code)
         } else {
-            print(model_bytes(maps[0]), model, tokens, texts)
+            print_embeddings(model_bytes_in(maps[0]), model, tokenizer, texts_to_print)
             hagel.close_maps(move maps)
         }
     }

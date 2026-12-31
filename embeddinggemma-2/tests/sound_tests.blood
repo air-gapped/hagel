@@ -1,8 +1,8 @@
 namespace embeddinggemma_2
 
-fn sound_tone(rate: u64, count: u64, hz: f64) -> Vec<f32> {
-    let samples: Vec<f32> = Vec.with_capacity(count)
-    for i in 0..count {
+fn sound_tone(rate: u64, sample_count: u64, hz: f64) -> Vec<f32> {
+    let samples: Vec<f32> = Vec.with_capacity(sample_count)
+    for i in 0..sample_count {
         samples.push((0.5 * std.f64.cos(2.0 * std.f64.PI * hz * i.to_f64() / rate.to_f64())).to_f32())
     }
     samples
@@ -10,80 +10,79 @@ fn sound_tone(rate: u64, count: u64, hz: f64) -> Vec<f32> {
 
 test "sound spectrum has the real frames and silence floor" {
     let samples: Vec<f32> = Vec.filled(481, 0.0f32)
-    assert spectrum([]).len() == 0
-    assert spectrum(samples[0..160]).len() == 0
-    assert spectrum(samples[0..161]).len() == 128
-    assert spectrum(samples[0..320]).len() == 128
-    assert spectrum(samples[0..321]).len() == 256
-    assert spectrum(samples[0..480]).len() == 256
-    let bands = spectrum(samples)
+    assert log_mel_spectrum([]).len() == 0
+    assert log_mel_spectrum(samples[0..160]).len() == 0
+    assert log_mel_spectrum(samples[0..161]).len() == 128
+    assert log_mel_spectrum(samples[0..320]).len() == 128
+    assert log_mel_spectrum(samples[0..321]).len() == 256
+    assert log_mel_spectrum(samples[0..480]).len() == 256
+    let bands = log_mel_spectrum(samples)
     assert bands.len() == 384
     for i in 0..bands.len() { assert (bands[i] - (-6.907755279f32)).abs() < 0.000001f32 }
 }
 
 test "sound spectrum puts a tone in its HTK band" {
     let samples = sound_tone(16000, 321, 3000.0)
-    let bands = spectrum(samples)
+    let bands = log_mel_spectrum(samples)
     assert bands.len() == 256
-    // At 3000 Hz, the HTK position is 85.23 out of 129 intervals.
-    // Summing the Hann-windowed cosine at the FFT bins under that triangle
-    // gives a log magnitude of 4.254712 at band 84 (center point 85).
+    let band_of_3000_hz = 84u64
+    let log_magnitude_under_its_triangle = 4.254712f32
     let peak = 0u64
     for i in 1..128 { if bands[128 + i] > bands[128 + peak] { peak = i } }
-    assert peak == 84
-    assert (bands[128 + peak] - 4.254712f32).abs() < 0.000002f32
+    assert peak == band_of_3000_hz
+    assert (bands[128 + peak] - log_magnitude_under_its_triangle).abs() < 0.000002f32
 }
 
 test "sound spectrum centers its first frame and adds the floor before log" {
     let samples: Vec<f32> = Vec.filled(321, 0.0f32)
     samples[0] = 0.5f32
-    let bands = spectrum(samples)
+    let bands = log_mel_spectrum(samples)
     assert bands.len() == 256
-    // The first impulse is at the Hann peak, so every FFT bin is 0.5.
-    // Band 0 ends at 27.89 Hz and has no nonzero weights on the FFT grid.
-    // Band 1 spans points 1..3 and uses only the 31.25-Hz bin.
-    assert (bands[0] - (-6.907755279f32)).abs() < 0.000001f32
-    let right = 700.0 * (std.f64.pow(8700.0 / 700.0, 3.0 / 129.0) - 1.0)
-    let center = 700.0 * (std.f64.pow(8700.0 / 700.0, 2.0 / 129.0) - 1.0)
-    let want = std.f64.ln(0.001 + 0.5 * (right - 31.25) / (right - center)).to_f32()
-    assert (bands[1] - want).abs() < 0.000001f32
-    assert (bands[129] - (-6.907755279f32)).abs() < 0.000001f32
+    let log_of_floor = -6.907755279f32
+    let band_0_lies_below_the_first_fft_bin = (bands[0] - log_of_floor).abs() < 0.000001f32
+    assert band_0_lies_below_the_first_fft_bin
+    let (magnitude_at_window_peak, only_fft_bin_in_band_1_hz) = (0.5f64, 31.25f64)
+    let band_1_right_hz = 700.0 * (std.f64.pow(8700.0 / 700.0, 3.0 / 129.0) - 1.0)
+    let band_1_center_hz = 700.0 * (std.f64.pow(8700.0 / 700.0, 2.0 / 129.0) - 1.0)
+    let expected = std.f64.ln(0.001 + magnitude_at_window_peak * (band_1_right_hz - only_fft_bin_in_band_1_hz) / (band_1_right_hz - band_1_center_hz)).to_f32()
+    assert (bands[1] - expected).abs() < 0.000001f32
+    assert (bands[129] - log_of_floor).abs() < 0.000001f32
 }
 
 test "sound spectrum shifts one frame for 160 leading samples" {
     let samples = sound_tone(16000, 791, 1375.0)
     let shifted: Vec<f32> = Vec.filled(160, 0.0f32)
     for i in 0..samples.len() { shifted.push(samples[i]) }
-    let before = spectrum(samples)
-    let after = spectrum(shifted)
+    let before = log_mel_spectrum(samples)
+    let after = log_mel_spectrum(shifted)
     assert before.len() == 512
     assert after.len() == before.len() + 128
     for i in 0..before.len() { assert before[i] == after[128 + i] }
 }
 
-fn sound_wav(rate: u32, channels: u16, bits: u16, kind: u16, pcm: [u8]) -> Vec<u8> {
-    let b = std.bytes.Bytes.new()
-    let align = channels * (bits / 8)
-    let pad = pcm.len() % 2
-    b.push_str("RIFF")
-    b.push_u32_le((36 + pcm.len() + pad).to_u32())
-    b.push_str("WAVEfmt ")
-    b.push_u32_le(16)
-    b.push_u16_le(kind)
-    b.push_u16_le(channels)
-    b.push_u32_le(rate)
-    b.push_u32_le(rate * align.to_u32())
-    b.push_u16_le(align)
-    b.push_u16_le(bits)
-    b.push_str("data")
-    b.push_u32_le(pcm.len().to_u32())
-    b.push_bytes(pcm)
-    if pad != 0 { b.push_byte(0) }
-    b.into_vec()
+fn sound_wav(rate: u32, channels: u16, bits: u16, wav_format: u16, pcm: [u8]) -> Vec<u8> {
+    let wav = std.bytes.Bytes.new()
+    let bytes_per_frame = channels * (bits / 8)
+    let padding_bytes = pcm.len() % 2
+    wav.push_str("RIFF")
+    wav.push_u32_le((36 + pcm.len() + padding_bytes).to_u32())
+    wav.push_str("WAVEfmt ")
+    wav.push_u32_le(16)
+    wav.push_u16_le(wav_format)
+    wav.push_u16_le(channels)
+    wav.push_u32_le(rate)
+    wav.push_u32_le(rate * bytes_per_frame.to_u32())
+    wav.push_u16_le(bytes_per_frame)
+    wav.push_u16_le(bits)
+    wav.push_str("data")
+    wav.push_u32_le(pcm.len().to_u32())
+    wav.push_bytes(pcm)
+    if padding_bytes != 0 { wav.push_byte(0) }
+    wav.into_vec()
 }
 
-fn sound_refusal(file: [u8], most: u64) -> str {
-    try { let _ = hagel.read_sound(file, most, embeddinggemma_2.parts.MAX_SOUND_SECONDS)?; "" } catch { hagel.SoundError { message } => message }
+fn sound_refusal(file: [u8], max_seconds: u64) -> str {
+    try { let _ = hagel.read_sound(file, max_seconds, embeddinggemma_2.parts.MAX_SOUND_SECONDS)?; "" } catch { hagel.SoundError { message } => message }
 }
 
 test "sound WAV reads all widths and averages three channels" {
@@ -107,8 +106,8 @@ test "sound WAV accepts a missing pad after an odd data chunk" {
         let file = sound_wav(16000, 1, bits, 1, pcm)
         file.truncate(file.len() - 1)
         assert hagel.read_sound(file, 2, embeddinggemma_2.parts.MAX_SOUND_SECONDS)?.len() == 16001
-        let riff = (file.len() - 8).to_u32()
-        std.bytes.store_u32_le_slice(mut file, 4, riff)
+        let riff_bytes = (file.len() - 8).to_u32()
+        std.bytes.store_u32_le_slice(mut file, 4, riff_bytes)
         assert sound_refusal(file, 2) == ""
         assert hagel.mono_samples_in(file, 2)? == .Some(16001u64)
         assert hagel.read_sound(file, 2, embeddinggemma_2.parts.MAX_SOUND_SECONDS)?.len() == 16001
@@ -123,8 +122,8 @@ test "sound resamples the supported rates and flushes the tail" {
         let samples = hagel.read_sound(file, 1, embeddinggemma_2.parts.MAX_SOUND_SECONDS)?
         assert samples.len() == 800
         for i in 200..600 {
-            let want = (0.5 * std.f64.cos(std.f64.PI * i.to_f64() / 8.0)).to_f32()
-            assert (samples[i] - want).abs() < 0.0001f32
+            let expected = (0.5 * std.f64.cos(std.f64.PI * i.to_f64() / 8.0)).to_f32()
+            assert (samples[i] - expected).abs() < 0.0001f32
         }
         assert samples[798].abs() > 0.1f32
     }
@@ -145,11 +144,11 @@ test "sound refuses every WAV and FLAC prefix through 100 bytes" {
     let wav = sound_wav(16000, 1, 16, 1, pcm)
     let compressed = flac.encode(flac.Format { sample_rate: 16000, channels: 1, bits_per_sample: 16 }, pcm)?
     assert wav.len() > 100 && compressed.len() > 100
-    for n in 0..101 {
+    for kept_bytes in 0..101 {
         let header = "The sound header is cut off. Send WAV or FLAC."
         let empty = "The sound file is empty. Send WAV or FLAC."
-        assert sound_refusal(wav[0..n], 1) == (if n == 0 { empty } else if n < 12 { header } else { "The WAV file is cut off." })
-        assert sound_refusal(compressed[0..n], 1) == (if n == 0 { empty } else if n < 4 { header } else { "The FLAC file is cut off or has no samples." })
+        assert sound_refusal(wav[0..kept_bytes], 1) == (if kept_bytes == 0 { empty } else if kept_bytes < 12 { header } else { "The WAV file is cut off." })
+        assert sound_refusal(compressed[0..kept_bytes], 1) == (if kept_bytes == 0 { empty } else if kept_bytes < 4 { header } else { "The FLAC file is cut off or has no samples." })
     }
 }
 
@@ -179,11 +178,11 @@ test "sound checks duration before unpacking WAV and FLAC" {
     assert sound_refusal(file[0..42], 1).contains("long")
     assert hagel.read_sound(file, std.u64.MAX, embeddinggemma_2.parts.MAX_SOUND_SECONDS)?.len() == 16001
 
-    // A STREAMINFO count of zero means unknown, so the frame decoder must enforce the same cap.
-    file[21] = file[21] & 240u8
-    for i in 22..26 { file[i] = 0u8 }
-    assert sound_refusal(file, 1).contains("long")
-    assert hagel.read_sound(file, 2, embeddinggemma_2.parts.MAX_SOUND_SECONDS)?.len() == 16001
+    let file_of_unknown_length = file.clone()
+    file_of_unknown_length[21] = file_of_unknown_length[21] & 240u8
+    for i in 22..26 { file_of_unknown_length[i] = 0u8 }
+    assert sound_refusal(file_of_unknown_length, 1).contains("long")
+    assert hagel.read_sound(file_of_unknown_length, 2, embeddinggemma_2.parts.MAX_SOUND_SECONDS)?.len() == 16001
 }
 
 test "sound resamples noise like Google's reader" {
@@ -193,7 +192,7 @@ test "sound resamples noise like Google's reader" {
             let path = "embeddinggemma-2/tests/sound/resample"
             let source = if rate == 44099 { 44100 } else { rate }
             let wav = std.sys.Fs.read("$path/noise-$source.wav")?
-            // The 44,099 Hz reference is soxr HQ on the same stereo PCM with this header.
+            // noise-44099.f32: from soxr HQ on the 44,100 Hz file with only the rate in its header changed.
             if rate == 44099 {
                 std.bytes.store_u32_le_slice(mut wav, 24, rate)
                 std.bytes.store_u32_le_slice(mut wav, 28, rate * 4)
@@ -204,10 +203,10 @@ test "sound resamples noise like Google's reader" {
             assert reference.len() == samples.len() * 4
             let (error, power) = (0.0f64, 0.0f64)
             for i in 200..samples.len() - 200 {
-                let want = std.f32.from_bits(std.bytes.load_u32_le(reference, i * 4)).to_f64()
-                let diff = samples[i].to_f64() - want
-                error += diff * diff
-                power += want * want
+                let expected = std.f32.from_bits(std.bytes.load_u32_le(reference, i * 4)).to_f64()
+                let difference = samples[i].to_f64() - expected
+                error += difference * difference
+                power += expected * expected
             }
             let relative = std.f64.sqrt(error / power)
             std.sys.Stdio.eprintln("noise $rate relative RMS error $relative")
@@ -218,24 +217,24 @@ test "sound resamples noise like Google's reader" {
 }
 
 test "sound resampling keeps 7 kHz and weakens 7.9 kHz at even and odd rates" {
-    let stop = 0.0f64
+    let gain_at_44100 = 0.0f64
     for rate in [44100u64, 44099] {
-        let strength: Vec<f64> = []
+        let gains: Vec<f64> = []
         for hz in [7000.0f64, 7900.0] {
             let source = sound_tone(rate, rate, hz)
             let file = audio.encode_wav_mono_f32(source, rate.to_u32())?
             let samples = hagel.read_sound(file, 1, 1)?
             let power = 0.0
             for i in 200..samples.len() - 200 {
-                let x = samples[i].to_f64()
-                power += x * x
+                let sample = samples[i].to_f64()
+                power += sample * sample
             }
-            strength.push(std.f64.sqrt(8.0 * power / (samples.len() - 400).to_f64()))
+            gains.push(std.f64.sqrt(8.0 * power / (samples.len() - 400).to_f64()))
         }
-        provide { std.sys.Host } { std.sys.Stdio.eprintln("tones $rate gain ${strength[0]} and ${strength[1]}") }
-        assert (strength[0] - 1.0).abs() <= 0.001
-        assert strength[1] <= 0.01
-        if rate == 44100 { stop = strength[1] } else { assert (strength[1] - stop).abs() <= 0.00001 }
+        provide { std.sys.Host } { std.sys.Stdio.eprintln("tones $rate gain ${gains[0]} and ${gains[1]}") }
+        assert (gains[0] - 1.0).abs() <= 0.001
+        assert gains[1] <= 0.01
+        if rate == 44100 { gain_at_44100 = gains[1] } else { assert (gains[1] - gain_at_44100).abs() <= 0.00001 }
     }
 }
 
@@ -243,7 +242,7 @@ test "sound resampling keeps silence and a click at the end" {
     let source: Vec<f32> = Vec.filled(481, 0.0f32)
     let quiet = hagel.read_sound(audio.encode_wav_mono_f32(source, 48000)?, 1, 1)?
     assert quiet.len() == 161
-    assert quiet.all({ x => x == 0.0f32 })
+    assert quiet.all({ sample => sample == 0.0f32 })
     source[480] = 1.0f32
     let click = hagel.read_sound(audio.encode_wav_mono_f32(source, 48000)?, 1, 1)?
     assert click.len() == 161

@@ -4,8 +4,8 @@ const PATCH_PIXELS: u64 = 16
 const PATCHES_PER_TOKEN_SIDE: u64 = 3
 const PATCHES_PER_TOKEN: u64 = PATCHES_PER_TOKEN_SIDE * PATCHES_PER_TOKEN_SIDE
 const TOKEN_PIXELS: u64 = PATCHES_PER_TOKEN_SIDE * PATCH_PIXELS
-const PICTURE_BUDGET: u64 = 280
-const FRAME_BUDGET: u64 = 140
+const PICTURE_TOKEN_BUDGET: u64 = 280
+const FRAME_TOKEN_BUDGET: u64 = 140
 const PICTURE_START: u32 = 255_999
 const PICTURE_TOKEN: u32 = 258_880
 const VIDEO_TOKEN: u32 = 258_884
@@ -21,7 +21,7 @@ const VISION_AXIS_WIDTH: u64 = VISION_HEAD_WIDTH / 2
 const VISION_ROTARY_BASE: f64 = 100.0
 const MAX_PATCHES_PER_AXIS: u64 = 10_240
 
-fn fit(width: u64, height: u64, token_budget: u64) -> (u64, u64) {
+fn token_grid(width: u64, height: u64, token_budget: u64) -> (u64, u64) {
     let scale = ((token_budget * TOKEN_PIXELS * TOKEN_PIXELS).to_f64() / (width * height).to_f64()).sqrt()
     let (across, down) = ((scale * width.to_f64() / TOKEN_PIXELS.to_f64()).to_u64(), (scale * height.to_f64() / TOKEN_PIXELS.to_f64()).to_u64())
     if down == 0 { (std.num.min(width / height, token_budget), 1u64) } else if across == 0 { (1u64, std.num.min(height / width, token_budget)) } else { (across, down) }
@@ -76,15 +76,15 @@ fn upright_rgb(move picture: image.Image, orientation: u64) -> Vec<u8> {
     rgb
 }
 
-fn picture_rows(model_file: [u8], model: hagel.Model, move picture: image.Image, orientation: u64, should_stop: || -> bool, token_budget: u64 = PICTURE_BUDGET) -> Option<Vec<f32>> needs { std.tasks.Tasks } {
+fn resized_picture_token_rows(model_file: [u8], model: hagel.Model, move picture: image.Image, orientation: u64, should_stop: || -> bool, token_budget: u64 = PICTURE_TOKEN_BUDGET) -> Option<Vec<f32>> needs { std.tasks.Tasks } {
     let (stored_width, stored_height) = upright_size(picture.w, picture.h, orientation)
     let (width, height) = (stored_width.to_u64(), stored_height.to_u64())
-    let rgb = fit_rgb(upright_rgb(move picture, orientation), width, height, token_budget)
-    vision(model_file, model, rgb, fit(width, height, token_budget), should_stop)
+    let rgb = resize_to_token_grid(upright_rgb(move picture, orientation), width, height, token_budget)
+    picture_token_rows(model_file, model, rgb, token_grid(width, height, token_budget), should_stop)
 }
 
-fn fit_rgb(move rgb: Vec<u8>, width: u64, height: u64, token_budget: u64) -> Vec<u8> {
-    let (across, down) = fit(width, height, token_budget)
+fn resize_to_token_grid(move rgb: Vec<u8>, width: u64, height: u64, token_budget: u64) -> Vec<u8> {
+    let (across, down) = token_grid(width, height, token_budget)
     let (target_width, target_height) = (across * TOKEN_PIXELS, down * TOKEN_PIXELS)
     if (width, height) == (target_width, target_height) { return move rgb }
     let resized_and_transposed = resize_lines_and_transpose(rgb, width, height, target_width)
@@ -114,7 +114,7 @@ fn embed_patches(model_file: [u8], model: hagel.Model, rgb: [u8], patches_across
 
 struct VisionScratch { multiply_scratch: hagel.MultiplyScratch, branch: Vec<f32>, q: Vec<f32>, k: Vec<f32>, v: Vec<f32>, up: Vec<f32>, gate: Vec<f32> }
 
-fn vision(model_file: [u8], model: hagel.Model, rgb: [u8], grid: (u64, u64), should_stop: || -> bool) -> Option<Vec<f32>> needs { std.tasks.Tasks } {
+fn picture_token_rows(model_file: [u8], model: hagel.Model, rgb: [u8], grid: (u64, u64), should_stop: || -> bool) -> Option<Vec<f32>> needs { std.tasks.Tasks } {
     let (across, down) = grid
     let (patches_across, patches_down) = (across * PATCHES_PER_TOKEN_SIDE, down * PATCHES_PER_TOKEN_SIDE)
     let patch_count = patches_across * patches_down

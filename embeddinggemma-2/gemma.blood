@@ -15,16 +15,16 @@ const GLOBAL_ROTARY_BASE: f64 = 1000000.0
 const LOCAL_HEADS: HeadShape = HeadShape { width: 256, kv_heads: 2 }
 const GLOBAL_HEADS: HeadShape = HeadShape { width: 512, kv_heads: 1 }
 
-fn embed(model_file: [u8], model: hagel.Model, ids: [u32]) -> Vec<f32> needs { std.tasks.Tasks } { embed_for(model_file, model, ids, { => false }) ?? [] }
+fn embed(model_file: [u8], model: hagel.Model, ids: [u32]) -> Vec<f32> needs { std.tasks.Tasks } { embed_unless_stopped(model_file, model, ids, { => false }) ?? [] }
 
-fn embed_for(model_file: [u8], model: hagel.Model, ids: [u32], should_stop: || -> bool) -> Option<Vec<f32>> needs { std.tasks.Tasks } {
+fn embed_unless_stopped(model_file: [u8], model: hagel.Model, ids: [u32], should_stop: || -> bool) -> Option<Vec<f32>> needs { std.tasks.Tasks } {
     if should_stop() { return .None }
     let embeddings: Vec<f32> = Vec.with_capacity(ids.len() * HIDDEN_WIDTH)
-    look_up(model_file, model, ids, mut embeddings)
-    embed_rows(model_file, model, move embeddings, should_stop)
+    append_token_rows(model_file, model, ids, mut embeddings)
+    embed_rows_unless_stopped(model_file, model, move embeddings, should_stop)
 }
 
-fn look_up(model_file: [u8], model: hagel.Model, ids: [u32], mut embeddings: Vec<f32>) {
+fn append_token_rows(model_file: [u8], model: hagel.Model, ids: [u32], mut embeddings: Vec<f32>) {
     hagel.append_token_embeddings(model_file, model.tensors[model.tensor_index("token_embd.weight")], ids, HIDDEN_WIDTH.to_f32().sqrt(), mut embeddings)
 }
 
@@ -33,7 +33,7 @@ struct TextScratch {
     k: Vec<f32>, v: Vec<f32>, q_or_up: Vec<f32>, attended_or_gate: Vec<f32>
 }
 
-fn embed_rows(model_file: [u8], model: hagel.Model, move hidden: Vec<f32>, should_stop: || -> bool) -> Option<Vec<f32>> needs { std.tasks.Tasks } {
+fn embed_rows_unless_stopped(model_file: [u8], model: hagel.Model, move hidden: Vec<f32>, should_stop: || -> bool) -> Option<Vec<f32>> needs { std.tasks.Tasks } {
     let token_count = hidden.len() / HIDDEN_WIDTH
     let scratch = TextScratch {
         multiply_scratch: hagel.MultiplyScratch.for_matrix(token_count, layer_tensor(model, 0, "ffn_up")),

@@ -3,10 +3,10 @@ namespace embeddinggemma_2
 const LIST_HEAD: str = "#tb 0: 1/5\n#dimensions 0: 64x48\n#codec_id 0: mjpeg\n"
 
 test "film list sorts B frames, counts discard work and skips discarded frames" {
-    let v = frame_list("${LIST_HEAD}0,-3,-1,1,1, 0x0, F=0x5\n0,-2,7,5,1, 0x0, F=0x0\n0,0,2,5,1, 0x0, F=0x0\n", "url")?
-    assert v.frames == 2 && v.seconds == 2.0 && v.rate == 1.0
-    assert v.picks == [0u64, 1] && v.pts == [2i64, 7] && v.seek_us == [0u64, 0]
-    assert v.frames_to_decode == 5 && v.codec == "mjpeg"
+    let film_index = frame_list("${LIST_HEAD}0,-3,-1,1,1, 0x0, F=0x5\n0,-2,7,5,1, 0x0, F=0x0\n0,0,2,5,1, 0x0, F=0x0\n", "url")?
+    assert film_index.frame_count == 2 && film_index.seconds == 2.0 && film_index.frames_per_second == 1.0
+    assert film_index.picked_frames == [0u64, 1] && film_index.picked_pts == [2i64, 7] && film_index.seek_us == [0u64, 0]
+    assert film_index.frames_to_decode == 5 && film_index.codec == "mjpeg"
 }
 
 test "film list refuses missing and overflowing numbers and broken lines" {
@@ -22,17 +22,17 @@ test "film parts accept any video kind with ffmpeg" {
     }
 }
 
-fn frame_list(bytes: [u8], param: str) -> Movie fails { hagel.Refusal } {
+fn frame_list(bytes: [u8], param: str) -> FilmIndex fails { hagel.Refusal } {
     let list = FrameList {}
     list.add_lines(bytes, param)?
-    list.to_movie(param)?
+    list.to_film_index(param)?
 }
 
 test "film list enforces server dimensions, frames and duration" {
     let row = "0,0,0,1,1, 0x0\n"
     for (list, word) in [("${LIST_HEAD}#dimensions 0: 4097x2304\n$row", "pixels"), ("${LIST_HEAD}0,0,0,36001,1, 0x0\n", "seconds"), ("$LIST_HEAD${row.repeat(MAX_FILM_FRAMES + 1)}", "frames")] {
-        let r = try frame_list(list, "url")
-        assert Result.err(move r) is .Some(w) && w.message.contains(word)
+        let result = try frame_list(list, "url")
+        assert Result.err(move result) is .Some(refusal) && refusal.message.contains(word)
     }
 }
 

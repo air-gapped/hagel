@@ -264,7 +264,7 @@ fn encode_spectrum(model_file: [u8], model: hagel.Model, spectrum: [f32], should
     if !model.has_media || spectrum.len() == 0 || spectrum.len() % SOUND_BAND_COUNT != 0 { return .None }
     for band in spectrum { if !band.is_finite() { return .None } }
 
-    let token_count = sound_rows(spectrum.len() / SOUND_BAND_COUNT)
+    let token_count = sound_token_count(spectrum.len() / SOUND_BAND_COUNT)
     let most_rows_multiplied = std.num.max(token_count, AUDIO_LAG_COUNT)
     let multiply_scratch = hagel.MultiplyScratch.for_matrix(most_rows_multiplied, model.tensors[model.tensor_index("a.blk.0.ffn_up.weight")])
     let hidden = audio_embed_spectrum(model_file, model, spectrum, mut multiply_scratch)
@@ -295,7 +295,7 @@ fn project_to_token_rows(model_file: [u8], model: hagel.Model, hidden: [f32]) ->
     token_rows
 }
 
-fn listen(model_file: [u8], model: hagel.Model, spectrum: [f32], should_stop: || -> bool) -> Option<Vec<f32>> needs { std.tasks.Tasks } {
+fn sound_token_rows(model_file: [u8], model: hagel.Model, spectrum: [f32], should_stop: || -> bool) -> Option<Vec<f32>> needs { std.tasks.Tasks } {
     let .Some(hidden) = encode_spectrum(model_file, model, spectrum, should_stop) else { return .None }
     .Some(project_to_token_rows(model_file, model, hidden))
 }

@@ -1,19 +1,16 @@
 namespace embeddinggemma_2
 
-struct Tokens { word_table: Vec<u32>, merge_table: Vec<u32>, byte_ids: Vec<u32> }
-const FREE: u32 = hagel.EMPTY_SLOT
+struct Tokenizer { piece_slots: Vec<u32>, merge_slots: Vec<u32>, byte_tokens: Vec<u32> }
 const FIRST_TOKEN: u32 = 2
 const LAST_TOKEN: u32 = 1
 
-fn open_tokens(model_file: [u8], model: hagel.Model) -> Tokens {
-    let (word_table, merge_table, byte_ids) = hagel.build_bpe_tables(model_file, model)
-    Tokens { word_table, merge_table, byte_ids }
+fn open_tokenizer(model_file: [u8], model: hagel.Model) -> Tokenizer {
+    let (piece_slots, merge_slots, byte_tokens) = hagel.build_bpe_tables(model_file, model)
+    Tokenizer { piece_slots, merge_slots, byte_tokens }
 }
 
 @inline
-fn place(model_file: [u8], table: [u32], piece_positions: [u64], key: [u8]) -> u64 { hagel.find_slot(model_file, table, piece_positions, key) }
-@inline
-fn join_word(model_file: [u8], tokens: Tokens, model: hagel.Model, text: [u8], mut ids: Vec<u32>) { hagel.append_word_tokens(model_file, model, tokens.word_table, tokens.merge_table, tokens.byte_ids, text, mut ids) }
+fn append_word_tokens(model_file: [u8], tokenizer: Tokenizer, model: hagel.Model, text: [u8], mut ids: Vec<u32>) { hagel.append_word_tokens(model_file, model, tokenizer.piece_slots, tokenizer.merge_slots, tokenizer.byte_tokens, text, mut ids) }
 
 // No piece in Gemma's list goes on past a letter and a space, save "> </", so words can be read one by one.
 fn starts_word_no_piece_crosses(text: [u8], offset: u64) -> bool {
@@ -22,22 +19,22 @@ fn starts_word_no_piece_crosses(text: [u8], offset: u64) -> bool {
     !after_space && !after_greater_than
 }
 
-fn tokenize(model_file: [u8], tokens: Tokens, model: hagel.Model, raw: [u8]) -> Vec<u32> {
+fn tokenize(model_file: [u8], tokenizer: Tokenizer, model: hagel.Model, text: [u8]) -> Vec<u32> {
     let ids: Vec<u32> = [FIRST_TOKEN]
-    add_text(model_file, tokens, model, raw, mut ids)
+    append_text_tokens(model_file, tokenizer, model, text, mut ids)
     ids.push(LAST_TOKEN)
     ids
 }
 
-fn add_text(model_file: [u8], tokens: Tokens, model: hagel.Model, raw: [u8], mut ids: Vec<u32>) {
-    let text = hagel.mark_spaces(raw)
+fn append_text_tokens(model_file: [u8], tokenizer: Tokenizer, model: hagel.Model, text: [u8], mut ids: Vec<u32>) {
+    let marked = hagel.mark_spaces(text)
     let word_start = 0u64
-    while word_start < text.len() {
-        let is_newline_run = text[word_start] == '\n'
+    while word_start < marked.len() {
+        let is_newline_run = marked[word_start] == '\n'
         let word_end = word_start + 1
-        while word_end < text.len() && (text[word_end] == '\n') == is_newline_run && !starts_word_no_piece_crosses(text, word_end) { word_end = word_end + 1 }
-        let newline_run_id = if is_newline_run { tokens.word_table[place(model_file, tokens.word_table, model.piece_offsets, text[word_start..word_end])] } else { FREE }
-        if newline_run_id != FREE { ids.push(newline_run_id) } else { join_word(model_file, tokens, model, text[word_start..word_end], mut ids) }
+        while word_end < marked.len() && (marked[word_end] == '\n') == is_newline_run && !starts_word_no_piece_crosses(marked, word_end) { word_end = word_end + 1 }
+        let newline_run_id = if is_newline_run { tokenizer.piece_slots[hagel.find_slot(model_file, tokenizer.piece_slots, model.piece_offsets, marked[word_start..word_end])] } else { hagel.EMPTY_SLOT }
+        if newline_run_id != hagel.EMPTY_SLOT { ids.push(newline_run_id) } else { append_word_tokens(model_file, tokenizer, model, marked[word_start..word_end], mut ids) }
         word_start = word_end
     }
 }

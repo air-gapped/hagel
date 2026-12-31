@@ -4,27 +4,27 @@ test "local media reads pieces below the root and refuses a changed file" {
     provide { std.sys.Host, LocalHost, LocalIO, hagel.MediaSource.Refuse } {
         let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: limits_for(true) })
         defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
-        local_cases(traffic_lock)?
+        check_local_media(traffic_lock)?
         assert traffic_lock.with({ mut traffic => traffic.all_calls_bytes }) == 0
     }
 }
 
-fn local_cases(traffic_lock: std.sync.Mutex<hagel.Traffic>) needs { std.sys.Host, LocalHost, hagel.LocalIO, hagel.MediaSource, std.test.Asserts } fails { hagel.MediaError, std.sys.IoError } {
+fn check_local_media(traffic_lock: std.sync.Mutex<hagel.Traffic>) needs { std.sys.Host, LocalHost, hagel.LocalIO, hagel.MediaSource, std.test.Asserts } fails { hagel.MediaError, std.sys.IoError } {
     let temp = std.r#test.TempDir.with_prefix("hagel-local")?
     defer std.r#test.TempDir.close_quiet(move temp)
-    let path = temp.join("two words")?
-    std.sys.Fs.write(path, b"abcd")?
+    let outside_file = temp.join("two words")?
+    std.sys.Fs.write(outside_file, b"abcd")?
     let root = temp.join("sub")?
     std.sys.Fs.make_dir_all(root)?
     std.sys.Fs.symlink("../two words", "$root/out")?
-    let cmd = std.sys.command("mkfifo")
-    std.sys.arg(mut cmd, "$root/pipe")
-    let _ = std.sys.Process.run_status(cmd)?
+    let mkfifo = std.sys.command("mkfifo")
+    std.sys.arg(mut mkfifo, "$root/pipe")
+    let _ = std.sys.Process.run_status(mkfifo)?
     assert std.sys.Fs.exists("$root/pipe")?
-    let dev = LocalHost.open_folder("/dev")
-    defer LocalHost.close(dev)
-    assert dev >= 0
-    provide { hagel.MediaSource.Local("/dev", dev, traffic_lock) } {
+    let device_folder = LocalHost.open_folder("/dev")
+    defer LocalHost.close(device_folder)
+    assert device_folder >= 0
+    provide { hagel.MediaSource.Local("/dev", device_folder, traffic_lock) } {
         assert (try hagel.MediaSource.open("file:///dev/null", "url", { => false })).ok() is .None
     }
     let folder = LocalHost.open_folder(root)
@@ -36,15 +36,15 @@ fn local_cases(traffic_lock: std.sync.Mutex<hagel.Traffic>) needs { std.sys.Host
         }
         std.sys.Fs.write("$root/a b", b"abcd")?
         std.sys.Fs.symlink("a b", "$root/in")?
-        let link = hagel.MediaSource.open("file://$root/in", "url", { => false })?
-        hagel.MediaSource.close(link)
-        let one = hagel.MediaSource.open("file://$root/a%20b", "url", { => false })?
-        defer hagel.MediaSource.close(one)
-        let buf = [0u8, 0]
-        hagel.MediaSource.read(one, 2, mut buf, { => false })?
-        assert buf[..] == b"cd"
+        let media_by_link = hagel.MediaSource.open("file://$root/in", "url", { => false })?
+        hagel.MediaSource.close(media_by_link)
+        let media = hagel.MediaSource.open("file://$root/a%20b", "url", { => false })?
+        defer hagel.MediaSource.close(media)
+        let last_two_bytes = [0u8, 0]
+        hagel.MediaSource.read(media, 2, mut last_two_bytes, { => false })?
+        assert last_two_bytes[..] == b"cd"
         std.sys.Fs.write("$root/a b", b"wxyz")?
-        assert (try hagel.MediaSource.read(one, 0, mut buf, { => false })).ok() is .None
+        assert (try hagel.MediaSource.read(media, 0, mut last_two_bytes, { => false })).ok() is .None
     }
 }
 
@@ -54,42 +54,41 @@ test "sparse films give exactly the same frames, also with the index last" {
     provide { std.sys.Host, hagel.DecoderHost, hagel.Decoder.Ffmpeg, LocalHost, LocalIO, hagel.MediaSource.Refuse } {
         let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: limits_for(true) })
         defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
-        sparse_cases(traffic_lock)?
+        compare_fetched_and_whole_films(traffic_lock)?
         assert traffic_lock.with({ mut traffic => traffic.all_calls_bytes }) == 0
     }
 }
 
-fn sparse_cases(traffic_lock: std.sync.Mutex<hagel.Traffic>) needs { std.sys.Host, hagel.Decoder, LocalHost, hagel.LocalIO, hagel.MediaSource, std.test.Asserts } fails { hagel.MediaError, std.sys.IoError, std.json.Bad, std.Malformed, hagel.Refusal } {
-    let path = small_ffmpeg()
+fn compare_fetched_and_whole_films(traffic_lock: std.sync.Mutex<hagel.Traffic>) needs { std.sys.Host, hagel.Decoder, LocalHost, hagel.LocalIO, hagel.MediaSource, std.test.Asserts } fails { hagel.MediaError, std.sys.IoError, std.json.Bad, std.Malformed, hagel.Refusal } {
+    let ffmpeg_path = small_ffmpeg()
     let root = std.sys.Fs.resolve(".")?
     let folder = LocalHost.open_folder(root)
     assert folder >= 0
     defer LocalHost.close(folder)
-    let names: Vec<str> = []
-    for name in ["shifted", "short", "signed-v0", "clap-h264"] { names.push("embeddinggemma-2/tests/video/$name.mp4") }
-    names.append_move([want.file.clone() for want in wanted_films("phone")?])
-    for name in names {
+    let film_names: Vec<str> = []
+    for name in ["shifted", "short", "signed-v0", "clap-h264"] { film_names.push("embeddinggemma-2/tests/video/$name.mp4") }
+    film_names.append_move([expected.file.clone() for expected in expected_films("phone")?])
+    for name in film_names {
         provide { hagel.MediaSource.Local(root, folder, traffic_lock) } {
             let _ = hagel.test_file(name)
-            let one = hagel.MediaSource.open("file://$root/$name", "url", { => false })?
-            defer hagel.MediaSource.close(one)
-            let c = hagel.FfmpegChild {}
-            assert open_when_free(mut c, path) == 0
-            defer hagel.Decoder.stop(mut c)
-            // Read ranges from the fixture with no local descriptor, as over HTTP.
-            let remote = hagel.OpenMedia { id: one.id, size: one.size }
-            let v = index_opened_film(mut c, remote, "url", { => false })?
-            let work = v.check_work("url")?
+            let media = hagel.MediaSource.open("file://$root/$name", "url", { => false })?
+            defer hagel.MediaSource.close(media)
+            let ffmpeg = hagel.FfmpegChild {}
+            assert wait_and_open_ffmpeg(mut ffmpeg, ffmpeg_path) == 0
+            defer hagel.Decoder.stop(mut ffmpeg)
+            let as_if_over_http = hagel.OpenMedia { id: media.id, size: media.size }
+            let film = index_opened_film(mut ffmpeg, as_if_over_http, "url", { => false })?
+            let decode_pixels = film.decode_pixels_within_limit("url")?
             let file = std.sys.Fs.read(name)?
-            let whole = mp4(file, "url")?
-            assert v.frames == whole.frames && v.picks == whole.picks && v.seek_us == whole.seek_us
-            let (_, got) = collect_frames(mut c, v, "url", { => false }, mut work, { move rgb, _, _ => rgb_sum(rgb) })?
-            // Each extra fetch charges the movie's work again.
-            assert work == v.check_work("url")?
-            assert hagel.Decoder.set_input(mut c, file) == 0
-            let (_, want) = collect_frames(mut c, whole, "url", { => false }, mut work, { move rgb, _, _ => rgb_sum(rgb) })?
-            assert got == want
-            std.sys.Stdio.eprintln("$name ${v.picks.len()} frames")
+            let whole_film = index_mp4_or_refuse(file, "url")?
+            assert film.frame_count == whole_film.frame_count && film.picked_frames == whole_film.picked_frames && film.seek_us == whole_film.seek_us
+            let (_, frames) = collect_frames(mut ffmpeg, film, "url", { => false }, mut decode_pixels, { move rgb, _, _ => rgb_hash(rgb) })?
+            let nothing_fetched_twice = decode_pixels == film.decode_pixels_within_limit("url")?
+            assert nothing_fetched_twice
+            assert hagel.Decoder.set_input(mut ffmpeg, file) == 0
+            let (_, expected_frames) = collect_frames(mut ffmpeg, whole_film, "url", { => false }, mut decode_pixels, { move rgb, _, _ => rgb_hash(rgb) })?
+            assert frames == expected_frames
+            std.sys.Stdio.eprintln("$name ${film.picked_frames.len()} frames")
         }
     }
 }
@@ -98,7 +97,7 @@ test "media addresses are opt in for each kind" {
     for kind in ["video_url", "image_url", "audio_url"] {
         let json = "[{\"type\":\"$kind\",\"$kind\":{\"url\":\"file:///media/item\"}}]"
         assert (try embeddinggemma_2.parts.read_parts(std.json.Cursor.new(json), true)).ok() is .None
-        assert embeddinggemma_2.parts.read_parts(std.json.Cursor.new(json), true, .Addresses)?[0] is .Address(_, _)
+        assert embeddinggemma_2.parts.read_parts(std.json.Cursor.new(json), true, .AddressesAllowed)?[0] is .Address(_, _)
     }
 }
 
@@ -108,28 +107,28 @@ test "the same film by address and in the call gives the same embedding" {
     provide { hagel.DecoderHost, hagel.Decoder.Ffmpeg, LocalHost, LocalIO, hagel.MediaSource.Refuse, std.tasks.PoolTasks, std.sys.Host } {
         let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: limits_for(true) })
         defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
-        compare_film(traffic_lock)?
+        compare_film_by_address_and_inline(traffic_lock)?
         assert traffic_lock.with({ mut traffic => traffic.all_calls_bytes }) == 0
     }
 }
 
-fn compare_film(traffic_lock: std.sync.Mutex<hagel.Traffic>) needs { hagel.Decoder, LocalHost, hagel.LocalIO, hagel.MediaSource, std.tasks.Tasks, std.sys.Host, std.test.Asserts } fails { std.sys.IoError, hagel.UnsupportedTensor } {
-    let path = small_ffmpeg()
+fn compare_film_by_address_and_inline(traffic_lock: std.sync.Mutex<hagel.Traffic>) needs { hagel.Decoder, LocalHost, hagel.LocalIO, hagel.MediaSource, std.tasks.Tasks, std.sys.Host, std.test.Asserts } fails { std.sys.IoError, hagel.UnsupportedTensor } {
+    let ffmpeg_path = small_ffmpeg()
     let root = std.sys.Fs.resolve("embeddinggemma-2/tests/video")?
     let folder = LocalHost.open_folder(root)
     defer LocalHost.close(folder)
-    let (b, m) = both()?
-    let t = open_tokens(b, m)
+    let (model_file, model) = read_text_then_media_model()?
+    let tokenizer = open_tokenizer(model_file, model)
     let file = std.sys.Fs.read("$root/short.mp4")?
     let inline = test_video("data:video/mp4;base64,${std.enc.base64_str(file, .Standard)}")
     let linked = test_video("file://$root/short.mp4")
-    let facts = Facts {}
+    let call_facts = CallFacts {}
     provide { hagel.MediaSource.Local(root, folder, traffic_lock) } {
-        let r = answer(b, m, t, message([inline]), mut facts, { _ => true }, { => false }, path)
-        facts = Facts {}
-        let s = answer(b, m, t, message([linked]), mut facts, { _ => true }, { => false }, path, true)
-        assert r.status == 200 && s.status == 200
-        assert r.body is .Text(x) && s.body is .Text(y) && x == y
+        let inline_response = answer(model_file, model, tokenizer, message([inline]), mut call_facts, { _ => true }, { => false }, ffmpeg_path)
+        call_facts = CallFacts {}
+        let linked_response = answer(model_file, model, tokenizer, message([linked]), mut call_facts, { _ => true }, { => false }, ffmpeg_path, true)
+        assert inline_response.status == 200 && linked_response.status == 200
+        assert inline_response.body is .Text(inline_text) && linked_response.body is .Text(linked_text) && inline_text == linked_text
     }
 }
 
@@ -138,32 +137,34 @@ test "sparse film fetches more once when ffmpeg complains" {
     provide { hagel.DecoderHost, hagel.Decoder.Ffmpeg, LocalHost, LocalIO, hagel.MediaSource.Refuse, std.sys.Host } {
         let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: limits_for(true) })
         defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
-        retry_case(traffic_lock)?
+        check_second_fetch(traffic_lock)?
         assert traffic_lock.with({ mut traffic => traffic.all_calls_bytes }) == 0
     }
 }
 
-fn retry_case(traffic_lock: std.sync.Mutex<hagel.Traffic>) needs { hagel.Decoder, LocalHost, hagel.LocalIO, hagel.MediaSource, std.sys.Host, std.test.Asserts } fails { hagel.MediaError, std.sys.IoError, hagel.Refusal } {
-    let path = small_ffmpeg()
+fn check_second_fetch(traffic_lock: std.sync.Mutex<hagel.Traffic>) needs { hagel.Decoder, LocalHost, hagel.LocalIO, hagel.MediaSource, std.sys.Host, std.test.Asserts } fails { hagel.MediaError, std.sys.IoError, hagel.Refusal } {
+    let ffmpeg_path = small_ffmpeg()
     let root = std.sys.Fs.resolve("embeddinggemma-2/tests/video")?
     let folder = LocalHost.open_folder(root)
     defer LocalHost.close(folder)
     provide { hagel.MediaSource.Local(root, folder, traffic_lock) } {
-        let one = hagel.MediaSource.open("file://$root/short.mp4", "url", { => false })?
-        defer hagel.MediaSource.close(one)
-        let c = hagel.FfmpegChild {}
-        assert open_when_free(mut c, path) == 0
-        defer hagel.Decoder.stop(mut c)
-        let v = index_opened_film(mut c, hagel.OpenMedia { id: one.id, size: one.size }, "url", { => false })?
-        let work = v.check_work("url")?
-        let zeros = Vec.filled(one.size, 0u8)
-        write_piece(c.input_file, 0, zeros, "url")?
-        v.more[0] = [ByteSpan { start: 0, end: one.size }]
-        let (_, frames) = collect_frames(mut c, v, "url", { => false }, mut work, { move rgb, _, _ => move rgb })?
+        let media = hagel.MediaSource.open("file://$root/short.mp4", "url", { => false })?
+        defer hagel.MediaSource.close(media)
+        let ffmpeg = hagel.FfmpegChild {}
+        assert wait_and_open_ffmpeg(mut ffmpeg, ffmpeg_path) == 0
+        defer hagel.Decoder.stop(mut ffmpeg)
+        let film = index_opened_film(mut ffmpeg, hagel.OpenMedia { id: media.id, size: media.size }, "url", { => false })?
+        let decode_pixels = film.decode_pixels_within_limit("url")?
+        let zeros = Vec.filled(media.size, 0u8)
+        write_piece(ffmpeg.input_file, 0, zeros, "url")?
+        let whole_film = ByteSpan { start: 0, end: media.size }
+        film.retry_spans[0] = [whole_film]
+        let (_, frames) = collect_frames(mut ffmpeg, film, "url", { => false }, mut decode_pixels, { move rgb, _, _ => move rgb })?
         assert frames.len() == 2
-        write_piece(c.input_file, 0, zeros, "url")?
-        v.more[0] = [ByteSpan { start: 0, end: 0 }]
-        assert (try collect_frames(mut c, v, "url", { => false }, mut work, { move rgb, _, _ => move rgb })).ok() is .None
+        write_piece(ffmpeg.input_file, 0, zeros, "url")?
+        let nothing = ByteSpan { start: 0, end: 0 }
+        film.retry_spans[0] = [nothing]
+        assert (try collect_frames(mut ffmpeg, film, "url", { => false }, mut decode_pixels, { move rgb, _, _ => move rgb })).ok() is .None
     }
 }
 
@@ -171,35 +172,34 @@ test "sparse movie sample offsets must lie in media data" {
     provide { VideoDecoder, std.sys.Host } {
         let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: limits_for(true) })
         defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
-        offset_cases(traffic_lock)?
+        check_offsets_outside_media_data(traffic_lock)?
         assert traffic_lock.with({ mut traffic => traffic.all_calls_bytes }) == 0
     }
 }
 
-fn offset_cases(traffic_lock: std.sync.Mutex<hagel.Traffic>) needs { hagel.Decoder, LocalHost, hagel.LocalIO, hagel.MediaSource, std.sys.Host, std.test.Asserts } fails { hagel.MediaError, std.sys.IoError } {
+fn check_offsets_outside_media_data(traffic_lock: std.sync.Mutex<hagel.Traffic>) needs { hagel.Decoder, LocalHost, hagel.LocalIO, hagel.MediaSource, std.sys.Host, std.test.Asserts } fails { hagel.MediaError, std.sys.IoError } {
     let temp = std.r#test.TempDir.with_prefix("hagel-index")?
     defer std.r#test.TempDir.close_quiet(move temp)
     let root = temp.join("clips")?
     std.sys.Fs.make_dir_all(root)?
     let folder = LocalHost.open_folder(root)
     defer LocalHost.close(folder)
-    let b = std.sys.Fs.read("embeddinggemma-2/tests/video/short.mp4")?
-    for offset in [box_at(b, "moov"), b.len()] {
-        let at = box_at(b, "stco") + 16
-        for i in 0..4u64 { b[at + i] = (offset >> ((3 - i) * 8).to_u32()).to_u8() }
-        std.sys.Fs.write("$root/bad", b)?
+    let film_file = std.sys.Fs.read("embeddinggemma-2/tests/video/short.mp4")?
+    for offset in [box_start(film_file, "moov"), film_file.len()] {
+        let first_offset_at = box_start(film_file, "stco") + 16
+        write_u32_be(mut film_file, first_offset_at, offset)
+        std.sys.Fs.write("$root/bad", film_file)?
         provide { hagel.MediaSource.Local(root, folder, traffic_lock) } {
-            let one = hagel.MediaSource.open("file://$root/bad", "url", { => false })?
-            defer hagel.MediaSource.close(one)
-            let c = hagel.FfmpegChild {}
-            // Give the sparse reader a range source without a local decoder handle.
-            let remote = hagel.OpenMedia { id: one.id, size: one.size }
-            let why = try { let _ = index_opened_film(mut c, remote, "url", { => false })?; "" } catch {
+            let media = hagel.MediaSource.open("file://$root/bad", "url", { => false })?
+            defer hagel.MediaSource.close(media)
+            let ffmpeg = hagel.FfmpegChild {}
+            let as_if_over_http = hagel.OpenMedia { id: media.id, size: media.size }
+            let refusal_message = try { let _ = index_opened_film(mut ffmpeg, as_if_over_http, "url", { => false })?; "" } catch {
                 hagel.Refusal { message, .. } => message
                 _ => ?
             }
-            LocalHost.close(c.input_file)
-            assert why == "the MP4 index is broken or cut short"
+            LocalHost.close(ffmpeg.input_file)
+            assert refusal_message == "the MP4 index is broken or cut short"
         }
     }
 }
@@ -208,117 +208,118 @@ test "picture and sound by address keep the same slots as inline" {
     provide { LocalHost, LocalIO, hagel.MediaSource.Refuse, hagel.DecoderHost, hagel.Decoder.Ffmpeg, std.sys.Host, std.tasks.PoolTasks } {
         let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: limits_for(true) })
         defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
-        still_sound_case(traffic_lock)?
+        compare_picture_and_sound_by_address_and_inline(traffic_lock)?
         assert traffic_lock.with({ mut traffic => traffic.all_calls_bytes }) == 0
     }
 }
 
-fn still_sound_case(traffic_lock: std.sync.Mutex<hagel.Traffic>) needs { LocalHost, hagel.LocalIO, hagel.MediaSource, hagel.Decoder, std.sys.Host, std.tasks.Tasks, std.test.Asserts } fails { hagel.MediaError, std.sys.IoError, hagel.Refusal, hagel.UnsupportedTensor, std.json.Bad, hagel.NoRoomForFfmpeg } {
+fn compare_picture_and_sound_by_address_and_inline(traffic_lock: std.sync.Mutex<hagel.Traffic>) needs { LocalHost, hagel.LocalIO, hagel.MediaSource, hagel.Decoder, std.sys.Host, std.tasks.Tasks, std.test.Asserts } fails { hagel.MediaError, std.sys.IoError, hagel.Refusal, hagel.UnsupportedTensor, std.json.Bad, hagel.NoRoomForFfmpeg } {
     let root = std.sys.Fs.resolve("embeddinggemma-2/tests")?
     let folder = LocalHost.open_folder(root)
     defer LocalHost.close(folder)
-    let (b, m) = both()?
-    let t = open_tokens(b, m)
-    let image = "{\"type\":\"image_url\",\"image_url\":{\"url\":\"file://$root/pictures/small.png\"}}"
-    let sound = "{\"type\":\"audio_url\",\"audio_url\":{\"url\":\"file://$root/sound/first.wav\"}}"
-    let inline = message([picture_part(std.sys.Fs.read("$root/pictures/small.png")?), sound_part("$root/sound/first.wav")?])
+    let (model_file, model) = read_text_then_media_model()?
+    let tokenizer = open_tokenizer(model_file, model)
+    let linked_picture = "{\"type\":\"image_url\",\"image_url\":{\"url\":\"file://$root/pictures/small.png\"}}"
+    let linked_sound = "{\"type\":\"audio_url\",\"audio_url\":{\"url\":\"file://$root/sound/first.wav\"}}"
+    let inline_body = message([picture_part(std.sys.Fs.read("$root/pictures/small.png")?), sound_part("$root/sound/first.wav")?])
     provide { hagel.MediaSource.Local(root, folder, traffic_lock) } {
-        let a = read_order(b, m, t, inline, { => false }, "", { _ => true })?
-        let z = read_order(b, m, t, message([image, sound]), { => false }, "", { _ => true }, true)?
-        assert a.ids == z.ids && a.pictures[0].file == z.pictures[0].file
-        assert z.sound is .Some(s) && s.param.ends_with(".audio_url.url")
+        let inline_request = read_request(model_file, model, tokenizer, inline_body, { => false }, "", { _ => true })?
+        let linked_request = read_request(model_file, model, tokenizer, message([linked_picture, linked_sound]), { => false }, "", { _ => true }, true)?
+        assert inline_request.inputs == linked_request.inputs && inline_request.pictures[0].file == linked_request.pictures[0].file
+        assert linked_request.sound is .Some(taken) && taken.param.ends_with(".audio_url.url")
     }
 }
 
-layer OtherMedia: hagel.MediaSource {
-    fn open(_address: str, _param: str, _gone: || -> bool) -> hagel.OpenMedia fails { hagel.MediaError } {
+layer RemoteMediaOf128Mb: hagel.MediaSource {
+    fn open(_address: str, _param: str, _caller_is_gone: || -> bool) -> hagel.OpenMedia fails { hagel.MediaError } {
         hagel.OpenMedia { id: 0, size: 128 * 1024 * 1024 }
     }
-    fn read(_one: hagel.OpenMedia, _from: u64, mut into: [u8], _gone: || -> bool) fails { hagel.MediaError } { into[0] = 17 }
-    fn close(_one: hagel.OpenMedia) {}
+    fn read(_media: hagel.OpenMedia, _start: u64, mut bytes: [u8], _caller_is_gone: || -> bool) fails { hagel.MediaError } { bytes[0] = 17 }
+    fn close(_media: hagel.OpenMedia) {}
 }
 
 test "one allowance covers both sources and both close normally" {
-    provide { std.sys.Host, LocalHost, LocalIO, OtherMedia } {
+    provide { std.sys.Host, LocalHost, LocalIO, RemoteMediaOf128Mb } {
         let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: limits_for(true) })
         defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
-        allowance_case(traffic_lock)?
+        check_shared_allowance(traffic_lock)?
         assert traffic_lock.with({ mut traffic => traffic.all_calls_bytes }) == 0
     }
 }
 
-fn allowance_case(traffic_lock: std.sync.Mutex<hagel.Traffic>) needs { std.sys.Host, LocalHost, hagel.LocalIO, hagel.MediaSource, std.test.Asserts } fails { hagel.MediaError, std.sys.IoError } {
+fn check_shared_allowance(traffic_lock: std.sync.Mutex<hagel.Traffic>) needs { std.sys.Host, LocalHost, hagel.LocalIO, hagel.MediaSource, std.test.Asserts } fails { hagel.MediaError, std.sys.IoError } {
     let root = std.sys.Fs.resolve("embeddinggemma-2/tests/video")?
     let folder = LocalHost.open_folder(root)
     defer LocalHost.close(folder)
     provide { hagel.MediaSource.Local(root, folder, traffic_lock) } {
-        let one = hagel.MediaSource.open("https://example.invalid/a", "url", { => false })?
-        let two = hagel.MediaSource.open("file://$root/short.mp4", "url", { => false })?
-        defer hagel.MediaSource.close(two)
-        let buf = Vec.filled(1024 * 1024, 0u8)
-        hagel.MediaSource.read(two, 0, mut buf[..1], { => false })?
-        for i in 0..63u64 { hagel.MediaSource.read(one, i * buf.len(), mut buf, { => false })? }
-        hagel.MediaSource.read(one, 0, mut buf[1..], { => false })?
-        assert buf[0] == 17
-        hagel.MediaSource.close(one)
-        assert Result.err(try hagel.MediaSource.read(two, 0, mut buf[..1], { => false })) is .Some(e) && e.message.contains("64 MB")
+        let remote_media = hagel.MediaSource.open("https://example.invalid/a", "url", { => false })?
+        let local_media = hagel.MediaSource.open("file://$root/short.mp4", "url", { => false })?
+        defer hagel.MediaSource.close(local_media)
+        let mib = 1024u64 * 1024
+        let buffer = Vec.filled(mib, 0u8)
+        hagel.MediaSource.read(local_media, 0, mut buffer[..1], { => false })?
+        for i in 0..63u64 { hagel.MediaSource.read(remote_media, i * buffer.len(), mut buffer, { => false })? }
+        hagel.MediaSource.read(remote_media, 0, mut buffer[1..], { => false })?
+        assert buffer[0] == 17
+        hagel.MediaSource.close(remote_media)
+        assert Result.err(try hagel.MediaSource.read(local_media, 0, mut buffer[..1], { => false })) is .Some(refusal) && refusal.message.contains("64 MB")
     }
 }
 
 @tag("ffmpeg")
 test "folder films give the inline frames and refuse changes after listing" {
     provide { VideoDecoder, std.sys.Host } {
-        let path = full_ffmpeg()
+        let ffmpeg_path = full_ffmpeg()
         let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: limits_for(true) })
         defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
-        folder_films(path, traffic_lock)?
+        compare_folder_films_and_inline(ffmpeg_path, traffic_lock)?
         assert traffic_lock.with({ mut traffic => traffic.all_calls_bytes }) == 0
     }
 }
 
-fn folder_films(path: str, traffic_lock: std.sync.Mutex<hagel.Traffic>) needs { hagel.Decoder, LocalHost, hagel.LocalIO, hagel.MediaSource, std.sys.Host, std.test.Asserts } fails { hagel.MediaError, std.sys.IoError, hagel.Refusal } {
-    let dir = std.r#test.TempDir.with_prefix("films")?
-    defer std.r#test.TempDir.close_quiet(move dir)
-    let name = dir.join("movie")?
-    let root = dir.join("files")?
+fn compare_folder_films_and_inline(ffmpeg_path: str, traffic_lock: std.sync.Mutex<hagel.Traffic>) needs { hagel.Decoder, LocalHost, hagel.LocalIO, hagel.MediaSource, std.sys.Host, std.test.Asserts } fails { hagel.MediaError, std.sys.IoError, hagel.Refusal } {
+    let temp = std.r#test.TempDir.with_prefix("films")?
+    defer std.r#test.TempDir.close_quiet(move temp)
+    let replacement_path = temp.join("movie")?
+    let root = temp.join("files")?
     std.sys.Fs.make_dir_all(root)?
-    let file = "$root/movie"
-    let avi = std.sys.Fs.read("embeddinggemma-2/tests/video/tiny.avi")?
-    let edits = std.sys.Fs.read("embeddinggemma-2/tests/video/two-edits.mp4")?
+    let film_path = "$root/movie"
+    let avi_file = std.sys.Fs.read("embeddinggemma-2/tests/video/tiny.avi")?
+    let two_edits_file = std.sys.Fs.read("embeddinggemma-2/tests/video/two-edits.mp4")?
     let mp4_file = std.sys.Fs.read("embeddinggemma-2/tests/video/short.mp4")?
     let folder = LocalHost.open_folder(root)
     defer LocalHost.close(folder)
     for change in ["none", "edits", "grow", "replace", "damaged"] {
-        let bytes = if change == "edits" { edits } else if change == "grow" { mp4_file } else { avi }
-        if change == "damaged" { std.sys.Fs.write(file, b"broken film")? } else { std.sys.Fs.write(file, bytes)? }
+        let film_file = if change == "edits" { two_edits_file } else if change == "grow" { mp4_file } else { avi_file }
+        if change == "damaged" { std.sys.Fs.write(film_path, b"broken film")? } else { std.sys.Fs.write(film_path, film_file)? }
         if change == "none" {
-            let cmd = std.sys.command("chmod")
-            std.sys.arg(mut cmd, "777")
-            std.sys.arg(mut cmd, file)
-            assert std.sys.Process.run_status(cmd)?.status is .Code { code: 0 }
+            let chmod = std.sys.command("chmod")
+            std.sys.arg(mut chmod, "777")
+            std.sys.arg(mut chmod, film_path)
+            assert std.sys.Process.run_status(chmod)?.status is .Code { code: 0 }
         }
         provide { hagel.MediaSource.Local(root, folder, traffic_lock) } {
-            let one = hagel.MediaSource.open("file://$file", "url", { => false })?
-            defer hagel.MediaSource.close(one)
-            let c = hagel.FfmpegChild {}
-            assert open_when_free(mut c, path) == 0
-            defer hagel.Decoder.stop(mut c)
+            let media = hagel.MediaSource.open("file://$film_path", "url", { => false })?
+            defer hagel.MediaSource.close(media)
+            let ffmpeg = hagel.FfmpegChild {}
+            assert wait_and_open_ffmpeg(mut ffmpeg, ffmpeg_path) == 0
+            defer hagel.Decoder.stop(mut ffmpeg)
             if change == "damaged" {
-                assert (try index_opened_film(mut c, one, "url", { => false })).ok() is .None
+                assert (try index_opened_film(mut ffmpeg, media, "url", { => false })).ok() is .None
                 continue
             }
-            let v = index_opened_film(mut c, one, "url", { => false })?
-            assert v.disk.fd >= 0 && v.source is .None
-            let work = v.check_work("url")?
-            if change == "grow" { std.sys.Fs.write(file, Vec.filled(bytes.len() + 1, 0u8))? }
-            if change == "replace" { std.sys.Fs.write(name, bytes)?; std.sys.Fs.rename(name, file)? }
-            let result: Option<((u32, u32), Vec<Vec<u8>>)> = try collect_frames(mut c, v, "url", { => false }, mut work, { move rgb, _, _ => move rgb })
+            let film = index_opened_film(mut ffmpeg, media, "url", { => false })?
+            assert film.disk.fd >= 0 && film.fetched_from is .None
+            let decode_pixels = film.decode_pixels_within_limit("url")?
+            if change == "grow" { std.sys.Fs.write(film_path, Vec.filled(film_file.len() + 1, 0u8))? }
+            if change == "replace" { std.sys.Fs.write(replacement_path, film_file)?; std.sys.Fs.rename(replacement_path, film_path)? }
+            let result: Option<((u32, u32), Vec<Vec<u8>>)> = try collect_frames(mut ffmpeg, film, "url", { => false }, mut decode_pixels, { move rgb, _, _ => move rgb })
             if change == "grow" || change == "replace" { assert result is .None; continue }
-            let .Some(got) = result else { assert false; return }
-            assert hagel.Decoder.set_input(mut c, bytes) == 0
-            let inline = film_index(mut c, bytes, "url", { => false })?
-            let want = collect_frames(mut c, inline, "url", { => false }, mut work, { move rgb, _, _ => move rgb })?
-            assert got == want
+            let .Some(frames) = result else { assert false; return }
+            assert hagel.Decoder.set_input(mut ffmpeg, film_file) == 0
+            let inline_film = index_film(mut ffmpeg, film_file, "url", { => false })?
+            let inline_frames = collect_frames(mut ffmpeg, inline_film, "url", { => false }, mut decode_pixels, { move rgb, _, _ => move rgb })?
+            assert frames == inline_frames
         }
     }
 }

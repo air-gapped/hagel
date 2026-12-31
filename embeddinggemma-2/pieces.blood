@@ -72,12 +72,12 @@ fn fetch_pieces(film: hagel.OpenMedia, fd: i32, move wanted_spans: Vec<ByteSpan>
     }
 }
 
-fn index_opened_film(mut child: hagel.FfmpegChild, film: hagel.OpenMedia, param: str, should_stop: || -> bool, prior_pixels: u64 = 0) -> Movie needs { hagel.Decoder, LocalHost, hagel.MediaSource } fails { hagel.MediaError, hagel.Refusal } {
+fn index_opened_film(mut child: hagel.FfmpegChild, film: hagel.OpenMedia, param: str, should_stop: || -> bool, prior_pixels: u64 = 0) -> FilmIndex needs { hagel.Decoder, LocalHost, hagel.MediaSource } fails { hagel.MediaError, hagel.Refusal } {
     if film.disk.fd >= 0 {
         child.input_file = LocalHost.share_with_decoder(film.disk.fd, child.has_landlock)
         if child.input_file < 0 { fail hagel.Refusal.new("cannot open this film. Use a non-executable file", param) }
     }
-    let movie = fetch_indexed_mp4(mut child, film, param, should_stop, prior_pixels) catch {
+    let film_index = fetch_indexed_mp4(mut child, film, param, should_stop, prior_pixels) catch {
         NeedsFfmpegList { reason, keep_reason } => {
             if film.disk.fd < 0 {
                 if keep_reason { fail hagel.Refusal.new(reason, param) }
@@ -87,8 +87,8 @@ fn index_opened_film(mut child: hagel.FfmpegChild, film: hagel.OpenMedia, param:
         }
         _ => ?
     }
-    movie.disk = film.disk
-    movie
+    film_index.disk = film.disk
+    film_index
 }
 
 const SMALLEST_BOX_BYTES: u64 = 8
@@ -97,7 +97,7 @@ const REMOTE_HEAD_BYTES: u64 = 65536
 const MAX_TOP_LEVEL_BOXES: u64 = 1024
 const MAX_INDEX_BYTES: u64 = 32 * 1024 * 1024
 
-fn fetch_indexed_mp4(mut child: hagel.FfmpegChild, film: hagel.OpenMedia, param: str, should_stop: || -> bool, prior_pixels: u64) -> Movie needs { LocalHost, hagel.MediaSource } fails { hagel.MediaError, hagel.Refusal, NeedsFfmpegList } {
+fn fetch_indexed_mp4(mut child: hagel.FfmpegChild, film: hagel.OpenMedia, param: str, should_stop: || -> bool, prior_pixels: u64) -> FilmIndex needs { LocalHost, hagel.MediaSource } fails { hagel.MediaError, hagel.Refusal, NeedsFfmpegList } {
     let advice = "send a complete indexed MP4 or MOV with H.264 or H.265"
     if film.size < SMALLEST_BOX_BYTES { fail unsupported_mp4(advice) }
     if film.size > std.i64.MAX.to_u64() { fail hagel.Refusal.new(advice, param) }
@@ -113,18 +113,18 @@ fn fetch_indexed_mp4(mut child: hagel.FfmpegChild, film: hagel.OpenMedia, param:
     }
     let index_box = read_index_box(film, child.input_file, head, param, should_stop, advice, mut plan)?
     if plan.data_spans.is_empty() || index_box.is_empty() { fail unsupported_mp4(advice) }
-    let movie = read_index(index_box, param, mut plan)?
-    if !plan.is_remote { return movie }
-    let _ = movie.check_work(param, prior_pixels)?
+    let film_index = index_mp4_boxes(index_box, param, mut plan)?
+    if !plan.is_remote { return film_index }
+    let _ = film_index.decode_pixels_within_limit(param, prior_pixels)?
     let spans_past_head: Vec<ByteSpan> = []
     for i in 0..plan.sample_spans.len() {
         let span = plan.sample_spans[i]
         if plan.samples_to_fetch[i] && span.end > head.len() { spans_past_head.push(ByteSpan { start: std.num.max(head.len(), span.start), end: span.end }) }
     }
     fetch_pieces(film, child.input_file, move spans_past_head, param, should_stop)?
-    movie.source = .Some(film)
-    movie.more = move plan.retry_spans
-    movie
+    film_index.fetched_from = .Some(film)
+    film_index.retry_spans = move plan.retry_spans
+    film_index
 }
 
 fn may_begin_mp4(first_box_name: [u8]) -> bool {

@@ -1,26 +1,25 @@
 namespace embeddinggemma_2
 
-// Against llama.cpp's answers for the same file, kept in embeddinggemma-2/tests/known.json.
+// tests/known.json holds llama.cpp's answers for the same model file.
 
 @derive(std.Json)
-struct Known { text: str, tokens: Vec<u32>, embedding: Vec<f32> }
+struct KnownText { text: str, tokens: Vec<u32>, embedding: Vec<f32> }
 
 const MODEL: str = "models/embeddinggemma-2-Q8_0.gguf"
 
-fn known() -> Vec<Known> needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
-    std.json.decode<Vec<Known>>(std.sys.Fs.read_text("embeddinggemma-2/tests/known.json")?)?
+fn known_texts() -> Vec<KnownText> needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+    std.json.decode<Vec<KnownText>>(std.sys.Fs.read_text("embeddinggemma-2/tests/known.json")?)?
 }
 
 test "each text gives the known tokens and nearly the known embedding" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let b = std.sys.Fs.read(MODEL)?
-        let m = hagel.open_model(b)?
-        let t = open_tokens(b, m)
-        for k in known()? {
-            let ids = tokenize(b, t, m, std.bytes.of_str(k.text))
-            assert ids == k.tokens
-            let v = embed(b, m, ids)
-            assert hagel.dot(v, k.embedding) > 0.9995f32
+        let model_file = std.sys.Fs.read(MODEL)?
+        let model = hagel.open_model(model_file)?
+        let tokenizer = open_tokenizer(model_file, model)
+        for known in known_texts()? {
+            let ids = tokenize(model_file, tokenizer, model, std.bytes.of_str(known.text))
+            assert ids == known.tokens
+            assert hagel.dot(embed(model_file, model, ids), known.embedding) > 0.9995f32
         }
     }
 }
@@ -29,60 +28,60 @@ test "each text gives the known tokens and nearly the known embedding" {
 @timeout(ms: 180000)
 test "a text longer than the window gives the same as the plain sums did" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let b = std.sys.Fs.read(MODEL)?
-        let m = hagel.open_model(b)?
-        let t = open_tokens(b, m)
+        let model_file = std.sys.Fs.read(MODEL)?
+        let model = hagel.open_model(model_file)?
+        let tokenizer = open_tokenizer(model_file, model)
         let text = ""
         for i in 1..121 { text.push("${if i > 1 { " " } else { "" }}Row $i says that ${i * i} hailstones fell.") }
-        let ids = tokenize(b, t, m, std.bytes.of_str(text))
+        let ids = tokenize(model_file, tokenizer, model, std.bytes.of_str(text))
         assert ids.len() > 1100
-        let old = std.json.decode<Vec<f32>>(std.sys.Fs.read_text("embeddinggemma-2/tests/long.json")?)?
-        assert hagel.dot(embed(b, m, ids), old) > 0.9995f32
+        let plain_embedding = std.json.decode<Vec<f32>>(std.sys.Fs.read_text("embeddinggemma-2/tests/long.json")?)?
+        assert hagel.dot(embed(model_file, model, ids), plain_embedding) > 0.9995f32
     }
 }
 
 test "work on a text stops within a layer when its caller hangs up" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let b = std.sys.Fs.read(MODEL)?
-        let m = hagel.open_model(b)?
-        let asked = 0u64
-        assert embed_for(b, m, [2, 23391, 1902, 1], { => { asked += 1; asked > 5 } }) is .None
-        assert asked == 6
+        let model_file = std.sys.Fs.read(MODEL)?
+        let model = hagel.open_model(model_file)?
+        let stop_checks = 0u64
+        assert embed_unless_stopped(model_file, model, [2, 23391, 1902, 1], { => { stop_checks += 1; stop_checks > 5 } }) is .None
+        assert stop_checks == 6
     }
 }
 
 test "an answer never takes more room than was set aside" {
     provide { VideoDecoder, std.sys.Host, std.tasks.PoolTasks } {
-        let b = std.sys.Fs.read(MODEL)?
-        let m = hagel.open_model(b)?
-        let t = open_tokens(b, m)
-        let facts = Facts {}
-        let aside = 0u64
-        let r = answer(b, m, t, std.bytes.of_str("{\"input\":[\"a\",\"b\",\"c\",\"d\",\"e\"]}"), mut facts, { bytes => { aside = bytes; true } }, { => false })
-        assert r.status == 200 && hagel.response_body_bytes(r) <= aside
-        assert facts.room >= aside && facts.room < aside + hagel.PAGE_BYTES
+        let model_file = std.sys.Fs.read(MODEL)?
+        let model = hagel.open_model(model_file)?
+        let tokenizer = open_tokenizer(model_file, model)
+        let facts = CallFacts {}
+        let reserved_bytes = 0u64
+        let response = answer(model_file, model, tokenizer, std.bytes.of_str("{\"input\":[\"a\",\"b\",\"c\",\"d\",\"e\"]}"), mut facts, { bytes => { reserved_bytes = bytes; true } }, { => false })
+        assert response.status == 200 && hagel.response_body_bytes(response) <= reserved_bytes
+        assert facts.answer_capacity_bytes >= reserved_bytes && facts.answer_capacity_bytes < reserved_bytes + hagel.PAGE_BYTES
     }
 }
 
 @derive(std.Json)
-struct Row { index: u64, embedding: Vec<f32> }
+struct EmbeddingRow { index: u64, embedding: Vec<f32> }
 
 @derive(std.Json, Copy)
 struct Usage { prompt_tokens: u64 }
 
 @derive(std.Json)
-struct Reply { data: Vec<Row>, usage: Usage }
+struct EmbeddingReply { data: Vec<EmbeddingRow>, usage: Usage }
 
 test "a request gets one embedding per text, in order and in the size asked for" {
     provide { VideoDecoder, std.sys.Host, std.tasks.PoolTasks } {
-        let b = std.sys.Fs.read(MODEL)?
-        let m = hagel.open_model(b)?
-        let t = open_tokens(b, m)
-        let facts = Facts {}
-        let r = answer(b, m, t, std.bytes.of_str(r#"{"model":"embeddinggemma-2","input":["hello world",[2,23391,1902,1]],"dimensions":256}"#), mut facts, { _ => true }, { => false })
-        assert r.status == 200
-        assert facts.texts == 2 && facts.pictures == 0 && facts.tokens == 8 && facts.longest == 4 && facts.size == 256 && facts.wrong == ""
-        let reply = std.json.decode<Reply>(match r.body { .Text(s) => s.clone(), _ => "" })?
+        let model_file = std.sys.Fs.read(MODEL)?
+        let model = hagel.open_model(model_file)?
+        let tokenizer = open_tokenizer(model_file, model)
+        let facts = CallFacts {}
+        let response = answer(model_file, model, tokenizer, std.bytes.of_str(r#"{"model":"embeddinggemma-2","input":["hello world",[2,23391,1902,1]],"dimensions":256}"#), mut facts, { _ => true }, { => false })
+        assert response.status == 200
+        assert facts.text_count == 2 && facts.picture_count == 0 && facts.total_tokens == 8 && facts.longest_input_tokens == 4 && facts.dimensions == 256 && facts.refusal_message == ""
+        let reply = std.json.decode<EmbeddingReply>(match response.body { .Text(json) => json.clone(), _ => "" })?
         assert reply.data.len() == 2 && reply.usage.prompt_tokens == 8
         assert reply.data[1].index == 1 && reply.data[0].embedding.len() == 256
         assert (hagel.dot(reply.data[0].embedding, reply.data[1].embedding) - 1.0f32).abs() < 0.0001f32
@@ -91,87 +90,86 @@ test "a request gets one embedding per text, in order and in the size asked for"
 
 test "a call logs at most three unknown field names without changing its answer" {
     provide { VideoDecoder, std.sys.Host, std.tasks.PoolTasks } {
-        let b = std.sys.Fs.read(MODEL)?
-        let m = hagel.open_model(b)?
-        let t = open_tokens(b, m)
-        let plain = Facts {}
-        let marked = Facts {}
-        let long = "a".repeat(63)
-        let good = r#"{"\u006dodel":"embeddinggemma-2","input":"a","user":"reader"}"#
-        let extra = r#""dimesions":256,"$long\u00e5":true,"odd\u0020field":{"secret":1},"fourth":null"#
-        let extra = extra.replace(r#"$long"#, long)
-        let call = "${good[0..good.len() - 1]},$extra}"
-        let want = answer(b, m, t, good, mut plain, { _ => true }, { => false })
-        let got = answer(b, m, t, call, mut marked, { _ => true }, { => false })
-        assert want.status == 200 && got.status == 200
-        assert want.body is .Text(a) && got.body is .Text(b) && a == b
-        assert !plain.fields().contains("unknown_fields")
-        assert marked.fields().ends_with(",\"unknown_fields\":[\"dimesions\",\"$long\",\"odd field\"]")
+        let model_file = std.sys.Fs.read(MODEL)?
+        let model = hagel.open_model(model_file)?
+        let tokenizer = open_tokenizer(model_file, model)
+        let facts_of_plain_call = CallFacts {}
+        let facts_of_odd_call = CallFacts {}
+        let long_name = "a".repeat(63)
+        let plain_call = r#"{"\u006dodel":"embeddinggemma-2","input":"a","user":"reader"}"#
+        let odd_fields = r#""dimesions":256,"$long\u00e5":true,"odd\u0020field":{"secret":1},"fourth":null"#
+        let odd_fields = odd_fields.replace(r#"$long"#, long_name)
+        let odd_call = "${plain_call[0..plain_call.len() - 1]},$odd_fields}"
+        let plain_answer = answer(model_file, model, tokenizer, plain_call, mut facts_of_plain_call, { _ => true }, { => false })
+        let odd_answer = answer(model_file, model, tokenizer, odd_call, mut facts_of_odd_call, { _ => true }, { => false })
+        assert plain_answer.status == 200 && odd_answer.status == 200
+        assert plain_answer.body is .Text(plain_json) && odd_answer.body is .Text(odd_json) && plain_json == odd_json
+        assert !facts_of_plain_call.log_fields().contains("unknown_fields")
+        assert facts_of_odd_call.log_fields().ends_with(",\"unknown_fields\":[\"dimesions\",\"$long_name\",\"odd field\"]")
     }
 }
 
 test "a bad request is refused and never stops the program" {
     provide { VideoDecoder, std.sys.Host, std.tasks.PoolTasks } {
-        let b = std.sys.Fs.read(MODEL)?
-        let m = hagel.open_model(b)?
-        let t = open_tokens(b, m)
-        let bad = ["", "[]", "{}", "{\"input\":", "{\"input\":7}", "{\"input\":\"\"}", "{\"input\":[]}", "{\"input\":[\"a\",1]}", "{\"input\":[[]]}", "{\"input\":[262144]}", "{\"input\":[-1]}", "{\"input\":\"a\",\"dimensions\":100}", "{\"input\":\"a\",\"encoding_format\":\"x\"}"]
-        for body in bad {
-            let facts = Facts {}
-            assert answer(b, m, t, std.bytes.of_str(body), mut facts, { _ => true }, { => false }).status == 400
-            assert facts.wrong.len() > 0
+        let model_file = std.sys.Fs.read(MODEL)?
+        let model = hagel.open_model(model_file)?
+        let tokenizer = open_tokenizer(model_file, model)
+        let broken_bodies = ["", "[]", "{}", "{\"input\":", "{\"input\":7}", "{\"input\":\"\"}", "{\"input\":[]}", "{\"input\":[\"a\",1]}", "{\"input\":[[]]}", "{\"input\":[262144]}", "{\"input\":[-1]}", "{\"input\":\"a\",\"dimensions\":100}", "{\"input\":\"a\",\"encoding_format\":\"x\"}"]
+        for body in broken_bodies {
+            let facts = CallFacts {}
+            assert answer(model_file, model, tokenizer, std.bytes.of_str(body), mut facts, { _ => true }, { => false }).status == 400
+            assert facts.refusal_message.len() > 0
         }
     }
 }
 
 test "images, audio and video are refused with a clear message" {
     provide { VideoDecoder, std.sys.Host, std.tasks.PoolTasks } {
-        let b = std.sys.Fs.read(MODEL)?
-        let m = hagel.open_model(b)?
-        let t = open_tokens(b, m)
+        let model_file = std.sys.Fs.read(MODEL)?
+        let model = hagel.open_model(model_file)?
+        let tokenizer = open_tokenizer(model_file, model)
         for input in [r#"[{"type":"image_url","image_url":{"url":"data:image/png;base64,AA"}}]"#, r#"{"type":"input_audio"}"#, r#""data:image/png;base64,AA""#, r#"["a","data:audio/wav;base64,AA"]"#, r#""data:video/mp4;base64,AA""#, r#""DATA:Image/PNG;base64,AA""#] {
-            let facts = Facts {}
-            assert answer(b, m, t, std.bytes.of_str("{\"input\":$input}"), mut facts, { _ => true }, { => false }).status == 400
-            assert facts.wrong == ONLY_TEXT
+            let facts = CallFacts {}
+            assert answer(model_file, model, tokenizer, std.bytes.of_str("{\"input\":$input}"), mut facts, { _ => true }, { => false }).status == 400
+            assert facts.refusal_message == ONLY_TEXT_TAKEN
         }
-        let facts = Facts {}
-        assert answer(b, m, t, r#"{"input":"data:application/pdf;base64,AA"}"#, mut facts, { _ => true }, { => false }).status == 400
-        assert facts.wrong.contains("Send PDF pages as PNG or JPEG.")
+        let facts = CallFacts {}
+        assert answer(model_file, model, tokenizer, r#"{"input":"data:application/pdf;base64,AA"}"#, mut facts, { _ => true }, { => false }).status == 400
+        assert facts.refusal_message.contains("Send PDF pages as PNG or JPEG.")
         for input in ["https://example.org/cat.png", "Data: 3 of 4", "data:", "ååååååååååå", "日日日日日日日日"] {
-            let facts = Facts {}
-            assert answer(b, m, t, std.bytes.of_str("{\"input\":\"$input\"}"), mut facts, { _ => true }, { => false }).status == 200
+            let facts = CallFacts {}
+            assert answer(model_file, model, tokenizer, std.bytes.of_str("{\"input\":\"$input\"}"), mut facts, { _ => true }, { => false }).status == 200
         }
     }
 }
 
 test "token numbers must begin and end as the model's own do" {
     provide { VideoDecoder, std.sys.Host, std.tasks.PoolTasks } {
-        let b = std.sys.Fs.read(MODEL)?
-        let m = hagel.open_model(b)?
-        let t = open_tokens(b, m)
+        let model_file = std.sys.Fs.read(MODEL)?
+        let model = hagel.open_model(model_file)?
+        let tokenizer = open_tokenizer(model_file, model)
         for input in ["[15339,1917]", "[2,23391,1902]", "[23391,1902,1]", "[2,1]", "[[2,1]]", "[[2,23391,1902,1],[15339,1917]]"] {
-            let facts = Facts {}
-            assert answer(b, m, t, std.bytes.of_str("{\"input\":$input}"), mut facts, { _ => true }, { => false }).status == 400
-            assert facts.wrong.contains("send the text itself")
+            let facts = CallFacts {}
+            assert answer(model_file, model, tokenizer, std.bytes.of_str("{\"input\":$input}"), mut facts, { _ => true }, { => false }).status == 400
+            assert facts.refusal_message.contains("send the text itself")
         }
         for input in ["[2,23391,1902,1]", "[[2,23391,1902,1]]"] {
-            let facts = Facts {}
-            assert answer(b, m, t, std.bytes.of_str("{\"input\":$input}"), mut facts, { _ => true }, { => false }).status == 200
-            assert facts.tokens == 4
+            let facts = CallFacts {}
+            assert answer(model_file, model, tokenizer, std.bytes.of_str("{\"input\":$input}"), mut facts, { _ => true }, { => false }).status == 200
+            assert facts.total_tokens == 4
         }
     }
 }
 
 @derive(std.Json)
-struct Shown { file: str, before: str, after: str, embedding: Vec<f32> }
+struct KnownPicture { file: str, before: str, after: str, embedding: Vec<f32> }
 
-/// Both model files, one after the other, as they lie in a program built with media.
-fn both() -> (Vec<u8>, hagel.Model) needs { std.sys.Fs } fails { hagel.UnsupportedTensor, std.sys.IoError } {
-    let b = std.sys.Fs.read(MODEL)?
-    let text = b.len()
-    b.append_move(std.sys.Fs.read("models/mmproj-embeddinggemma-2-Q8_0.gguf")?)
-    let m = hagel.open_model(b, text)?
-    (move b, move m)
+fn read_text_then_media_model() -> (Vec<u8>, hagel.Model) needs { std.sys.Fs } fails { hagel.UnsupportedTensor, std.sys.IoError } {
+    let model_file = std.sys.Fs.read(MODEL)?
+    let media_offset = model_file.len()
+    model_file.append_move(std.sys.Fs.read("models/mmproj-embeddinggemma-2-Q8_0.gguf")?)
+    let model = hagel.open_model(model_file, media_offset)?
+    (move model_file, move model)
 }
 
 fn picture_part(file: [u8]) -> str {
@@ -186,92 +184,89 @@ fn message(parts: Vec<str>) -> str { "{\"input\":[{\"role\":\"user\",\"content\"
 
 // embeddinggemma-2/tests/pictures.json holds the answers of Google's own code (2026-12-30): google/embeddinggemma-2 at f9972ac in float32,
 // transformers 5.27.1, torch 2.16.0, Pillow 13.0.0; AutoProcessor as it comes, AutoModel, mean over all tokens, length one.
-/// How near hagel's answer for one of them is to Google's: 1 is the same.
-fn nearness(which: u64, tokens: u64) -> f32 needs { hagel.Decoder, LocalHost, hagel.MediaSource, std.sys.Fs, std.tasks.Tasks, std.test.Asserts } fails { hagel.UnsupportedTensor, std.sys.IoError, std.Malformed, std.json.Bad } {
-    let (b, m) = both()?
-    let t = open_tokens(b, m)
-    let known = std.json.decode<Vec<Shown>>(std.sys.Fs.read_text("embeddinggemma-2/tests/pictures.json")?)?
-    let parts: Vec<str> = [picture_part(std.sys.Fs.read("embeddinggemma-2/tests/pictures/${known[which].file}")?)]
-    let words = known[which].before.len() > 0
-    if words { parts = [text_part(known[which].before), parts[0].clone(), text_part(known[which].after)] }
-    let facts = Facts {}
-    let r = answer(b, m, t, std.bytes.of_str(message(parts)), mut facts, { _ => true }, { => false })
-    assert r.status == 200 && facts.pictures == 1 && facts.texts == if words { 1 } else { 0 }
-    let reply = std.json.decode<Reply>(match r.body { .Text(s) => s.clone(), _ => "" })?
-    assert reply.data.len() == 1 && reply.usage.prompt_tokens == tokens
-    hagel.dot(reply.data[0].embedding, known[which].embedding)
+fn similarity_to_google(picture_index: u64, expected_tokens: u64) -> f32 needs { hagel.Decoder, LocalHost, hagel.MediaSource, std.sys.Fs, std.tasks.Tasks, std.test.Asserts } fails { hagel.UnsupportedTensor, std.sys.IoError, std.Malformed, std.json.Bad } {
+    let (model_file, model) = read_text_then_media_model()?
+    let tokenizer = open_tokenizer(model_file, model)
+    let known_pictures = std.json.decode<Vec<KnownPicture>>(std.sys.Fs.read_text("embeddinggemma-2/tests/pictures.json")?)?
+    let parts: Vec<str> = [picture_part(std.sys.Fs.read("embeddinggemma-2/tests/pictures/${known_pictures[picture_index].file}")?)]
+    let has_words = known_pictures[picture_index].before.len() > 0
+    if has_words { parts = [text_part(known_pictures[picture_index].before), parts[0].clone(), text_part(known_pictures[picture_index].after)] }
+    let facts = CallFacts {}
+    let response = answer(model_file, model, tokenizer, std.bytes.of_str(message(parts)), mut facts, { _ => true }, { => false })
+    assert response.status == 200 && facts.picture_count == 1 && facts.text_count == if has_words { 1 } else { 0 }
+    let reply = std.json.decode<EmbeddingReply>(match response.body { .Text(json) => json.clone(), _ => "" })?
+    assert reply.data.len() == 1 && reply.usage.prompt_tokens == expected_tokens
+    hagel.dot(reply.data[0].embedding, known_pictures[picture_index].embedding)
 }
 
 @tag("slow")
 @timeout(ms: 180000)
 test "a picture of just the right size gives nearly Google's embedding" {
-    provide { VideoDecoder, std.sys.Host, std.tasks.PoolTasks } { assert nearness(0, 276)? > 0.9995f32 }
+    provide { VideoDecoder, std.sys.Host, std.tasks.PoolTasks } { assert similarity_to_google(0, 276)? > 0.9995f32 }
 }
 
 @tag("slow")
 @timeout(ms: 180000)
 test "a picture that is made smaller gives nearly Google's embedding" {
-    provide { VideoDecoder, std.sys.Host, std.tasks.PoolTasks } { assert nearness(1, 264)? > 0.9995f32 }
+    provide { VideoDecoder, std.sys.Host, std.tasks.PoolTasks } { assert similarity_to_google(1, 264)? > 0.9995f32 }
 }
 
 @tag("slow")
 @timeout(ms: 180000)
 test "a JPEG picture gives nearly Google's embedding" {
-    provide { VideoDecoder, std.sys.Host, std.tasks.PoolTasks } { assert nearness(2, 264)? > 0.9995f32 }
+    provide { VideoDecoder, std.sys.Host, std.tasks.PoolTasks } { assert similarity_to_google(2, 264)? > 0.9995f32 }
 }
 
 @tag("slow")
 @timeout(ms: 180000)
 test "a picture that is made larger gives nearly Google's embedding" {
-    provide { VideoDecoder, std.sys.Host, std.tasks.PoolTasks } { assert nearness(3, 270)? > 0.9995f32 }
+    provide { VideoDecoder, std.sys.Host, std.tasks.PoolTasks } { assert similarity_to_google(3, 270)? > 0.9995f32 }
 }
 
 @tag("slow")
 @timeout(ms: 180000)
 test "a picture between words gives nearly Google's embedding" {
-    provide { VideoDecoder, std.sys.Host, std.tasks.PoolTasks } { assert nearness(4, 275)? > 0.9995f32 }
+    provide { VideoDecoder, std.sys.Host, std.tasks.PoolTasks } { assert similarity_to_google(4, 275)? > 0.9995f32 }
 }
 
 test "words that touch are read as one text, and a picture parts them" {
     provide { VideoDecoder, std.sys.Host, std.tasks.PoolTasks } {
-        let (b, m) = both()?
-        let t = open_tokens(b, m)
+        let (model_file, model) = read_text_then_media_model()?
+        let tokenizer = open_tokenizer(model_file, model)
         let file = std.sys.Fs.read("embeddinggemma-2/tests/pictures/small.png")?
-        let order = read_order(b, m, t, std.bytes.of_str(message([text_part("a red "), text_part("boat"), picture_part(file), picture_part(file), text_part("at sea")])), { => false }, "", { _ => true })?
+        let request = read_request(model_file, model, tokenizer, std.bytes.of_str(message([text_part("a red "), text_part("boat"), picture_part(file), picture_part(file), text_part("at sea")])), { => false }, "", { _ => true })?
         // Google's code gives 2, 236746, 2604, 9909 for the first words and 502, 5442, 1 for the last.
-        let want: Vec<u32> = [2, 236_746, 2604, 9909]
+        let expected: Vec<u32> = [2, 236_746, 2604, 9909]
         for _ in 0..2u64 {
-            want.push(PICTURE_START)
-            for _ in 0..266u64 { want.push(PICTURE_TOKEN) }
-            want.push(PICTURE_END)
+            expected.push(PICTURE_START)
+            for _ in 0..266u64 { expected.push(PICTURE_TOKEN) }
+            expected.push(PICTURE_END)
         }
-        for id in [502u32, 5442u32, 1u32] { want.push(id) }
-        assert order.ids.len() == 1 && order.ids[0] == want
-        assert order.pictures.len() == 2 && order.pictures[0].at == 5 && order.pictures[1].at == 273
+        for id in [502u32, 5442u32, 1u32] { expected.push(id) }
+        assert request.inputs.len() == 1 && request.inputs[0] == expected
+        assert request.pictures.len() == 2 && request.pictures[0].first_row == 5 && request.pictures[1].first_row == 273
     }
 }
 
 @timeout(ms: 180000)
 test "what is wrong with a message is said, and a plain text still works" {
     provide { VideoDecoder, std.sys.Host, std.tasks.PoolTasks } {
-        let (b, m) = both()?
-        let t = open_tokens(b, m)
+        let (model_file, model) = read_text_then_media_model()?
+        let tokenizer = open_tokenizer(model_file, model)
         let png = image.png_encode(image.Image { w: 3, h: 2, pixels: Vec.filled(24, 200u8) })?
-        let good = picture_part(png)
-        let nine: Vec<str> = Vec.filled(9, good.clone())
-        // 5,000 x 2,501 pixels of 16 bits a colour, by its header.
-        let deep = image.png_encode_16(image.Image16 { width: 3, height: 2, color: .Rgba, samples: Vec.filled(24, 200u16) })?
-        let sides: Vec<u8> = b"IHDR".to_vec()
-        sides.push_u32_be(5000)
-        sides.push_u32_be(2501)
-        sides.push_bytes(deep[24..29])
-        sides.push_u32_be(std.hash.crc32(sides))
-        for i in 0..sides.len() { deep[12 + i] = sides[i] }
-        let long = image.png_encode(image.Image { w: 65_536, h: 1, pixels: Vec.filled(262_144, 200u8) })?
-        // A small file that claims 65,535 x 65,535 pixels.
-        let huge = image.jpeg_encode(image.Image { w: 3, h: 2, pixels: Vec.filled(24, 200u8) }, 80)?
-        let at = std.bytes.find(huge, 0, huge.len(), b"\xff\xc0")
-        for i in 5..9u64 { huge[at + i] = 255u8 }
+        let good_part = picture_part(png)
+        let nine_pictures: Vec<str> = Vec.filled(9, good_part.clone())
+        let png_claiming_5000_by_2501_of_16_bits = image.png_encode_16(image.Image16 { width: 3, height: 2, color: .Rgba, samples: Vec.filled(24, 200u16) })?
+        let header_chunk: Vec<u8> = b"IHDR".to_vec()
+        header_chunk.push_u32_be(5000)
+        header_chunk.push_u32_be(2501)
+        header_chunk.push_bytes(png_claiming_5000_by_2501_of_16_bits[24..29])
+        header_chunk.push_u32_be(std.hash.crc32(header_chunk))
+        for i in 0..header_chunk.len() { png_claiming_5000_by_2501_of_16_bits[12 + i] = header_chunk[i] }
+        let png_65536_wide = image.png_encode(image.Image { w: 65_536, h: 1, pixels: Vec.filled(262_144, 200u8) })?
+        let jpeg_claiming_65535_by_65535 = image.jpeg_encode(image.Image { w: 3, h: 2, pixels: Vec.filled(24, 200u8) }, 80)?
+        let size_segment = std.bytes.find(jpeg_claiming_65535_by_65535, 0, jpeg_claiming_65535_by_65535.len(), b"\xff\xc0")
+        for i in 5..9u64 { jpeg_claiming_65535_by_65535[size_segment + i] = 255u8 }
         let bmp = image.bmp_encode(image.Image { w: 3, h: 2, pixels: Vec.filled(24, 200u8) })?
         let cases = [
             (message([url_part("https://example.org/cat.png")]), "nothing from the web"),
@@ -284,13 +279,13 @@ test "what is wrong with a message is said, and a plain text still works" {
             (message([url_part("data:image/png;base64,aGVsbG8gd29ybGQ=")]), "whole PNG"),
             (message([picture_part(bmp)]), "whole PNG"),
             (message([picture_part(png[0..png.len() - 20])]), "whole PNG"),
-            (message([picture_part(huge)]), "more than 25000000 pixels"),
-            (message([picture_part(long)]), "a side longer"),
-            (message(nine), "at most 8 pictures"),
-            (message([good.clone(), text_part("boat ".repeat(8000))]), "longer than 8192 tokens"),
-            (message([text_part("boat ".repeat(8000)), good.clone()]), "longer than 8192 tokens"),
-            (message([picture_part(deep)]), "12500000 pixels of 16 bits"),
-            ("{\"messages\":[{\"role\":\"user\",\"content\":[$good]}]}", "put the message in input"),
+            (message([picture_part(jpeg_claiming_65535_by_65535)]), "more than 25000000 pixels"),
+            (message([picture_part(png_65536_wide)]), "a side longer"),
+            (message(nine_pictures), "at most 8 pictures"),
+            (message([good_part.clone(), text_part("boat ".repeat(8000))]), "longer than 8192 tokens"),
+            (message([text_part("boat ".repeat(8000)), good_part.clone()]), "longer than 8192 tokens"),
+            (message([picture_part(png_claiming_5000_by_2501_of_16_bits)]), "12500000 pixels of 16 bits"),
+            ("{\"messages\":[{\"role\":\"user\",\"content\":[$good_part]}]}", "put the message in input"),
             (message([]), "an input is empty"),
             (message([text_part("")]), "an input is empty"),
             (message([text_part("data:image/png;base64,AA")]), "list of one message"),
@@ -299,243 +294,244 @@ test "what is wrong with a message is said, and a plain text still works" {
             (message(["{\"type\":\"input_audio\",\"input_audio\":{\"data\":\"AA\"}}"]), "does not take audio"),
             (message(["{\"type\":\"video_url\",\"video_url\":{\"url\":\"AA\"}}"]), "does not take audio"),
             (message(["7"]), "list of one message"),
-            ("{\"input\":[{\"role\":\"system\",\"content\":[$good]}]}", "role must be user"),
+            ("{\"input\":[{\"role\":\"system\",\"content\":[$good_part]}]}", "role must be user"),
             ("{\"input\":[{\"content\":\"a\"}]}", "list of one message"),
             ("{\"input\":[{\"role\":\"user\"}]}", "list of one message"),
-            ("{\"input\":[{\"content\":[$good]},\"a\"]}", "only input"),
-            ("{\"input\":[\"a\",{\"content\":[$good]}]}", "only input"),
-            ("{\"input\":[1,{\"content\":[$good]}]}", "only input"),
-            ("{\"input\":{\"content\":[$good]}}", "list of one message"),
+            ("{\"input\":[{\"content\":[$good_part]},\"a\"]}", "only input"),
+            ("{\"input\":[\"a\",{\"content\":[$good_part]}]}", "only input"),
+            ("{\"input\":[1,{\"content\":[$good_part]}]}", "only input"),
+            ("{\"input\":{\"content\":[$good_part]}}", "list of one message"),
             ("{\"input\":\"data:image/png;base64,AA\"}", "list of one message"),
         ]
-        for (body, say) in cases {
-            let facts = Facts {}
-            let r = answer(b, m, t, std.bytes.of_str(body), mut facts, { _ => true }, { => false })
-            assert r.status == 400
-            if !facts.wrong.contains(say) { std.sys.Stdio.eprintln("wanted: $say, got: ${facts.wrong}") }
-            assert facts.wrong.contains(say)
-            assert facts.tokens == 0
+        for (body, expected_words) in cases {
+            let facts = CallFacts {}
+            let response = answer(model_file, model, tokenizer, std.bytes.of_str(body), mut facts, { _ => true }, { => false })
+            assert response.status == 400
+            if !facts.refusal_message.contains(expected_words) { std.sys.Stdio.eprintln("wanted: $expected_words, got: ${facts.refusal_message}") }
+            assert facts.refusal_message.contains(expected_words)
+            assert facts.total_tokens == 0
         }
-        for k in known()?.slice(0, 2) {
-            assert hagel.dot(embed(b, m, tokenize(b, t, m, std.bytes.of_str(k.text))), k.embedding) > 0.9995f32
+        for known in known_texts()?.slice(0, 2) {
+            assert hagel.dot(embed(model_file, model, tokenize(model_file, tokenizer, model, std.bytes.of_str(known.text))), known.embedding) > 0.9995f32
         }
-        // role may be left out, and a message may hold words alone.
-        let facts = Facts {}
-        assert answer(b, m, t, std.bytes.of_str("{\"input\":[{\"content\":[${text_part("hello world")}]}]}"), mut facts, { _ => true }, { => false }).status == 200
-        assert facts.tokens == 4 && facts.pictures == 0 && facts.texts == 1
+        let words_without_role = "{\"input\":[{\"content\":[${text_part("hello world")}]}]}"
+        let facts = CallFacts {}
+        assert answer(model_file, model, tokenizer, std.bytes.of_str(words_without_role), mut facts, { _ => true }, { => false }).status == 200
+        assert facts.total_tokens == 4 && facts.picture_count == 0 && facts.text_count == 1
     }
 }
 
 @timeout(ms: 180000)
 test "work on a picture stops within a layer when its caller hangs up" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let (b, m) = both()?
-        let asked = 0u64
+        let (model_file, model) = read_text_then_media_model()?
+        let stop_checks = 0u64
         let picture = image.Image { w: 3, h: 2, pixels: Vec.filled(24, 200u8) }
-        assert picture_rows(b, m, move picture, 1, { => { asked += 1; asked > 2 } }) is .None
-        assert asked == 3
+        assert resized_picture_token_rows(model_file, model, move picture, 1, { => { stop_checks += 1; stop_checks > 2 } }) is .None
+        assert stop_checks == 3
     }
 }
 
-fn exif(way: u8, big: bool) -> Vec<u8> {
-    let e: Vec<u8> = if big { b"MM\0\x2a\0\0\0\x08\0\x02\x01\x0f\0\x03\0\0\0\x01\0\x07\0\0\x01\x12\0\x03\0\0\0\x01\0".to_vec() } else { b"II\x2a\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0".to_vec() }
-    e.push(way)
-    if !big { e.push(0u8) }
-    e
+fn exif_with(orientation: u8, big_endian: bool) -> Vec<u8> {
+    let exif: Vec<u8> = if big_endian { b"MM\0\x2a\0\0\0\x08\0\x02\x01\x0f\0\x03\0\0\0\x01\0\x07\0\0\x01\x12\0\x03\0\0\0\x01\0".to_vec() } else { b"II\x2a\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0".to_vec() }
+    exif.push(orientation)
+    if !big_endian { exif.push(0u8) }
+    exif
 }
 
-/// The same picture as a file of each kind, with the EXIF mark in the place that kind has for it.
-fn marked(p: image.Image, way: u8, big: bool) -> Vec<Vec<u8>> fails { image.Error } {
-    let e = exif(way, big)
-    let jpeg = image.jpeg_encode(p, 95)?
-    let j: Vec<u8> = b"\xff\xd8\xff\xe1".to_vec()
-    j.push_u16_be((e.len() + 8).to_u16())
-    j.push_bytes(b"Exif\0\0")
-    j.push_bytes(e)
-    j.push_bytes(jpeg[2..])
-    let png = image.png_encode(p)?
-    let n: Vec<u8> = png[0..33].to_vec()
-    n.push_u32_be(e.len().to_u32())
-    let body: Vec<u8> = b"eXIf".to_vec()
-    body.push_bytes(e)
-    n.push_bytes(body)
-    n.push_u32_be(std.hash.crc32(body))
-    n.push_bytes(png[33..])
-    let webp = image.webp_encode(p)?
-    let w: Vec<u8> = b"RIFF".to_vec()
-    w.push_u32_le((webp.len() + 18 + 8 + e.len() + e.len() % 2 - 8).to_u32())
-    w.push_bytes(b"WEBPVP8X\x0a\0\0\0\x08\0\0\0")
-    for side in [p.w - 1, p.h - 1] { for i in 0..3u32 { w.push((side >> (8 * i) & 255).to_u8()) } }
-    w.push_bytes(webp[12..])
-    w.push_bytes(b"EXIF")
-    w.push_u32_le(e.len().to_u32())
-    w.push_bytes(e)
-    if e.len() % 2 == 1 { w.push(0u8) }
-    [j, n, w]
+fn jpeg_png_and_webp_with_exif(picture: image.Image, orientation: u8, big_endian: bool) -> Vec<Vec<u8>> fails { image.Error } {
+    let exif = exif_with(orientation, big_endian)
+    let plain_jpeg = image.jpeg_encode(picture, 95)?
+    let jpeg: Vec<u8> = b"\xff\xd8\xff\xe1".to_vec()
+    jpeg.push_u16_be((exif.len() + 8).to_u16())
+    jpeg.push_bytes(b"Exif\0\0")
+    jpeg.push_bytes(exif)
+    jpeg.push_bytes(plain_jpeg[2..])
+    let plain_png = image.png_encode(picture)?
+    let png: Vec<u8> = plain_png[0..33].to_vec()
+    png.push_u32_be(exif.len().to_u32())
+    let chunk: Vec<u8> = b"eXIf".to_vec()
+    chunk.push_bytes(exif)
+    png.push_bytes(chunk)
+    png.push_u32_be(std.hash.crc32(chunk))
+    png.push_bytes(plain_png[33..])
+    let plain_webp = image.webp_encode(picture)?
+    let webp: Vec<u8> = b"RIFF".to_vec()
+    webp.push_u32_le((plain_webp.len() + 18 + 8 + exif.len() + exif.len() % 2 - 8).to_u32())
+    webp.push_bytes(b"WEBPVP8X\x0a\0\0\0\x08\0\0\0")
+    for side in [picture.w - 1, picture.h - 1] { for i in 0..3u32 { webp.push((side >> (8 * i) & 255).to_u8()) } }
+    webp.push_bytes(plain_webp[12..])
+    webp.push_bytes(b"EXIF")
+    webp.push_u32_le(exif.len().to_u32())
+    webp.push_bytes(exif)
+    if exif.len() % 2 == 1 { webp.push(0u8) }
+    [jpeg, png, webp]
 }
 
 test "a picture is turned upright by its EXIF mark" {
-    // 1 2 3
-    // 4 5 6   as it lies in the file, and what a viewer shows for each mark.
-    let shown = [[1u8, 2, 3, 4, 5, 6], [3u8, 2, 1, 6, 5, 4], [6u8, 5, 4, 3, 2, 1], [4u8, 5, 6, 1, 2, 3], [1u8, 4, 2, 5, 3, 6], [4u8, 1, 5, 2, 6, 3], [6u8, 3, 5, 2, 4, 1], [3u8, 6, 2, 5, 1, 4]]
-    for way in 1..9u64 {
-        for big in [false, true] {
-            let pixels: Vec<u8> = Vec.new()
-            for v in 1..7u8 { pixels.push_bytes([v, v, v, 255u8]) }
-            for file in marked(image.Image { w: 3, h: 2, pixels }, way.to_u8(), big)? {
-                assert exif_orientation(file) == way
-                let read = image.decode(file, image.Caps {})?
-                assert read.w == 3 && read.h == 2
-                if file[0] == 0xffu8 { continue }
-                let plain = upright_rgb(move read, way)
-                for i in 0..18u64 { assert plain[i] == shown[way - 1][i / 3] }
+    let stored = [1u8, 2, 3, 4, 5, 6]
+    let shown_by_orientation = [[1u8, 2, 3, 4, 5, 6], [3u8, 2, 1, 6, 5, 4], [6u8, 5, 4, 3, 2, 1], [4u8, 5, 6, 1, 2, 3], [1u8, 4, 2, 5, 3, 6], [4u8, 1, 5, 2, 6, 3], [6u8, 3, 5, 2, 4, 1], [3u8, 6, 2, 5, 1, 4]]
+    for orientation in 1..9u64 {
+        for big_endian in [false, true] {
+            let pixels: Vec<u8> = []
+            for gray in stored { pixels.push_bytes([gray, gray, gray, 255u8]) }
+            for file in jpeg_png_and_webp_with_exif(image.Image { w: 3, h: 2, pixels }, orientation.to_u8(), big_endian)? {
+                assert exif_orientation(file) == orientation
+                let decoded = image.decode(file, image.Caps {})?
+                assert decoded.w == 3 && decoded.h == 2
+                let is_lossy_jpeg = file[0] == 0xffu8
+                if is_lossy_jpeg { continue }
+                let upright = upright_rgb(move decoded, orientation)
+                for i in 0..18u64 { assert upright[i] == shown_by_orientation[orientation - 1][i / 3] }
             }
         }
     }
     let plain = image.Image { w: 3, h: 2, pixels: Vec.filled(24, 255u8) }
-    for file in marked(plain, 0, true)? { assert exif_orientation(file) == 1 }
-    for file in marked(plain, 9, false)? { assert exif_orientation(file) == 1 }
+    for file in jpeg_png_and_webp_with_exif(plain, 0, true)? { assert exif_orientation(file) == 1 }
+    for file in jpeg_png_and_webp_with_exif(plain, 9, false)? { assert exif_orientation(file) == 1 }
     assert exif_orientation(image.gif_encode(plain)?) == 1
-    assert tokens_of(100, 1000, 1) == tokens_of(1000, 100, 6)
+    assert picture_token_count(100, 1000, 1) == picture_token_count(1000, 100, 6)
 }
 
 @timeout(ms: 180000)
 test "a cut or changed picture never stops the program" {
     let pixels: Vec<u8> = Vec.new()
     for i in 0..24 * 16u64 { pixels.push_bytes([(i * 7 % 256).to_u8(), (i / 24 * 16).to_u8(), (i % 5 * 50).to_u8(), 255u8]) }
-    let p = image.Image { w: 24, h: 16, pixels: pixels.clone() }
-    let files = marked(p, 6, true)?
-    files.push(image.jpeg_encode_420(p, 60)?)
+    let picture = image.Image { w: 24, h: 16, pixels: pixels.clone() }
+    let files = jpeg_png_and_webp_with_exif(picture, 6, true)?
+    files.push(image.jpeg_encode_420(picture, 60)?)
     for i in 0..pixels.len() { pixels[i] = pixels[i] / 64 * 64 }
     for i in 0..24 * 16u64 { pixels[i * 4 + 3] = 255u8 }
     files.push(image.gif_encode(image.Image { w: 24, h: 16, pixels })?)
-    let (whole, refused) = (0u64, 0u64)
+    let (decoded_count, refused_count) = (0u64, 0u64)
     for file in files {
         for i in 0..file.len() * 4 {
-            let bad = if i < file.len() { file[0..i].to_vec() } else { file.clone() }
-            if i >= file.len() { bad[i / 4] = bad[i / 4] ^ [1u8, 128u8, 255u8][i % 3] }
-            let url = "data:image/png;base64,${std.enc.base64_str(bad, .Standard)}"
-            let seen = try {
-                let one = read_picture(url, 1)?
-                assert one.tokens >= 1 && one.tokens <= 280 && one.way >= 1 && one.way <= 8
-                let read = image.decode(one.file, picture_caps()) catch { _ => fail hagel.Refusal.new(NO_PICTURE, "input") }
-                upright_rgb(move read, one.way).len()
+            let damaged = if i < file.len() { file[0..i].to_vec() } else { file.clone() }
+            if i >= file.len() { damaged[i / 4] = damaged[i / 4] ^ [1u8, 128u8, 255u8][i % 3] }
+            let url = "data:image/png;base64,${std.enc.base64_str(damaged, .Standard)}"
+            let rgb_bytes = try {
+                let opened = open_data_url_picture(url, 1)?
+                assert opened.tokens_per_frame >= 1 && opened.tokens_per_frame <= 280 && opened.orientation >= 1 && opened.orientation <= 8
+                let decoded = image.decode(opened.file, picture_caps()) catch { _ => fail hagel.Refusal.new(WHOLE_PICTURE_NEEDED, "input") }
+                upright_rgb(move decoded, opened.orientation).len()
             } catch { hagel.Refusal { .. } => 0u64 }
-            if seen > 0 { whole = whole + 1 } else { refused = refused + 1 }
+            if rgb_bytes > 0 { decoded_count += 1 } else { refused_count += 1 }
         }
     }
-    assert whole > 100 && refused > 1000
+    assert decoded_count > 100 && refused_count > 1000
 }
 
 test "every shape of picture gets a size that fits" {
-    for (w, h) in [(1u32, 1u32), (1u32, 65_535u32), (65_535u32, 1u32), (47u32, 65_535u32), (5000u32, 5000u32), (48u32, 13_440u32), (13_440u32, 48u32), (280u32, 1u32), (281u32, 1u32), (1u32, 279u32)] {
-        for way in [1u64, 6u64] { assert tokens_of(w, h, way) >= 1 && tokens_of(w, h, way) <= 280 }
+    for (width, height) in [(1u32, 1u32), (1u32, 65_535u32), (65_535u32, 1u32), (47u32, 65_535u32), (5000u32, 5000u32), (48u32, 13_440u32), (13_440u32, 48u32), (280u32, 1u32), (281u32, 1u32), (1u32, 279u32)] {
+        for orientation in [1u64, 6u64] {
+            let token_count = picture_token_count(width, height, orientation)
+            assert token_count >= 1 && token_count <= PICTURE_TOKEN_BUDGET
+        }
     }
 }
 
 test "the program finds the models at its end, and never takes a text-only file for one with media" {
     let bare: Vec<u8> = b"program".to_vec()
-    let text = bare.clone()
-    text.push_bytes(b"GGUFtext")
-    text.push_u64_le(8)
-    assert find_models(text) == Place { from: 7, to: 15, media_at: 0 }
-    let media = bare.clone()
-    media.push_bytes(b"GGUFtextGGUFmedia")
-    media.push_u64_le(8)
-    media.push_u64_le(9)
-    media.push_bytes(std.bytes.of_str(MEDIA_MARK))
-    assert find_models(media) == Place { from: 7, to: 24, media_at: 8 }
-    let nothing = Place { from: 0, to: 0, media_at: 0 }
-    // No file is so long that its length reads as the mark, and a length larger than the file is refused.
-    assert hagel.read_le(std.bytes.of_str(MEDIA_MARK), 0, 8) > 1 << 60
-    for n in 0..24u64 { assert find_models(media[media.len() - n..]) == nothing || n == 0 }
-    for (a, c) in [(0u64, 9u64), (8u64, 0u64), (9000u64, 9u64), (8u64, 9000u64), (std.u64.MAX, 9u64), (std.u64.MAX, std.u64.MAX)] {
-        let bad: Vec<u8> = b"programGGUFtextGGUFmedia".to_vec()
-        bad.push_u64_le(a)
-        bad.push_u64_le(c)
-        bad.push_bytes(std.bytes.of_str(MEDIA_MARK))
-        assert find_models(bad) == nothing
+    let text_only = bare.clone()
+    text_only.push_bytes(b"GGUFtext")
+    text_only.push_u64_le(8)
+    assert find_model_range(text_only) == ModelRange { start: 7, end: 15, media_offset_in_range: 0 }
+    let with_media = bare.clone()
+    with_media.push_bytes(b"GGUFtextGGUFmedia")
+    with_media.push_u64_le(8)
+    with_media.push_u64_le(9)
+    with_media.push_bytes(std.bytes.of_str(MEDIA_MARK))
+    assert find_model_range(with_media) == ModelRange { start: 7, end: 24, media_offset_in_range: 8 }
+    let mark_read_as_length = hagel.read_le(std.bytes.of_str(MEDIA_MARK), 0, 8)
+    let larger_than_any_file = 1u64 << 60
+    assert mark_read_as_length > larger_than_any_file
+    for tail_bytes in 0..24u64 { assert find_model_range(with_media[with_media.len() - tail_bytes..]) == NO_MODEL }
+    for (text_model_bytes, media_model_bytes) in [(0u64, 9u64), (8u64, 0u64), (9000u64, 9u64), (8u64, 9000u64), (std.u64.MAX, 9u64), (std.u64.MAX, std.u64.MAX)] {
+        let broken: Vec<u8> = b"programGGUFtextGGUFmedia".to_vec()
+        broken.push_u64_le(text_model_bytes)
+        broken.push_u64_le(media_model_bytes)
+        broken.push_bytes(std.bytes.of_str(MEDIA_MARK))
+        assert find_model_range(broken) == NO_MODEL
     }
     assert !hagel.starts_as_gguf(b"") && !hagel.starts_as_gguf(b"GGUF")
 }
 
 test "another model's name is refused, and no name is fine" {
     provide { VideoDecoder, std.sys.Host, std.tasks.PoolTasks } {
-        let b = std.sys.Fs.read(MODEL)?
-        let m = hagel.open_model(b)?
-        let t = open_tokens(b, m)
+        let model_file = std.sys.Fs.read(MODEL)?
+        let model = hagel.open_model(model_file)?
+        let tokenizer = open_tokenizer(model_file, model)
         for (body, status) in [(r#"{"input":"a"}"#, 200u16), (r#"{"model":"embeddinggemma-2","input":"a"}"#, 200u16), (r#"{"model":"embeddinggemma","input":"a"}"#, 404u16)] {
-            let facts = Facts {}
-            assert answer(b, m, t, std.bytes.of_str(body), mut facts, { _ => true }, { => false }).status == status
+            let facts = CallFacts {}
+            assert answer(model_file, model, tokenizer, std.bytes.of_str(body), mut facts, { _ => true }, { => false }).status == status
         }
     }
 }
 
 test "the version in the log is the package's" {
-    provide { std.sys.Host } { assert std.sys.Fs.read_text("embeddinggemma-2/package.blood")?.contains("version: \"$VERSION\"") }
+    provide { std.sys.Host } { assert std.sys.Fs.read_text("embeddinggemma-2/package.blood")?.contains("version: \"$PROGRAM_VERSION\"") }
 }
 
 test "the metrics show the queue under hagel's names and llm-d's" {
-    let m = hagel.Meters.new(2, about(false, LIMITS))?
-    defer hagel.Meters.close(move m)
-    m.working.inc()
-    m.record_worked_call(PATH, 200, 500_000_000, 100_000_000, [8, 2, 3])
-    let out = m.prometheus_text(4)
+    let meters = hagel.Meters.new(2, program_facts(false, LIMITS))?
+    defer hagel.Meters.close(move meters)
+    meters.working.inc()
+    meters.record_worked_call(EMBEDDINGS_PATH, 200, 500_000_000, 100_000_000, [8, 2, 3])
+    let metrics = meters.prometheus_text(4)
     for line in ["hagel_requests_waiting 3\n", "hagel_requests_running 1\n", "vllm:num_requests_waiting{engine=\"0\",model_name=\"embeddinggemma-2\"} 3\n", "vllm:num_requests_running{engine=\"0\",model_name=\"embeddinggemma-2\"} 1\n", "hagel_tokens_total 8\n", "hagel_pictures_total 3\n", "hagel_queue_seconds_sum 0.4\n", "hagel_requests_total{path=\"/v1/embeddings\",status=\"200\"} 1\n"] {
-        assert out.contains(line)
+        assert metrics.contains(line)
     }
 }
 
 test "each limit on what a call may hold is where it is said to be" {
     provide { VideoDecoder, std.sys.Host, std.tasks.PoolTasks } {
-        let b = std.sys.Fs.read(MODEL)?
-        let m = hagel.open_model(b)?
-        let t = open_tokens(b, m)
-        let longest = "[2${",5".repeat(8190)},1]"
-        // 131,070 bytes, but few tokens.
-        let words = "${"правительства ".repeat(4854)}${"a".repeat(12)}"
-        // There is no room for the answer, so a call that is let through gets 503 and no work is done.
-        for (input, status, say) in [
+        let model_file = std.sys.Fs.read(MODEL)?
+        let model = hagel.open_model(model_file)?
+        let tokenizer = open_tokenizer(model_file, model)
+        let longest_token_list = "[2${",5".repeat(8190)},1]"
+        let text_two_bytes_short_of_limit = "${"правительства ".repeat(4854)}${"a".repeat(12)}"
+        let no_room_so_accepted_calls_get_503 = false
+        for (input, status, expected_words) in [
             ("[\"a\"${",\"a\"".repeat(2047)}]", 503u16, ""), ("[\"a\"${",\"a\"".repeat(2048)}]", 400u16, "too many items"),
-            (longest.clone(), 503u16, ""), ("[2${",5".repeat(8191)},1]", 400u16, "longer than 8192 tokens"), ("[[2${",5".repeat(8191)},1]]", 400u16, "longer than 8192 tokens"),
-            ("[$longest${",$longest".repeat(35)}]", 503u16, ""), ("[$longest${",$longest".repeat(36)}]", 400u16, "300,000 tokens"),
-            ("\"${words}aa\"", 503u16, ""), ("\"${words}aaa\"", 400u16, "131072 bytes"),
+            (longest_token_list.clone(), 503u16, ""), ("[2${",5".repeat(8191)},1]", 400u16, "longer than 8192 tokens"), ("[[2${",5".repeat(8191)},1]]", 400u16, "longer than 8192 tokens"),
+            ("[$longest_token_list${",$longest_token_list".repeat(35)}]", 503u16, ""), ("[$longest_token_list${",$longest_token_list".repeat(36)}]", 400u16, "300,000 tokens"),
+            ("\"${text_two_bytes_short_of_limit}aa\"", 503u16, ""), ("\"${text_two_bytes_short_of_limit}aaa\"", 400u16, "131072 bytes"),
             ("\"${"a ".repeat(8300)}\"", 400u16, "longer than 8192 tokens"),
         ] {
-            let facts = Facts {}
-            let got = answer(b, m, t, std.bytes.of_str("{\"input\":$input}"), mut facts, { _ => false }, { => false }).status
-            assert "$got ${facts.wrong}".starts_with("$status") && facts.wrong.contains(say)
+            let facts = CallFacts {}
+            let answered_status = answer(model_file, model, tokenizer, std.bytes.of_str("{\"input\":$input}"), mut facts, { _ => no_room_so_accepted_calls_get_503 }, { => false }).status
+            assert "$answered_status ${facts.refusal_message}".starts_with("$status") && facts.refusal_message.contains(expected_words)
         }
     }
 }
 
 test "the token numbers are counted while they are made, and a caller who is gone ends it" {
-    let o = Order { ids: Vec.new(), pictures: Vec.new(), size: 768, base64: false }
-    let most = 0u64
+    let request = EmbeddingRequest { inputs: [], pictures: [], dimensions: 768, as_base64: false }
+    let accepted_tokens = 0u64
     for _ in 0..100 {
-        let list: Vec<u32> = Vec.filled(MAX_TOKENS, 5u32)
-        list[0] = FIRST_TOKEN
-        list[MAX_TOKENS - 1] = LAST_TOKEN
-        o.add(move list, { => false }) catch { hagel.Refusal { .. } => break }
-        most += MAX_TOKENS
+        let longest_input: Vec<u32> = Vec.filled(MAX_TOKENS, 5u32)
+        longest_input[0] = FIRST_TOKEN
+        longest_input[MAX_TOKENS - 1] = LAST_TOKEN
+        request.add_input(move longest_input, { => false }) catch { hagel.Refusal { .. } => break }
+        accepted_tokens += MAX_TOKENS
     }
-    assert o.ids.len() == 36 && most == 294_912
-    let said = try { o.add([FIRST_TOKEN, 5u32, LAST_TOKEN], { => true })?; "" } catch { hagel.Refusal { message, .. } => message }
-    assert said == hagel.CALLER_HUNG_UP
+    assert request.inputs.len() == 36 && accepted_tokens == 294_912
+    let refusal = try { request.add_input([FIRST_TOKEN, 5u32, LAST_TOKEN], { => true })?; "" } catch { hagel.Refusal { message, .. } => message }
+    assert refusal == hagel.CALLER_HUNG_UP
 }
 
 test "opening a GGUF refuses an unsupported kind of number" {
-    let b = std.bytes.Bytes.new()
-    b.push_str("GGUF")
-    b.push_u32_le(3u32)
-    b.push_u64_le(1u64)
-    b.push_u64_le(0u64)
-    b.push_u64_le(6u64)
-    b.push_str("weight")
-    b.push_u32_le(1u32)
-    b.push_u64_le(32u64)
-    b.push_u32_le(2u32)
-    b.push_u64_le(0u64)
-    let opened = try hagel.open_model(b)
+    let gguf = std.bytes.Bytes.new()
+    gguf.push_str("GGUF")
+    gguf.push_u32_le(3u32)
+    gguf.push_u64_le(1u64)
+    gguf.push_u64_le(0u64)
+    gguf.push_u64_le(6u64)
+    gguf.push_str("weight")
+    gguf.push_u32_le(1u32)
+    gguf.push_u64_le(32u64)
+    gguf.push_u32_le(2u32)
+    gguf.push_u64_le(0u64)
+    let opened = try hagel.open_model(gguf)
     assert opened is .Err(hagel.UnsupportedTensor { name, type_id }) && name == "weight" && type_id == 2
 }

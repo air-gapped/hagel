@@ -5,173 +5,169 @@ fn small_ffmpeg() -> str needs { std.sys.Fs, std.sys.Stdio } { hagel.test_file("
 fn full_ffmpeg() -> str needs { std.sys.Fs, std.sys.Stdio } { hagel.test_file("dist/ffmpeg-all") }
 
 @derive(std.Json)
-struct WantedFilm { file: str, num_frames: u64, average_fps: f64, duration_seconds: f64, width: u32, height: u32, indices: Vec<u64>, rgb_sha256: Vec<str> }
+struct ExpectedFilm { file: str, num_frames: u64, average_fps: f64, duration_seconds: f64, width: u32, height: u32, indices: Vec<u64>, rgb_sha256: Vec<str> }
 
-fn wanted_films(list: str) -> Vec<WantedFilm> needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
-    let films = std.json.decode<Vec<WantedFilm>>(std.sys.Fs.read_text("embeddinggemma-2/tests/films/$list.json")?)?
+fn expected_films(list: str) -> Vec<ExpectedFilm> needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.json.Bad, std.Malformed } {
+    let films = std.json.decode<Vec<ExpectedFilm>>(std.sys.Fs.read_text("embeddinggemma-2/tests/films/$list.json")?)?
     assert !films.is_empty()
     films
 }
 
-fn rgb_sum(rgb: [u8]) -> Vec<u8> { std.bytes.of_str(std.enc.hex_32(std.crypto.sha256(rgb))) }
+fn rgb_hash(rgb: [u8]) -> Vec<u8> { std.bytes.of_str(std.enc.hex_32(std.crypto.sha256(rgb))) }
 
 @tag("ffmpeg", "films")
 @timeout(ms: 180000)
 test "camera films match the frame numbers and displayed RGB from sequential decoding" {
     provide { VideoDecoder, std.sys.Host } {
-        let path = full_ffmpeg()
-        for want in wanted_films("camera")? {
-            std.sys.Stdio.eprintln(want.file)
-            let c = hagel.FfmpegChild {}
-            assert open_when_free(mut c, path) == 0
-            defer hagel.Decoder.stop(mut c)
-            let file = std.sys.Fs.read(hagel.test_file(want.file))?
-            assert hagel.Decoder.set_input(mut c, file) == 0
-            let v = film_index(mut c, file, "url", { => false })?
-            assert v.frames == want.num_frames && v.picks == want.indices
-            assert (v.rate - want.average_fps).abs() < 1e-9 && (v.seconds - want.duration_seconds).abs() < 1e-9
-            let work = v.check_work("url")?
-            let overshoots_first_pick = want.file.ends_with("mjpeg-pcm.avi")
-            if overshoots_first_pick { v.seek_us[0] = 1000000 }
-            let (size, got) = collect_frames(mut c, v, "url", { => false }, mut work, { move rgb, _, _ => rgb_sum(rgb) })?
-            if overshoots_first_pick { assert work == v.check_work("url")? + v.frames * want.width.to_u64() * want.height.to_u64() }
-            assert size == (want.width, want.height)
-            assert got == [std.bytes.of_str(sum) for sum in want.rgb_sha256]
+        let ffmpeg_path = full_ffmpeg()
+        for expected in expected_films("camera")? {
+            std.sys.Stdio.eprintln(expected.file)
+            let ffmpeg = hagel.FfmpegChild {}
+            assert wait_and_open_ffmpeg(mut ffmpeg, ffmpeg_path) == 0
+            defer hagel.Decoder.stop(mut ffmpeg)
+            let file = std.sys.Fs.read(hagel.test_file(expected.file))?
+            assert hagel.Decoder.set_input(mut ffmpeg, file) == 0
+            let film = index_film(mut ffmpeg, file, "url", { => false })?
+            assert film.frame_count == expected.num_frames && film.picked_frames == expected.indices
+            assert (film.frames_per_second - expected.average_fps).abs() < 1e-9 && (film.seconds - expected.duration_seconds).abs() < 1e-9
+            let decode_pixels = film.decode_pixels_within_limit("url")?
+            let seeks_past_first_picked_frame = expected.file.ends_with("mjpeg-pcm.avi")
+            if seeks_past_first_picked_frame { film.seek_us[0] = 1000000 }
+            let (size, rgb_frames) = collect_frames(mut ffmpeg, film, "url", { => false }, mut decode_pixels, { move rgb, _, _ => rgb_hash(rgb) })?
+            if seeks_past_first_picked_frame { assert decode_pixels == film.decode_pixels_within_limit("url")? + film.frame_count * expected.width.to_u64() * expected.height.to_u64() }
+            assert size == (expected.width, expected.height)
+            assert rgb_frames == [std.bytes.of_str(hash) for hash in expected.rgb_sha256]
         }
     }
 }
 
-// tiny-frame-0.jpg copied into AVI as a single MJPEG packet.
+// tiny.avi: tiny-frame-0.jpg as a single MJPEG packet.
 @tag("ffmpeg")
 test "the film bytes decide even when the caller uses the wrong label" {
     provide { VideoDecoder, std.sys.Host, std.tasks.PoolTasks } {
-        let path = full_ffmpeg()
-        let (b, m) = both()?
-        let t = open_tokens(b, m)
+        let ffmpeg_path = full_ffmpeg()
+        let (model_file, model) = read_text_then_media_model()?
+        let tokenizer = open_tokenizer(model_file, model)
         let avi = std.sys.Fs.read("embeddinggemma-2/tests/video/tiny.avi")?
-        let film = test_video("data:video/mp4;base64,${std.enc.base64_str(avi, .Standard)}")
+        let avi_called_mp4 = test_video("data:video/mp4;base64,${std.enc.base64_str(avi, .Standard)}")
         let mp4_bytes = std.sys.Fs.read("embeddinggemma-2/tests/video/short.mp4")?
-        let other = test_video("data:video/x-msvideo;base64,${std.enc.base64_str(mp4_bytes, .Standard)}")
-        let order = read_order(b, m, t, message([film, other]), { => false }, path, { _ => true })?
-        assert order.pictures[0].size == (8u32, 8u32) && order.pictures[0].grids.len() == 1
-        assert order.pictures[1].size == (64u32, 48u32) && order.pictures[1].grids.len() == 2
+        let mp4_called_avi = test_video("data:video/x-msvideo;base64,${std.enc.base64_str(mp4_bytes, .Standard)}")
+        let request = read_request(model_file, model, tokenizer, message([avi_called_mp4, mp4_called_avi]), { => false }, ffmpeg_path, { _ => true })?
+        assert request.pictures[0].size == (8u32, 8u32) && request.pictures[0].resized_frames.len() == 1
+        assert request.pictures[1].size == (64u32, 48u32) && request.pictures[1].resized_frames.len() == 2
     }
 }
 
 @tag("ffmpeg")
 test "the small ffmpeg refuses AVI and names the unsupported MP4 codec" {
     provide { VideoDecoder, std.sys.Host } {
-        let path = small_ffmpeg()
-        let c = hagel.FfmpegChild {}
-        assert open_when_free(mut c, path) == 0
-        defer hagel.Decoder.stop(mut c)
+        let ffmpeg_path = small_ffmpeg()
+        let ffmpeg = hagel.FfmpegChild {}
+        assert wait_and_open_ffmpeg(mut ffmpeg, ffmpeg_path) == 0
+        defer hagel.Decoder.stop(mut ffmpeg)
         for (name, word) in [("embeddinggemma-2/tests/video/tiny.avi", "JPEG"), ("embeddinggemma-2/tests/films/mpeg4.mp4", "could not decode this video (mpeg4)")] {
             let file = std.sys.Fs.read(hagel.test_file(name))?
-            assert hagel.Decoder.set_input(mut c, file) == 0
-            let r = try count_frames(mut c, file)
-            assert Result.err(move r) is .Some(err) && err.message.contains(word)
+            assert hagel.Decoder.set_input(mut ffmpeg, file) == 0
+            let result = try count_frames(mut ffmpeg, file)
+            assert Result.err(move result) is .Some(refusal) && refusal.message.contains(word)
         }
     }
 }
 
-fn count_frames(mut c: hagel.FfmpegChild, file: [u8]) -> u64 needs { hagel.Decoder, hagel.MediaSource, LocalHost } fails { hagel.Refusal } {
-    let movie = test_film_index(mut c, file)?
+fn count_frames(mut ffmpeg: hagel.FfmpegChild, file: [u8]) -> u64 needs { hagel.Decoder, hagel.MediaSource, LocalHost } fails { hagel.Refusal } {
+    let film = test_film_index(mut ffmpeg, file)?
     let decoded_pixels = 0u64
-    let (_, frames) = collect_frames(mut c, movie, "url", { => false }, mut decoded_pixels, { move rgb, _, _ => move rgb }) catch {
+    let (_, frames) = collect_frames(mut ffmpeg, film, "url", { => false }, mut decoded_pixels, { move rgb, _, _ => move rgb }) catch {
         hagel.MediaError { message, param, .. } => fail hagel.Refusal.new(message, param)
         _ => ?
     }
     frames.len()
 }
 
-fn test_film_index(mut c: hagel.FfmpegChild, file: [u8]) -> Movie needs { hagel.Decoder } fails { hagel.Refusal } {
-    film_index(mut c, file, "url", { => false }) catch {
+fn test_film_index(mut ffmpeg: hagel.FfmpegChild, file: [u8]) -> FilmIndex needs { hagel.Decoder } fails { hagel.Refusal } {
+    index_film(mut ffmpeg, file, "url", { => false }) catch {
         hagel.MediaError { message, param, .. } => fail hagel.Refusal.new(message, param)
         _ => ?
     }
 }
 
-// seed.mp4 is one 16x16 red H.264 key frame at 60 Hz, fixed sample size,
-// one chunk, no edits, mdat last. Repeat the 23-byte sample in that chunk.
-fn tiny_samples(seed: [u8], n: u64, hz: u64) -> Vec<u8> {
-    let data = box_at(seed, "mdat") + 8
+// seed.mp4: one 16x16 red H.264 key frame of 23 bytes at 60 Hz, fixed sample size, one chunk, no edits, mdat last.
+fn repeat_only_frame(seed: [u8], frame_count: u64, frames_per_second: u64) -> Vec<u8> {
+    let data = box_start(seed, "mdat") + 8
     let sample = seed[data..]
-    let file = Vec.filled(data + n * sample.len(), 0u8)
+    let file = Vec.filled(data + frame_count * sample.len(), 0u8)
     for i in 0..data { file[i] = seed[i] }
-    for i in 0..n {
-        for j in 0..sample.len() { file[data + i * sample.len() + j] = sample[j] }
+    for i in 0..frame_count {
+        for byte in 0..sample.len() { file[data + i * sample.len() + byte] = sample[byte] }
     }
     for (name, offset, value) in [
-        ("mdat", 0u64, 8 + n * sample.len()), ("stsz", 16, n), ("stsc", 20, n), ("stts", 16, n),
-        ("mdhd", 20, hz), ("mdhd", 24, n), ("mvhd", 24, n * 1000 / hz), ("tkhd", 28, n * 1000 / hz)
+        ("mdat", 0u64, 8 + frame_count * sample.len()), ("stsz", 16, frame_count), ("stsc", 20, frame_count), ("stts", 16, frame_count),
+        ("mdhd", 20, frames_per_second), ("mdhd", 24, frame_count), ("mvhd", 24, frame_count * 1000 / frames_per_second), ("tkhd", 28, frame_count * 1000 / frames_per_second)
     ] {
-        let at = box_at(seed, name) + offset
-        for i in 0..4u64 { file[at + i] = (value >> ((3 - i) * 8).to_u32()).to_u8() }
+        let at = box_start(seed, name) + offset
+        write_u32_be(mut file, at, value)
     }
     move file
 }
 
-fn film_bounds(path: str) needs { std.sys.Fs, hagel.Decoder, std.test.Asserts } fails { std.sys.IoError } {
+fn check_two_hour_limits(ffmpeg_path: str) needs { std.sys.Fs, hagel.Decoder, std.test.Asserts } fails { std.sys.IoError } {
     let seed = std.sys.Fs.read("embeddinggemma-2/tests/video/seed.mp4")?
-    let c = hagel.FfmpegChild {}
-    if path != "" { assert open_when_free(mut c, path) == 0 }
-    defer { if path != "" { hagel.Decoder.stop(mut c) } }
-    // Cross each boundary while staying below the other one.
-    for (n, hz, error) in [(7200u64, 1u64, ""), (7201, 1, "seconds"), (432_000, 60, ""), (432_001, 61, "frames")] {
-        let file = tiny_samples(seed, n, hz)
-        if path != "" { assert hagel.Decoder.set_input(mut c, file) == 0 }
-        // Hide the index from the native reader only. ffmpeg has the whole file.
-        let r = if path == "" { try mp4(file, "url") } else { try test_film_index(mut c, []) }
+    let ffmpeg = hagel.FfmpegChild {}
+    if ffmpeg_path != "" { assert wait_and_open_ffmpeg(mut ffmpeg, ffmpeg_path) == 0 }
+    defer { if ffmpeg_path != "" { hagel.Decoder.stop(mut ffmpeg) } }
+    for (frame_count, frames_per_second, error) in [(7200u64, 1u64, ""), (7201, 1, "seconds"), (432_000, 60, ""), (432_001, 61, "frames")] {
+        let file = repeat_only_frame(seed, frame_count, frames_per_second)
+        if ffmpeg_path != "" { assert hagel.Decoder.set_input(mut ffmpeg, file) == 0 }
+        let hidden_from_hagels_own_reader: [u8] = []
+        let result = if ffmpeg_path == "" { try index_mp4_or_refuse(file, "url") } else { try test_film_index(mut ffmpeg, hidden_from_hagels_own_reader) }
         if error != "" {
-            assert Result.err(move r) is .Some(w) && w.message.contains(error)
+            assert Result.err(move result) is .Some(refusal) && refusal.message.contains(error)
         } else {
-            let .Ok(v) = move r else { assert false; return }
-            assert v.frames == n && v.seconds == 7200.0 && v.picks.len() == 32
-            // Google's linspace selects whole seconds before multiplying by fps.
-            let seconds = [0u64, 232, 464, 696, 928, 1161, 1393, 1625, 1857, 2090, 2322, 2554, 2786, 3018, 3251, 3483,
+            let .Ok(film) = move result else { assert false; return }
+            assert film.frame_count == frame_count && film.seconds == 7200.0 && film.picked_frames.len() == 32
+            let seconds_picked_by_google = [0u64, 232, 464, 696, 928, 1161, 1393, 1625, 1857, 2090, 2322, 2554, 2786, 3018, 3251, 3483,
                            3715, 3947, 4180, 4412, 4644, 4876, 5108, 5341, 5573, 5805, 6037, 6270, 6502, 6734, 6966, 7199]
-            for i in 0..32u64 { assert v.picks[i] == seconds[i] * hz }
+            for i in 0..32u64 { assert film.picked_frames[i] == seconds_picked_by_google[i] * frames_per_second }
         }
     }
 }
 
 test "two hour film bounds in the MP4 index" {
-    provide { VideoDecoder, std.sys.Host } { film_bounds("")? }
+    provide { VideoDecoder, std.sys.Host } { check_two_hour_limits("")? }
 }
 
 @tag("ffmpeg")
 test "two hour film bounds in the ffmpeg list" {
     provide { VideoDecoder, std.sys.Host } {
-        let path = full_ffmpeg()
-        film_bounds(path)?
+        let ffmpeg_path = full_ffmpeg()
+        check_two_hour_limits(ffmpeg_path)?
     }
 }
 
 @tag("ffmpeg")
 test "marked covers before the movie leave the same pictures in WMV and MP4" {
     provide { VideoDecoder, std.sys.Host } {
-        let path = full_ffmpeg()
-        let c = hagel.FfmpegChild {}
-        assert open_when_free(mut c, path) == 0
-        defer hagel.Decoder.stop(mut c)
-        // WM/Picture before the ASF stream properties, MP4 udta/covr before trak.
+        let ffmpeg_path = full_ffmpeg()
+        let ffmpeg = hagel.FfmpegChild {}
+        assert wait_and_open_ffmpeg(mut ffmpeg, ffmpeg_path) == 0
+        defer hagel.Decoder.stop(mut ffmpeg)
         for ext in ["wmv", "mp4"] {
             let file = std.sys.Fs.read("embeddinggemma-2/tests/video/cover-first.$ext")?
-            let plain = file.clone()
+            let without_cover_mark = file.clone()
             if ext == "wmv" {
-                let tag = std.bytes.find(file, 0, file.len(), b"W\x00M\x00/\x00P\x00i\x00c\x00")
-                plain[tag] = 'X'
+                let cover_name_at = std.bytes.find(file, 0, file.len(), b"W\x00M\x00/\x00P\x00i\x00c\x00")
+                without_cover_mark[cover_name_at] = 'X'
             } else {
-                plain[box_at(file, "covr") + 4] = 'X'
+                without_cover_mark[box_start(file, "covr") + 4] = 'X'
             }
-            let want: Vec<Vec<u8>> = []
-            for bytes in [plain, file] {
-                assert hagel.Decoder.set_input(mut c, bytes) == 0
-                let v = film_index(mut c, bytes, "url", { => false })?
-                let work = v.check_work("url")?
-                let (_, got) = collect_frames(mut c, v, "url", { => false }, mut work, { move rgb, _, _ => move rgb })?
-                assert got.len() == 2 && got[0] != got[1]
-                if want.is_empty() { want = move got } else { assert got == want }
+            let expected: Vec<Vec<u8>> = []
+            for bytes in [without_cover_mark, file] {
+                assert hagel.Decoder.set_input(mut ffmpeg, bytes) == 0
+                let film = index_film(mut ffmpeg, bytes, "url", { => false })?
+                let decode_pixels = film.decode_pixels_within_limit("url")?
+                let (_, rgb_frames) = collect_frames(mut ffmpeg, film, "url", { => false }, mut decode_pixels, { move rgb, _, _ => move rgb })?
+                assert rgb_frames.len() == 2 && rgb_frames[0] != rgb_frames[1]
+                if expected.is_empty() { expected = move rgb_frames } else { assert rgb_frames == expected }
             }
         }
     }
@@ -180,14 +176,14 @@ test "marked covers before the movie leave the same pictures in WMV and MP4" {
 @tag("ffmpeg")
 test "a marked cover alone is not a video track" {
     provide { VideoDecoder, std.sys.Host } {
-        let path = full_ffmpeg()
-        let c = hagel.FfmpegChild {}
-        assert open_when_free(mut c, path) == 0
-        defer hagel.Decoder.stop(mut c)
+        let ffmpeg_path = full_ffmpeg()
+        let ffmpeg = hagel.FfmpegChild {}
+        assert wait_and_open_ffmpeg(mut ffmpeg, ffmpeg_path) == 0
+        defer hagel.Decoder.stop(mut ffmpeg)
         let file = std.sys.Fs.read("embeddinggemma-2/tests/video/cover-first.mp4")?
-        file[box_at(file, "trak") + 4] = 'X'
-        assert hagel.Decoder.set_input(mut c, file) == 0
-        let r = try test_film_index(mut c, file)
-        assert Result.err(move r) is .Some(w) && w.message.contains("video track") && w.message.contains("cover")
+        file[box_start(file, "trak") + 4] = 'X'
+        assert hagel.Decoder.set_input(mut ffmpeg, file) == 0
+        let result = try test_film_index(mut ffmpeg, file)
+        assert Result.err(move result) is .Some(refusal) && refusal.message.contains("video track") && refusal.message.contains("cover")
     }
 }

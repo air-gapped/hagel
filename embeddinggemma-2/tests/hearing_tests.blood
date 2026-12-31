@@ -2,31 +2,31 @@ namespace embeddinggemma_2
 
 test "audio clipping changes the input to the product and then its output" {
     provide { std.tasks.PoolTasks } {
-        let bytes = std.bytes.Bytes.new()
-        // The first row doubles column zero. The second row negates it.
-        for r in 0..16u64 {
-            for c in 0..32u64 {
-                let w = if c != 0 { 0.0f32 } else if r == 0 { 2.0f32 } else if r == 1 { -1.0f32 } else { 0.0f32 }
-                bytes.push_u32_le(w.to_bits())
+        let model_file = std.bytes.Bytes.new()
+        let (doubling_row, negating_row) = (0u64, 1u64)
+        for row in 0..16u64 {
+            for column in 0..32u64 {
+                let weight = if column != 0 { 0.0f32 } else if row == doubling_row { 2.0f32 } else if row == negating_row { -1.0f32 } else { 0.0f32 }
+                model_file.push_u32_le(weight.to_bits())
             }
         }
-        let m = hagel.Model { tensors: Vec.new(), piece_offsets: Vec.new(), merge_offsets: Vec.new(), has_media: true }
-        m.tensors.push(hagel.Tensor { name: "test_audio.weight", offset: 0, type_id: 0, columns: 32, rows: 16 })
+        let model = hagel.Model { tensors: Vec.new(), piece_offsets: Vec.new(), merge_offsets: Vec.new(), has_media: true }
+        model.tensors.push(hagel.Tensor { name: "test_audio.weight", offset: 0, type_id: 0, columns: 32, rows: 16 })
         let names = ["input_min", "input_max", "output_min", "output_max"]
         let bounds = [-2.0f32, 3.0f32, -4.0f32, 5.0f32]
         for i in 0..4u64 {
-            m.tensors.push(hagel.Tensor { name: "test_audio.${names[i]}", offset: bytes.len(), type_id: 0, columns: 1, rows: 1 })
-            bytes.push_u32_le(bounds[i].to_bits())
+            model.tensors.push(hagel.Tensor { name: "test_audio.${names[i]}", offset: model_file.len(), type_id: 0, columns: 1, rows: 1 })
+            model_file.push_u32_le(bounds[i].to_bits())
         }
-        let x: Vec<f32> = Vec.filled(64, 0.0f32)
-        x[0] = 9.0f32
-        x[32] = -9.0f32
-        let y: Vec<f32> = Vec.filled(32, 0.0f32)
-        let room = hagel.MultiplyScratch.new(2, 32)
-        audio_clamped_multiply(bytes, m, "test_audio", mut x, 2, mut room, mut y)
-        assert x[0] == 3.0f32 && x[32] == -2.0f32
-        assert y[0] == 5.0f32 && y[1] == -3.0f32
-        assert y[16] == -4.0f32 && y[17] == 2.0f32
+        let input: Vec<f32> = Vec.filled(64, 0.0f32)
+        input[0] = 9.0f32
+        input[32] = -9.0f32
+        let output: Vec<f32> = Vec.filled(32, 0.0f32)
+        let scratch = hagel.MultiplyScratch.new(2, 32)
+        audio_clamped_multiply(model_file, model, "test_audio", mut input, 2, mut scratch, mut output)
+        assert input[0] == 3.0f32 && input[32] == -2.0f32
+        assert output[0] == 5.0f32 && output[1] == -3.0f32
+        assert output[16] == -4.0f32 && output[17] == 2.0f32
     }
 }
 
@@ -35,7 +35,7 @@ test "audio attention masks padding and future keys in short and partial chunks"
     assert audio_visible_tokens(2, 3) == (0u64, 3u64)
     assert audio_visible_tokens(3, 3) == (0u64, 0u64)
     assert audio_visible_tokens(11, 14) == (0u64, 12u64)
-    // Google's mask keeps distances strictly less than 12, even at a block boundary.
+    // As in Google's mask, also at a block boundary.
     assert audio_visible_tokens(12, 14) == (1u64, 13u64)
     assert audio_visible_tokens(13, 14) == (2u64, 14u64)
     assert audio_visible_tokens(14, 14) == (0u64, 0u64)
@@ -60,79 +60,76 @@ test "audio relative rows follow the blocked shift across a chunk boundary" {
 }
 
 test "audio depthwise convolution uses four older tokens and the current one" {
-    // One channel, with weights in chronological order.
-    let x = [1.0f32, 2.0f32, 3.0f32, 4.0f32, 5.0f32, 6.0f32]
-    let weight = [1.0f32, 2.0f32, 3.0f32, 4.0f32, 5.0f32]
-    let y: Vec<f32> = Vec.filled(6, 0.0f32)
-    provide { std.tasks.PoolTasks } { audio_causal_depthwise(x, weight, 1, mut y) }
-    assert y[0] == 5.0f32 && y[1] == 14.0f32
-    assert y[4] == 55.0f32 && y[5] == 70.0f32
+    let one_channel = [1.0f32, 2.0f32, 3.0f32, 4.0f32, 5.0f32, 6.0f32]
+    let oldest_to_newest_weights = [1.0f32, 2.0f32, 3.0f32, 4.0f32, 5.0f32]
+    let output: Vec<f32> = Vec.filled(6, 0.0f32)
+    provide { std.tasks.PoolTasks } { audio_causal_depthwise(one_channel, oldest_to_newest_weights, 1, mut output) }
+    assert output[0] == 5.0f32 && output[1] == 14.0f32
+    assert output[4] == 55.0f32 && output[5] == 70.0f32
 }
 
 test "audio subsampling uses frequency then time and normalizes across channels" {
-    // One channel, three frames and three bins. The stride keeps the corner cells.
-    let x = [1.0f32, 2.0f32, 3.0f32, 4.0f32, 5.0f32, 6.0f32, 7.0f32, 8.0f32, 9.0f32]
-    // Output zero takes the next bin. Output one takes the next frame.
-    let w = [0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32,
+    let three_frames_of_three_bins = [1.0f32, 2.0f32, 3.0f32, 4.0f32, 5.0f32, 6.0f32, 7.0f32, 8.0f32, 9.0f32]
+    let take_next_bin_then_take_next_frame = [0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32,
              0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32]
     provide { std.tasks.PoolTasks } {
-        let y = audio_halve_time_and_bands(x, 3, 1, w, [1.0f32, 2.0f32])
-        assert y.len() == 8
-        assert y[0] == 0.0f32 && (y[1] - 2.0f32).abs() < 0.000002f32
-        assert y[2] == 0.0f32 && (y[3] - 2.0f32).abs() < 0.000002f32
-        assert (y[4] - 1.0f32).abs() < 0.000002f32 && y[5] == 0.0f32
-        assert y[6] == 0.0f32 && y[7] == 0.0f32
+        let halved = audio_halve_time_and_bands(three_frames_of_three_bins, 3, 1, take_next_bin_then_take_next_frame, [1.0f32, 2.0f32])
+        assert halved.len() == 8
+        assert halved[0] == 0.0f32 && (halved[1] - 2.0f32).abs() < 0.000002f32
+        assert halved[2] == 0.0f32 && (halved[3] - 2.0f32).abs() < 0.000002f32
+        assert (halved[4] - 1.0f32).abs() < 0.000002f32 && halved[5] == 0.0f32
+        assert halved[6] == 0.0f32 && halved[7] == 0.0f32
     }
 }
 
-const AUDIO_FILE: str = "models/mmproj-embeddinggemma-2-Q8_0.gguf"
+const MEDIA_MODEL_FILE: str = "models/mmproj-embeddinggemma-2-Q8_0.gguf"
 
 @timeout(ms: 120000)
 test "first, middle and last sound tokens match Google with the same weights" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let b = std.sys.Fs.read(AUDIO_FILE)?
-        let m = hagel.open_model(b)?
-        m.has_media = true
-        let answers = sound_answers()?
-        let least = 1.0f32
-        for (file, want) in [("first.wav", answers.first_tokens), ("noise.flac", answers.noise_tokens)] {
+        let model_file = std.sys.Fs.read(MEDIA_MODEL_FILE)?
+        let model = hagel.open_model(model_file)?
+        model.has_media = true
+        let answers = known_sounds()?
+        let lowest_cosine = 1.0f32
+        for (file, expected) in [("first.wav", answers.first_tokens), ("noise.flac", answers.noise_tokens)] {
             let samples = hagel.read_sound(std.sys.Fs.read("embeddinggemma-2/tests/sound/$file")?, 2, embeddinggemma_2.parts.MAX_SOUND_SECONDS)?
-            let .Some(tokens) = listen(b, m, spectrum(samples), { => false }) else {
+            let .Some(tokens) = sound_token_rows(model_file, model, log_mel_spectrum(samples), { => false }) else {
                 assert false
                 return
             }
-            assert want.count >= 3 && want.rows.len() == 3 && tokens.len() == want.count * AUDIO_TOKEN_WIDTH
-            let rows = [0u64, want.count / 2, want.count - 1]
-            for i in 0..rows.len() {
-                let at = rows[i] * AUDIO_TOKEN_WIDTH
-                let score = sound_cosine("$file token ${rows[i]}", tokens[at..at + AUDIO_TOKEN_WIDTH], want.rows[i])
-                least = std.num.min(least, score)
+            assert expected.count >= 3 && expected.rows.len() == 3 && tokens.len() == expected.count * AUDIO_TOKEN_WIDTH
+            let compared_tokens = [0u64, expected.count / 2, expected.count - 1]
+            for i in 0..compared_tokens.len() {
+                let row_start = compared_tokens[i] * AUDIO_TOKEN_WIDTH
+                let cosine = print_and_get_cosine("$file token ${compared_tokens[i]}", tokens[row_start..row_start + AUDIO_TOKEN_WIDTH], expected.rows[i])
+                lowest_cosine = std.num.min(lowest_cosine, cosine)
             }
         }
-        assert least >= SOUND_COSINE
+        assert lowest_cosine >= LOWEST_SOUND_COSINE
     }
 }
 
 @timeout(ms: 120000)
-test "listen emits one token for one frame and stops when the caller hangs up" {
+test "sound layers emit one token for one frame and stops when the caller hangs up" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let b = std.sys.Fs.read(AUDIO_FILE)?
-        let m = hagel.open_model(b)?
-        m.has_media = true
-        let one: Vec<f32> = Vec.filled(128, -1.0f32)
-        let asked = 0u64
-        let result = listen(b, m, one, { => { asked = asked + 1; false } })
-        assert asked == 12 && result.is_some()
+        let model_file = std.sys.Fs.read(MEDIA_MODEL_FILE)?
+        let model = hagel.open_model(model_file)?
+        model.has_media = true
+        let one_frame: Vec<f32> = Vec.filled(128, -1.0f32)
+        let stop_checks = 0u64
+        let result = sound_token_rows(model_file, model, one_frame, { => { stop_checks = stop_checks + 1; false } })
+        assert stop_checks == 12 && result.is_some()
         let tokens = (move result).unwrap_or(Vec.new())
         assert tokens.len() == 512
-        for v in tokens { assert v.is_finite() }
+        for value in tokens { assert value.is_finite() }
 
-        asked = 0
-        assert listen(b, m, one, { => { asked = asked + 1; asked == 3 } }) is .None
-        assert asked == 3
-        assert listen(b, m, [], { => false }) is .None
-        assert listen(b, m, [-1.0f32], { => false }) is .None
-        one[0] = std.f32.INFINITY
-        assert listen(b, m, one, { => false }) is .None
+        stop_checks = 0
+        assert sound_token_rows(model_file, model, one_frame, { => { stop_checks = stop_checks + 1; stop_checks == 3 } }) is .None
+        assert stop_checks == 3
+        assert sound_token_rows(model_file, model, [], { => false }) is .None
+        assert sound_token_rows(model_file, model, [-1.0f32], { => false }) is .None
+        one_frame[0] = std.f32.INFINITY
+        assert sound_token_rows(model_file, model, one_frame, { => false }) is .None
     }
 }

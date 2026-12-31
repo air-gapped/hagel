@@ -5,17 +5,17 @@ const MAX_FILM_SECONDS: u64 = 7_200
 const MAX_FILM_FRAMES: u64 = 432_000
 const MAX_DECODE_PIXELS: u64 = 20_000_000_000
 
-struct Movie { absolute: bool = false, disk: hagel.DiskFile = hagel.DiskFile {}, source: Option<hagel.OpenMedia> = .None, more: Vec<Vec<ByteSpan>> = [], size: (u32, u32), turn: u64, codec: str, frames_to_decode: u64, seek_us: Vec<u64>, pts: Vec<i64> = [], packet_count: u64 = 0, frames: u64, rate: f64, seconds: f64, picks: Vec<u64> }
+struct FilmIndex { absolute_seek: bool = false, disk: hagel.DiskFile = hagel.DiskFile {}, fetched_from: Option<hagel.OpenMedia> = .None, retry_spans: Vec<Vec<ByteSpan>> = [], size: (u32, u32), rotation_degrees: u64, codec: str, frames_to_decode: u64, seek_us: Vec<u64>, picked_pts: Vec<i64> = [], packet_count: u64 = 0, frame_count: u64, frames_per_second: f64, seconds: f64, picked_frames: Vec<u64> }
 
-fn sample_frames(frames: u64, rate: f64, seconds: f64) -> Vec<u64> {
+fn pick_frames(frame_count: u64, frames_per_second: f64, seconds: f64) -> Vec<u64> {
     let whole_seconds = std.num.max(1u64, seconds.to_u64())
     let most_picks = embeddinggemma_2.parts.MAX_VIDEO_FRAMES
-    let picks: Vec<u64> = []
+    let picked_frames: Vec<u64> = []
     for i in 0..std.num.min(whole_seconds, most_picks) {
         let second = if whole_seconds <= most_picks { i } else { i * (whole_seconds - 1) / (most_picks - 1) }
-        picks.push(std.num.min(frames - 1, (second.to_f64() * rate).to_u64()))
+        picked_frames.push(std.num.min(frame_count - 1, (second.to_f64() * frames_per_second).to_u64()))
     }
-    picks
+    picked_frames
 }
 
 const SIZE_IN_LARGE_HEADER: u64 = 1
@@ -185,14 +185,14 @@ struct NeedsFfmpegList { reason: str = "ffmpeg could not find a readable video t
 
 fn unsupported_mp4(reason: str) -> NeedsFfmpegList { NeedsFfmpegList { reason: reason.clone(), keep_reason: true } }
 
-fn read_index(file: [u8], param: str, mut plan: FetchPlan) -> Movie fails { hagel.Refusal, NeedsFfmpegList } {
-    index_movie(file, param, mut plan) catch {
+fn index_mp4_boxes(file: [u8], param: str, mut plan: FetchPlan) -> FilmIndex fails { hagel.Refusal, NeedsFfmpegList } {
+    index_first_video_track(file, param, mut plan) catch {
         std.Malformed { .. } => fail unsupported_mp4("the MP4 index is broken or cut short")
         _ => ?
     }
 }
 
-priv fn index_movie(file: [u8], param: str, mut plan: FetchPlan) -> Movie fails { std.Malformed, hagel.Refusal, NeedsFfmpegList } {
+priv fn index_first_video_track(file: [u8], param: str, mut plan: FetchPlan) -> FilmIndex fails { std.Malformed, hagel.Refusal, NeedsFfmpegList } {
     let movie_box = child_box(file, b"moov")?
     let movie_ticks_per_second = ticks_per_second(child_box(movie_box, b"mvhd")?)?
     let cursor = 0u64
@@ -206,7 +206,7 @@ priv fn index_movie(file: [u8], param: str, mut plan: FetchPlan) -> Movie fails 
     fail unsupported_mp4("the MP4 has no video track. A cover picture alone is not a film")
 }
 
-priv fn index_video_track(file: [u8], track_box: [u8], media_box: [u8], movie_ticks_per_second: u64, param: str, mut plan: FetchPlan) -> Movie fails { std.Malformed, hagel.Refusal, NeedsFfmpegList } {
+priv fn index_video_track(file: [u8], track_box: [u8], media_box: [u8], movie_ticks_per_second: u64, param: str, mut plan: FetchPlan) -> FilmIndex fails { std.Malformed, hagel.Refusal, NeedsFfmpegList } {
     let track_ticks_per_second = ticks_per_second(child_box(media_box, b"mdhd")?)?
     let sample_table = child_box(child_box(media_box, b"minf")?, b"stbl")?
     let description = child_box(sample_table, b"stsd")?
@@ -221,8 +221,8 @@ priv fn index_video_track(file: [u8], track_box: [u8], media_box: [u8], movie_ti
     let codec = codec_of(sample_kind)?
     if stored_width == 0 || stored_height == 0 { fail std.Malformed { at: SAMPLE_WIDTH_AT } }
     if stored_width * stored_height > MAX_VIDEO_PIXELS { fail hagel.Refusal.new("an MP4 picture exceeds 4096 × 2304 pixels in area ($MAX_VIDEO_PIXELS pixels)", param) }
-    let turn = rotation_degrees(track_box)?
-    let size = if turn == 90 || turn == 270 { (stored_height.to_u32(), stored_width.to_u32()) } else { (stored_width.to_u32(), stored_height.to_u32()) }
+    let rotation = rotation_degrees(track_box)?
+    let size = if rotation == 90 || rotation == 270 { (stored_height.to_u32(), stored_width.to_u32()) } else { (stored_width.to_u32(), stored_height.to_u32()) }
     let sample_count = big_endian(child_box(sample_table, b"stsz")?, 8)?
     if sample_count == 0 { fail std.Malformed { at: 8 } }
     if sample_count > MAX_FILM_FRAMES { fail hagel.Refusal.new("an MP4 may hold at most $MAX_FILM_FRAMES frames", param) }
@@ -230,30 +230,30 @@ priv fn index_video_track(file: [u8], track_box: [u8], media_box: [u8], movie_ti
     let (shown_times, key_times, duration) = presentation_and_key_times(sample_table, sample_count, mut plan)?
     if duration > (MAX_FILM_SECONDS * track_ticks_per_second).to_i64() { fail hagel.Refusal.new(too_long, param) }
     let first_shown = 0u64
-    let frames = sample_count
+    let frame_count = sample_count
     let seconds = duration.to_f64() / track_ticks_per_second.to_f64()
     if edit.start >= 0 {
-        frames = 0
+        frame_count = 0
         for pts in shown_times {
-            if pts < edit.start { first_shown += 1 } else if (pts - edit.start).to_f64() < edit.seconds * track_ticks_per_second.to_f64() { frames += 1 }
+            if pts < edit.start { first_shown += 1 } else if (pts - edit.start).to_f64() < edit.seconds * track_ticks_per_second.to_f64() { frame_count += 1 }
         }
-        if frames < sample_count { seconds = edit.seconds }
+        if frame_count < sample_count { seconds = edit.seconds }
     }
-    if frames == 0 || seconds <= 0.0 { fail std.Malformed { at: 0 } }
-    let rate = frames.to_f64() / seconds
-    let picks = sample_frames(frames, rate, seconds)
+    if frame_count == 0 || seconds <= 0.0 { fail std.Malformed { at: 0 } }
+    let frames_per_second = frame_count.to_f64() / seconds
+    let picked_frames = pick_frames(frame_count, frames_per_second, seconds)
     let edit_cuts_between_samples = edit.start >= 0 && (first_shown > 0 || shown_times[first_shown] != edit.start)
     // FFmpeg may give the first packet of such an edit a negative time, so seek on the clock before the edit.
-    let absolute = edit_cuts_between_samples
+    let absolute_seek = edit_cuts_between_samples
     let seek_us: Vec<u64> = []
     let frames_to_decode = 0u64
     let (next_key, scanned, key_sample, previous_key_sample) = (0u64, 0u64, 0u64, 0u64)
     let every_sample_is_key = key_times.is_empty()
-    for i in 0..picks.len() {
-        let target_sample = first_shown + picks[i]
-        let seek_ticks = if absolute { shown_times[target_sample] } else { shown_times[target_sample] - shown_times[first_shown] }
+    for i in 0..picked_frames.len() {
+        let target_sample = first_shown + picked_frames[i]
+        let seek_ticks = if absolute_seek { shown_times[target_sample] } else { shown_times[target_sample] - shown_times[first_shown] }
         seek_us.push((seek_ticks.to_f64() * MICROSECONDS_PER_SECOND / track_ticks_per_second.to_f64()).to_u64())
-        if i > 0 && picks[i] == picks[i - 1] { if plan.is_remote { plan.retry_spans.push([]) }; continue }
+        if i > 0 && picked_frames[i] == picked_frames[i - 1] { if plan.is_remote { plan.retry_spans.push([]) }; continue }
         if every_sample_is_key {
             key_sample = target_sample
             previous_key_sample = std.u64.saturating_sub(target_sample, 1)
@@ -269,7 +269,7 @@ priv fn index_video_track(file: [u8], track_box: [u8], media_box: [u8], movie_ti
         if plan.is_remote { plan.fetch_shown_at(shown_times[decode_start], shown_times[target_sample])? }
         frames_to_decode += target_sample - decode_start + 1
     }
-    Movie { absolute, size, turn, codec: codec.clone(), frames_to_decode, seek_us, frames, rate, seconds, picks }
+    FilmIndex { absolute_seek, size, rotation_degrees: rotation, codec: codec.clone(), frames_to_decode, seek_us, frame_count, frames_per_second, seconds, picked_frames }
 }
 
 @derive(Copy) struct Edit { start: i64, seconds: f64 }
@@ -315,17 +315,17 @@ priv fn codec_of(sample_kind: str) -> str fails { NeedsFfmpegList } {
     }
 }
 
-fn index_mp4(file: [u8], param: str) -> Movie fails { hagel.Refusal, NeedsFfmpegList } {
+fn index_mp4(file: [u8], param: str) -> FilmIndex fails { hagel.Refusal, NeedsFfmpegList } {
     if file.len() < 8 || (file[4..8] != b"ftyp" && (child_box(file, b"moov") ?? file[..0]).len() == 0) {
         fail NeedsFfmpegList {}
     }
     let plan = FetchPlan {}
-    read_index(file, param, mut plan)?
+    index_mp4_boxes(file, param, mut plan)?
 }
 
-fn Movie.check_work(movie: Movie, param: str, prior_pixels: u64 = 0) -> u64 fails { hagel.Refusal } {
-    let (width, height) = movie.size
-    let total_pixels = prior_pixels + width.to_u64() * height.to_u64() * movie.frames_to_decode
+fn FilmIndex.decode_pixels_within_limit(film_index: FilmIndex, param: str, prior_pixels: u64 = 0) -> u64 fails { hagel.Refusal } {
+    let (width, height) = film_index.size
+    let total_pixels = prior_pixels + width.to_u64() * height.to_u64() * film_index.frames_to_decode
     if total_pixels > MAX_DECODE_PIXELS {
         fail hagel.Refusal.new("too few key frames or too much video. Decoding this call would read more than $MAX_DECODE_PIXELS pixels. Send fewer or shorter videos, or JPEG frames.", param)
     }

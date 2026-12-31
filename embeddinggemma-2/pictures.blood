@@ -5,9 +5,9 @@ const MAX_PIXELS: u64 = 25_000_000
 const MAX_PIXELS_OF_16_BITS: u64 = MAX_PIXELS / 2
 // Without it a picture one pixel wide would need gigabytes while it is resized.
 const MAX_SIDE: u32 = 65_535
-const NO_PICTURE: str = "a picture must be a whole PNG, JPEG, WebP or GIF file"
-const NO_FRAME: str = "a video frame must be a whole JPEG file"
-const PDF_PAGES: str = "Send PDF pages as PNG or JPEG."
+const WHOLE_PICTURE_NEEDED: str = "a picture must be a whole PNG, JPEG, WebP or GIF file"
+const WHOLE_FRAME_NEEDED: str = "a video frame must be a whole JPEG file"
+const SEND_PDF_AS_PICTURES: str = "Send PDF pages as PNG or JPEG."
 
 const UPRIGHT: u64 = 1
 const EXIF_ORIENTATION_TAG: u64 = 0x112
@@ -20,7 +20,7 @@ const JPEG_IMAGE_DATA: u64 = 0xda
 const JPEG_END: u64 = 0xd9
 const JPEG_EXIF_SEGMENT: u64 = 0xe1
 
-struct Picture { file: Vec<u8>, at: u64, tokens: u64, way: u64, size: (u32, u32), budget: u64, param: str, movie: Option<Movie> = .None, grids: Vec<Vec<u8>> = [] }
+struct Picture { file: Vec<u8>, first_row: u64, tokens_per_frame: u64, orientation: u64, size: (u32, u32), token_budget: u64, param: str, film: Option<FilmIndex> = .None, resized_frames: Vec<Vec<u8>> = [] }
 
 fn picture_caps() -> image.Caps { image.Caps { max_pixels: MAX_PIXELS } }
 
@@ -28,9 +28,9 @@ fn starts_as_supported_picture(file: [u8]) -> bool {
     file.starts_with(b"\x89PNG") || file.starts_with(b"\xff\xd8") || file.starts_with(b"GIF8") || file.starts_with(b"RIFF")
 }
 
-fn picture_file(move file: Vec<u8>, at: u64, budget: u64 = PICTURE_BUDGET, param: str = "input") -> Picture fails { hagel.Refusal } {
-    if file[..].starts_with(b"%PDF-") { fail hagel.Refusal.new(PDF_PAGES, param) }
-    let advice = if budget == FRAME_BUDGET { NO_FRAME } else { NO_PICTURE }
+fn open_picture(move file: Vec<u8>, first_row: u64, token_budget: u64 = PICTURE_TOKEN_BUDGET, param: str = "input") -> Picture fails { hagel.Refusal } {
+    if file[..].starts_with(b"%PDF-") { fail hagel.Refusal.new(SEND_PDF_AS_PICTURES, param) }
+    let advice = if token_budget == FRAME_TOKEN_BUDGET { WHOLE_FRAME_NEEDED } else { WHOLE_PICTURE_NEEDED }
     if !starts_as_supported_picture(file) { fail hagel.Refusal.new(advice, param) }
     let header = image.inspect(file, picture_caps()) catch {
         image.Error.PixelLimit { .. } => fail hagel.Refusal.new("a picture has more than $MAX_PIXELS pixels: make it smaller first", param)
@@ -39,21 +39,21 @@ fn picture_file(move file: Vec<u8>, at: u64, budget: u64 = PICTURE_BUDGET, param
     if header.w > MAX_SIDE || header.h > MAX_SIDE { fail hagel.Refusal.new("a picture has a side longer than $MAX_SIDE pixels: make it smaller first", param) }
     let is_png_of_16_bits = file[..].starts_with(b"\x89PNG") && number_or_zero_past_end(file, PNG_BIT_DEPTH_AT, 1, true) == 16
     if is_png_of_16_bits && header.w.to_u64() * header.h.to_u64() > MAX_PIXELS_OF_16_BITS { fail hagel.Refusal.new("a picture has more than $MAX_PIXELS_OF_16_BITS pixels of 16 bits a colour: make it smaller, or save it with 8 bits", "input") }
-    let way = exif_orientation(file)
-    Picture { tokens: tokens_of(header.w, header.h, way, budget), file: move file, at, way, size: upright_size(header.w, header.h, way), budget, param: param.clone() }
+    let orientation = exif_orientation(file)
+    Picture { tokens_per_frame: picture_token_count(header.w, header.h, orientation, token_budget), file: move file, first_row, orientation, size: upright_size(header.w, header.h, orientation), token_budget, param: param.clone() }
 }
 
-fn tokens_of(stored_width: u32, stored_height: u32, orientation: u64, budget: u64 = PICTURE_BUDGET) -> u64 {
+fn picture_token_count(stored_width: u32, stored_height: u32, orientation: u64, token_budget: u64 = PICTURE_TOKEN_BUDGET) -> u64 {
     let (width, height) = upright_size(stored_width, stored_height, orientation)
-    let (across, down) = fit(width.to_u64(), height.to_u64(), budget)
+    let (across, down) = token_grid(width.to_u64(), height.to_u64(), token_budget)
     across * down
 }
 
-fn see(model_file: [u8], model: hagel.Model, picture: Picture, should_stop: || -> bool) -> Option<Vec<f32>> needs { std.tasks.Tasks } fails { hagel.Refusal } {
-    let advice = if picture.budget == FRAME_BUDGET { NO_FRAME } else { NO_PICTURE }
+fn decoded_picture_token_rows(model_file: [u8], model: hagel.Model, picture: Picture, should_stop: || -> bool) -> Option<Vec<f32>> needs { std.tasks.Tasks } fails { hagel.Refusal } {
+    let advice = if picture.token_budget == FRAME_TOKEN_BUDGET { WHOLE_FRAME_NEEDED } else { WHOLE_PICTURE_NEEDED }
     let decoded = image.decode(picture.file, picture_caps()) catch { _ => fail hagel.Refusal.new(advice, picture.param) }
-    if upright_size(decoded.w, decoded.h, picture.way) != picture.size { fail hagel.Refusal.new(advice, picture.param) }
-    picture_rows(model_file, model, move decoded, picture.way, should_stop, picture.budget)
+    if upright_size(decoded.w, decoded.h, picture.orientation) != picture.size { fail hagel.Refusal.new(advice, picture.param) }
+    resized_picture_token_rows(model_file, model, move decoded, picture.orientation, should_stop, picture.token_budget)
 }
 
 fn number_or_zero_past_end(bytes: [u8], at: u64, count: u64, big_endian: bool) -> u64 {
@@ -116,4 +116,4 @@ fn find_png_or_webp_exif(file: [u8]) -> [u8] {
     file[0..0]
 }
 
-fn Picture.frame_count(picture: Picture) -> u64 { if picture.movie is .Some(movie) { movie.picks.len() } else { 1 } }
+fn Picture.frame_count(picture: Picture) -> u64 { if picture.film is .Some(film) { film.picked_frames.len() } else { 1 } }

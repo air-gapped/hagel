@@ -1,41 +1,44 @@
 namespace embeddinggemma_2
 
-const VERSION: str = "0.1.0" // the same as in embeddinggemma-2/package.blood
+const PROGRAM_VERSION: str = "0.1.0" // the same as in embeddinggemma-2/package.blood
 
-const PATH: str = "/v1/embeddings"
+const EMBEDDINGS_PATH: str = "/v1/embeddings"
 
-fn about(media: bool, limits: hagel.Limits, ffmpeg: str = "") -> hagel.ProgramFacts {
-    let pictures = if media { embeddinggemma_2.parts.MAX_PICTURES } else { 0 }
-    let extra = hagel.LogLine { json: "" }
-    if media {
-        extra.add_text("media_file", MEDIA_FILE)
-        extra.add_text("media_sha256", MEDIA_SHA256)
-        extra.json.push(",\"mp4\":${ffmpeg.len() > 0}")
+fn program_facts(takes_media: bool, limits: hagel.Limits, ffmpeg: str = "") -> hagel.ProgramFacts {
+    let max_pictures = if takes_media { embeddinggemma_2.parts.MAX_PICTURES } else { 0 }
+    let start_log_line = hagel.LogLine { json: "" }
+    if takes_media {
+        start_log_line.add_text("media_file", MEDIA_FILE)
+        start_log_line.add_text("media_sha256", MEDIA_SHA256)
+        start_log_line.json.push(",\"mp4\":${ffmpeg.len() > 0}")
     }
     hagel.ProgramFacts {
         model_name: NAME, model_origin: MODEL_ORIGIN, model_owner: "google", model_file_name: MODEL_FILE, model_format: MODEL_FORMAT,
-        model_sha256: MODEL_SHA256, model_license: MODEL_LICENSE, program_version: VERSION, call_paths: [PATH],
-        accepted_input: if media { "text, pictures, sound and video" } else { "text" },
-        start_log_fields: move extra.json, limits_log_fields: ",\"pictures\":$pictures", limits: limits.clone(),
-        memory_needs: .Some(memory_needs(media, limits, ffmpeg.len() > 0)), drain_ms: 20_000, max_answer_bytes: 64_000_000,
+        model_sha256: MODEL_SHA256, model_license: MODEL_LICENSE, program_version: PROGRAM_VERSION, call_paths: [EMBEDDINGS_PATH],
+        accepted_input: if takes_media { "text, pictures, sound and video" } else { "text" },
+        start_log_fields: move start_log_line.json, limits_log_fields: ",\"pictures\":$max_pictures", limits: limits.clone(),
+        memory_needs: .Some(memory_needs(takes_media, limits, ffmpeg.len() > 0)), drain_ms: 20_000, max_answer_bytes: 64_000_000,
         counters: [("hagel_tokens_total", "Tokens worked on"), ("hagel_texts_total", "Texts worked on"), ("hagel_pictures_total", "Pictures worked on")]
     }
 }
 
-/// What is worth knowing about a request for embeddings, but not what it says.
-struct Facts { texts: u64 = 0, pictures: u64 = 0, sounds: u64 = 0, frames: u64 = 0, tokens: u64 = 0, longest: u64 = 0, size: u64 = 0, base64: bool = false, wrong: str = "", room: u64 = 0, unknown: str = "" }
+struct CallFacts {
+    text_count: u64 = 0, picture_count: u64 = 0, sound_count: u64 = 0, film_frame_count: u64 = 0,
+    total_tokens: u64 = 0, longest_input_tokens: u64 = 0, dimensions: u64 = 0, as_base64: bool = false,
+    refusal_message: str = "", unknown_fields: str = "", answer_capacity_bytes: u64 = 0
+}
 
-fn Facts.fields(f: Facts) -> str {
-    if f.wrong.len() > 0 { return f.unknown.clone() }
-    let l = hagel.LogLine { json: "" }
-    l.add_number("texts", f.texts)
-    if f.pictures > 0 { l.add_number("pictures", f.pictures) }
-    if f.sounds > 0 { l.add_number("sounds", f.sounds) }
-    if f.frames > 0 { l.add_number("frames", f.frames) }
-    l.add_number("tokens", f.tokens)
-    l.add_number("longest", f.longest)
-    l.add_number("dimensions", f.size)
-    l.add_text("encoding", if f.base64 { "base64" } else { "float" })
-    l.json.push(f.unknown)
-    l.json
+fn CallFacts.log_fields(facts: CallFacts) -> str {
+    if !facts.refusal_message.is_empty() { return facts.unknown_fields.clone() }
+    let line = hagel.LogLine { json: "" }
+    line.add_number("texts", facts.text_count)
+    if facts.picture_count > 0 { line.add_number("pictures", facts.picture_count) }
+    if facts.sound_count > 0 { line.add_number("sounds", facts.sound_count) }
+    if facts.film_frame_count > 0 { line.add_number("frames", facts.film_frame_count) }
+    line.add_number("tokens", facts.total_tokens)
+    line.add_number("longest", facts.longest_input_tokens)
+    line.add_number("dimensions", facts.dimensions)
+    line.add_text("encoding", if facts.as_base64 { "base64" } else { "float" })
+    line.json.push(facts.unknown_fields)
+    line.json
 }
