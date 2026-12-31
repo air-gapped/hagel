@@ -69,23 +69,19 @@ fn file_range_in_form(request: http.Request) -> Option<(u64, u64)> {
 }
 
 layer SumOfFileBytes: hagel.CallHandler needs { std.sys.Clock } {
-    fn answer(_model: [u8], _path: str, req: http.Request, call: hagel.Call) -> hagel.CallResult {
-        let .Some((start, end)) = file_range_in_form(req) else {
-            return hagel.CallResult { response: hagel.error_response(400, hagel.Refusal.new("expected a multipart file", "file")) }
-        }
+    fn answer(_model: [u8], _path: str, req: http.Request, call: hagel.Call, mut notes: hagel.CallNotes) -> hagel.CallAnswer fails { hagel.Refusal } {
+        let .Some((start, end)) = file_range_in_form(req) else { fail hagel.Refusal.new("expected a multipart file", "file") }
         let length = end - start
-        if length > MAX_FILE_BYTES { return hagel.CallResult { response: hagel.body_too_large_response(length, FILE_TOO_LARGE_JSON_HALVES) } }
-        if !call.try_reserve_answer(128) { return hagel.CallResult { response: hagel.overloaded_response() } }
+        if length > MAX_FILE_BYTES { fail hagel.Refusal.new("the file holds $length bytes", "file", 413) }
+        if !call.try_reserve_answer(128) { fail hagel.Refusal.overloaded() }
         for _ in 0..WORK_SECONDS * 20 {
-            if call.should_stop() { return hagel.CallResult { response: http.Response.status(499), logged_error: hagel.CALLER_HUNG_UP } }
+            if call.should_stop() { fail hagel.caller_hung_up() }
             pause_ms(50)
         }
         let sum = 0u64
         for byte in req.body_bytes()[start..end] { sum += byte.to_u64() }
-        hagel.CallResult {
-            response: http.Response.text(200, "{\"length\":$length,\"sum\":$sum}").with_content_type("application/json"),
-            counter_increments: [WORK_SECONDS, 1], comma_led_log_json: ",\"seconds\":$WORK_SECONDS,\"files\":1"
-        }
+        notes = hagel.CallNotes { counter_increments: [WORK_SECONDS, 1], comma_led_log_json: ",\"seconds\":$WORK_SECONDS,\"files\":1" }
+        hagel.CallAnswer { body: "{\"length\":$length,\"sum\":$sum}" }
     }
 }
 
@@ -158,7 +154,8 @@ fn check_file_size_limit(port: u16, traffic_lock: std.sync.Mutex<hagel.Traffic>)
     std.sys.Net.send(upload_one_byte_too_large, file)?
     std.sys.Net.send(upload_one_byte_too_large, b"x")?
     std.sys.Net.send(upload_one_byte_too_large, FORM_END)?
-    assert is_file_too_large_refusal(read_until_closed(upload_one_byte_too_large), MAX_FILE_BYTES + 1)
+    let refusal_by_the_program = read_until_closed(upload_one_byte_too_large)
+    assert refusal_by_the_program.starts_with("HTTP/1.1 413 ") && refusal_by_the_program.contains("the file holds ${MAX_FILE_BYTES + 1} bytes")
 
     let too_large_form_bytes = AUDIO_LIMITS.max_body_bytes + 1
     assert is_file_too_large_refusal(ask(port, transcription_head(too_large_form_bytes))?, too_large_form_bytes)

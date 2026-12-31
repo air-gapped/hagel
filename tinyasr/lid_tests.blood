@@ -18,11 +18,10 @@ test "voice joins nearby edges, skips long silence and keeps short speech" {
 
 test "all five formats return the language" {
     for format in ["text", "json", "verbose_json", "srt", "vtt"] {
-        let reply = transcription_response([], Options { language_code: "sv", format: format.clone() }, 1.0, tinyasr.langs.Lang.new("sv"))
-        assert reply.header("Content-Language") == .Some("sv")
-        assert reply.header("X-Unheard-Seconds") == .Some("0.0")
-        let reply_with_gaps = transcription_response([], Options { language_code: "sv", format: format.clone() }, 20.0, tinyasr.langs.Lang.new("sv"), [(1.0, 3.5), (10.0, 13.4)])
-        assert reply_with_gaps.header("X-Unheard-Seconds") == .Some("5.9")
+        let reply = transcription_answer([], Options { language_code: "sv", format: format.clone() }, 1.0, tinyasr.langs.Lang.new("sv"))?
+        assert reply.headers == [("Content-Language", "sv"), ("X-Unheard-Seconds", "0.0")]
+        let reply_with_gaps = transcription_answer([], Options { language_code: "sv", format: format.clone() }, 20.0, tinyasr.langs.Lang.new("sv"), [(1.0, 3.5), (10.0, 13.4)])?
+        assert reply_with_gaps.headers[1] == ("X-Unheard-Seconds", "5.9")
     }
 }
 
@@ -91,8 +90,12 @@ test "two callers get their own language and silence has a default" {
         let english = upload(ENGLISH)?
         let results = std.tasks.par_map_dynamic([1u64, 2], 1) { number =>
             let call = hagel.Call.new(traffic_lock, http.ConnId { slot: number.to_u32(), gen: 1 }, number)
-            let done = transcribe_call(engine, model, vad, codes, 1, call, kind, if number == 1 { swedish } else { english }, guesser)
-            (done.response.header("Content-Language") ?? "", done.comma_led_log_json)
+            let notes = hagel.CallNotes {}
+            let language = match move (try transcribe_call(engine, model, vad, codes, 1, call, kind, if number == 1 { swedish } else { english }, guesser, mut notes)) {
+                .Ok(done) => done.headers[0].1.clone()
+                .Err(refusal) => refusal.message
+            }
+            (language, notes.comma_led_log_json)
         }
         assert results[0].0 == "sv" && results[1].0 == "en"
         for result in results { assert result.1.contains("guessed") }
@@ -101,12 +104,12 @@ test "two callers get their own language and silence has a default" {
         for (setting, lang, expected, source) in [("", "", "en", "fallback"), ("sv,en", "", "sv", "fallback"), ("no", "", "no", "configured"), ("sv", "en", "en", "named")] {
             traffic_lock.with({ mut traffic => traffic.answers.clear() })
             let choice = LanguageGuesser.new(engine, setting, if setting.len() == 2 { finder_file[..0] } else { finder_file[..] })?
-            let done = transcribe_call(engine, model, vad, codes, 1, call, kind, upload(path, lang)?, choice)
-            assert done.response.header("Content-Language") == .Some(expected.clone())
-            assert done.comma_led_log_json.contains("\"language_source\":\"$source\"")
-            let .Text(text) = done.response.body else { assert false; return }
-            assert std.json.Cursor.new(text).field("language")?.as_str()? == expected
-            assert std.json.Cursor.new(text).field("text")?.as_str()? == ""
+            let notes = hagel.CallNotes {}
+            let done = transcribe_call(engine, model, vad, codes, 1, call, kind, upload(path, lang)?, choice, mut notes)?
+            assert done.headers[0] == ("Content-Language", expected.clone())
+            assert notes.comma_led_log_json.contains("\"language_source\":\"$source\"")
+            assert std.json.Cursor.new(done.body).field("language")?.as_str()? == expected
+            assert std.json.Cursor.new(done.body).field("text")?.as_str()? == ""
         }
     }
 }

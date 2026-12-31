@@ -153,25 +153,17 @@ pub fn sort_by_relevance(logits: [f32]) -> Vec<(u64, f64)> {
     rows
 }
 
-pub fn answer(model_file: [u8], model: hagel.Model, tokenizer: Tokenizer, path: str, body: [u8], request_id: u64, try_reserve_answer: u64 -> bool, should_stop: () -> bool) -> hagel.CallResult needs { std.tasks.Tasks } {
-    let unknown_fields = hagel.unknown_fields_for_log(body, { field => is_known_field(field) })
-    let request = try { read_request(model_file, model, tokenizer, body, should_stop)? } catch {
-        hagel.Refusal { message, param, status } => {
-            let reply = hagel.error_response(status, hagel.Refusal.new(message, param))
-            return hagel.CallResult { response: move reply, comma_led_log_json: move unknown_fields, logged_error: move message }
-        }
-        std.json.Bad { .. } => {
-            let message = "the body is not the JSON this call takes"
-            return hagel.CallResult { response: hagel.error_response(400, hagel.Refusal.new(message, "body")), comma_led_log_json: move unknown_fields, logged_error: move message }
-        }
+pub fn answer(model_file: [u8], model: hagel.Model, tokenizer: Tokenizer, path: str, body: [u8], request_id: u64, try_reserve_answer: u64 -> bool, should_stop: () -> bool, mut notes: hagel.CallNotes) -> hagel.CallAnswer needs { std.tasks.Tasks } fails { hagel.Refusal } {
+    notes.comma_led_log_json = hagel.unknown_fields_for_log(body, { field => is_known_field(field) })
+    let request = read_request(model_file, model, tokenizer, body, should_stop) catch {
+        std.json.Bad { .. } => fail hagel.Refusal.new("the body is not the JSON this call takes", "body")
+        _ => ?
     }
     let max_answer_bytes = JSON_BYTES_AROUND_ANSWER + request.result_count * RESULT_WITHOUT_TEXT_BYTES + request.max_echoed_bytes
-    if !try_reserve_answer(max_answer_bytes) { return hagel.CallResult { response: hagel.overloaded_response("documents") } }
+    if !try_reserve_answer(max_answer_bytes) { fail hagel.Refusal.overloaded("documents") }
     let logits = compute_logits_unless_stopped(model_file, model, request.pairs, should_stop)
     let document_count = request.pairs.len()
-    if should_stop() || logits.len() != document_count {
-        return hagel.CallResult { response: hagel.error_response(hagel.CALLER_HUNG_UP_STATUS, hagel.caller_hung_up("documents")), comma_led_log_json: move unknown_fields, logged_error: hagel.CALLER_HUNG_UP }
-    }
+    if should_stop() || logits.len() != document_count { fail hagel.caller_hung_up("documents") }
     let ranked = sort_by_relevance(logits)
     let json = std.text.Builder.with_capacity(max_answer_bytes)
     json.push_str("{\"id\":\"rerank-$request_id\",\"model\":\"$NAME\",\"object\":\"list\",\"results\":[")
@@ -198,12 +190,13 @@ pub fn answer(model_file: [u8], model: hagel.Model, tokenizer: Tokenizer, path: 
         log_fields.add_number("truncated_documents", request.truncated_documents)
         log_fields.add_number("max_tokens_per_doc", request.max_document_tokens)
     }
-    log_fields.json.push(unknown_fields)
-    hagel.CallResult { response: http.Response.text(200, json.finish()).with_content_type("application/json"), counter_increments: [document_count, request.total_tokens], comma_led_log_json: move log_fields.json }
+    log_fields.json.push(notes.comma_led_log_json)
+    notes = hagel.CallNotes { counter_increments: [document_count, request.total_tokens], comma_led_log_json: move log_fields.json }
+    hagel.CallAnswer { body: json.finish() }
 }
 
 pub layer Rerank(model: hagel.Model, tokenizer: Tokenizer): hagel.CallHandler needs { std.tasks.Tasks } {
-    fn answer(model_file: [u8], path: str, req: http.Request, call: hagel.Call) -> hagel.CallResult {
-        lupe.answer(model_file, model, tokenizer, path, req.body_bytes(), call.request_id, { bytes => call.try_reserve_answer(bytes) }, { => call.should_stop() })
+    fn answer(model_file: [u8], path: str, req: http.Request, call: hagel.Call, mut notes: hagel.CallNotes) -> hagel.CallAnswer fails { hagel.Refusal } {
+        lupe.answer(model_file, model, tokenizer, path, req.body_bytes(), call.request_id, { bytes => call.try_reserve_answer(bytes) }, { => call.should_stop() }, mut notes)?
     }
 }

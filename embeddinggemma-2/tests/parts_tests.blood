@@ -15,7 +15,7 @@ fn assert_refused_part(text: str, param: str, advice: str) needs { std.test.Asse
     assert refusal.param == param
     assert refusal.message.contains(advice)
     assert !refusal.message.contains("caller-secret")
-    let reply = hagel.error_response(400, refusal)
+    let reply = refusal.to_response()
     assert reply.status == 400
     assert reply.body is .Text(body) && body.contains("invalid_request_error") && !body.contains("caller-secret")
 }
@@ -527,9 +527,9 @@ layer DecoderWhoseCallerHangsUp(has_hung_up: std.sync.Mutex<bool>, hangs_up_in_t
 fn assert_hangup_during_sound(has_hung_up: std.sync.Mutex<bool>, hangs_up_in_the_queue: bool, model_file: [u8], model: hagel.Model) needs { LocalHost, std.tasks.Tasks, std.test.Asserts } {
     let call_facts = CallFacts {}
     provide { DecoderWhoseCallerHangsUp(has_hung_up, hangs_up_in_the_queue), hagel.MediaSource.Refuse } {
-        let response = answer(model_file, model, open_tokenizer(model_file, model), message([test_audio("mp3", std.enc.base64_str(b"ID3", .Standard))]), mut call_facts, { _ => true }, { => has_hung_up.with({ mut hung_up => hung_up }) }, "/ffmpeg")
+        let response = respond(model_file, model, open_tokenizer(model_file, model), message([test_audio("mp3", std.enc.base64_str(b"ID3", .Standard))]), mut call_facts, { _ => true }, { => has_hung_up.with({ mut hung_up => hung_up }) }, "/ffmpeg")
         assert response.status == 499
-        assert call_facts.refusal_message == hagel.CALLER_HUNG_UP
+        assert refusal_message_of(response) == hagel.CALLER_HUNG_UP
     }
 }
 
@@ -561,8 +561,9 @@ test "the refusals of an unknown input and of an unknown part name every kind of
         let (model_file, model) = read_text_then_media_model()?
         for body in [r#"{"input":true}"#, message([r#"{"type":"smell"}"#])] {
             let call_facts = CallFacts {}
-            assert answer(model_file, model, open_tokenizer(model_file, model), body, mut call_facts, { _ => true }, { => false }).status == 400
-            for kind in ["text", "image_url", "input_audio", "video_url", "audio_url"] { assert call_facts.refusal_message.contains(kind) }
+            let response = respond(model_file, model, open_tokenizer(model_file, model), body, mut call_facts, { _ => true }, { => false })
+            assert response.status == 400
+            for kind in ["text", "image_url", "input_audio", "video_url", "audio_url"] { assert refusal_message_of(response).contains(kind) }
         }
     }
 }

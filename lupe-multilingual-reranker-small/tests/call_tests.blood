@@ -1,16 +1,15 @@
 namespace lupe
 
-fn call(body: [u8]) -> hagel.CallResult needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, hagel.UnsupportedTensor } {
+fn call(body: [u8], mut notes: hagel.CallNotes) -> str needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, hagel.UnsupportedTensor, hagel.Refusal } {
     let model_file = std.sys.Fs.read("models/lupe-multilingual-reranker-small-Q8_0.gguf")?
     let model = hagel.open_model(model_file)?
-    answer(model_file, model, open_tokenizer(model_file, model), "/v2/rerank", body, 1, { _ => true }, { => false })
+    answer(model_file, model, open_tokenizer(model_file, model), "/v2/rerank", body, 1, { _ => true }, { => false }, mut notes)?.body
 }
 
 test "rerank echoes text, keeps tied documents in order, and reports paired tokens" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let result = call(b"{\"query\":\"a\",\"documents\":[{\"text\":\"b\",\"title\":\"ignored\"},\"b\"],\"return_documents\":true}")?
-        assert result.response.status == 200
-        let json = match result.response.body { .Text(text) => text.clone(), _ => "" }
+        let notes = hagel.CallNotes {}
+        let json = call(b"{\"query\":\"a\",\"documents\":[{\"text\":\"b\",\"title\":\"ignored\"},\"b\"],\"return_documents\":true}", mut notes)?
         let answer_fields = std.json.Cursor.new(std.bytes.of_str(json))
         let rows = answer_fields.field("results")?
         let first = rows.index(0)?
@@ -24,7 +23,7 @@ test "rerank echoes text, keeps tied documents in order, and reports paired toke
         assert first.field("document")?.opt_field("title")? is .None
         assert answer_fields.field("usage")?.u64_or("total_tokens", 0)? == 10
         assert answer_fields.field("meta")?.field("api_version")?.str_or("version", "")? == "2"
-        assert result.counter_increments == [2u64, 10u64]
+        assert notes.counter_increments == [2u64, 10u64]
     }
 }
 
@@ -44,9 +43,8 @@ fn repeated_word(count: u64) -> str {
 
 test "rerank reports cut documents and returns only the requested results" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let result = call(std.bytes.of_str("{\"query\":\"a\",\"documents\":[\"${repeated_word(4)}\",\"\"],\"max_tokens_per_doc\":2,\"top_n\":1,\"client_tag\":42}"))?
-        assert result.response.status == 200
-        let json = match result.response.body { .Text(text) => text.clone(), _ => "" }
+        let notes = hagel.CallNotes {}
+        let json = call(std.bytes.of_str("{\"query\":\"a\",\"documents\":[\"${repeated_word(4)}\",\"\"],\"max_tokens_per_doc\":2,\"top_n\":1,\"client_tag\":42}"), mut notes)?
         let answer_fields = std.json.Cursor.new(std.bytes.of_str(json))
         let rows = answer_fields.field("results")?
         let .Some(row) = rows.next_elem()? else { assert false; return }
@@ -56,9 +54,9 @@ test "rerank reports cut documents and returns only the requested results" {
         assert cut.u64_or("documents", 0)? == 1
         assert cut.u64_or("max_tokens_per_doc", 0)? == 2
         assert cut.u64_or("max_pair_tokens", 0)? == 512
-        assert result.counter_increments == [2u64, 10u64]
-        assert result.comma_led_log_json.contains("\"truncated_documents\":1")
-        assert result.comma_led_log_json.contains("\"unknown_fields\":[\"client_tag\"]")
+        assert notes.counter_increments == [2u64, 10u64]
+        assert notes.comma_led_log_json.contains("\"truncated_documents\":1")
+        assert notes.comma_led_log_json.contains("\"unknown_fields\":[\"client_tag\"]")
     }
 }
 
@@ -93,11 +91,8 @@ test "rerank names rejected fields and enforces token and document ceilings befo
             ("{\"query\":\"${repeated_word(200)}\",\"documents\":[$thousand_empty_documents]}", "documents", 400)
         ]
         for (body, param, status) in examples {
-            let result = answer(model_file, model, tokenizer, "/rerank", std.bytes.of_str(body), 1, { _ => false }, { => false })
-            assert result.response.status == status
-            let json = match result.response.body { .Text(text) => text.clone(), _ => "" }
-            let error = std.json.Cursor.new(std.bytes.of_str(json)).field("error")?
-            assert error.str_or("param", "")? == param
+            let .Err(refusal) = try answer(model_file, model, tokenizer, "/rerank", std.bytes.of_str(body), 1, { _ => false }, { => false }, mut hagel.CallNotes {}) else { assert false; return }
+            assert refusal.status == status && refusal.param == param
         }
     }
 }
@@ -156,8 +151,7 @@ test "the default document allowance leaves room for the query and all three mar
 
 test "rerank puts Stockholm first for the capital of Sweden" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let result = call(std.bytes.of_str(r#"{"query":"What is the capital of Sweden?","documents":["Oslo is the capital of Norway.","Stockholm is the capital of Sweden."]}"#))?
-        let .Text(text) = result.response.body else { assert false; return }
+        let text = call(std.bytes.of_str(r#"{"query":"What is the capital of Sweden?","documents":["Oslo is the capital of Norway.","Stockholm is the capital of Sweden."]}"#), mut hagel.CallNotes {})?
         let first = std.json.Cursor.new(std.bytes.of_str(text)).field("results")?.index(0)?
         assert first.u64_or("index", 0)? == 1
         let score = first.field("relevance_score")?.as_f64()?
@@ -195,4 +189,34 @@ test "Lupe asks for just the tensors the model file holds" {
         assert tensor_names().len() == model.tensors.len()
         model.require_tensors(tensor_names())?
     }
+}
+
+fn answer_on_worker(free_maps: std.sync.Mutex<Vec<std.ReadMap>>, model_bytes: u64, meters: hagel.Meters, traffic_lock: std.sync.Mutex<hagel.Traffic>, mut request: http.Request) needs { hagel.CallHandler, std.sys.Clock, std.sys.Stdio } {
+    provide { hagel.AnswerOnWorker(free_maps, 0, model_bytes, [], meters, traffic_lock) } { let _ = http.WorkerHandler.handle(http.RequestMeta {}, mut request, .Buffered) }
+}
+
+test "a call refused for lack of room is logged with the reason" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Stdio.Capture } {
+        let fd = std.sys.Fs.open("models/lupe-multilingual-reranker-small-Q8_0.gguf", .Read)?
+        defer std.sys.close_quiet(move fd)
+        let model_file = std.sys.Fs.read("models/lupe-multilingual-reranker-small-Q8_0.gguf")?
+        let model = hagel.open_model(model_file)?
+        let tokenizer = open_tokenizer(model_file, model)
+        let free_maps = std.sync.Mutex.new(hagel.open_map_for_each_worker(fd, 1)?)
+        defer hagel.close_maps(std.sync.Mutex.into_inner(move free_maps))
+        let config = program_config()
+        let meters = hagel.Meters.new(1, config)?
+        defer hagel.Meters.close(move meters)
+        let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: hagel.Limits { max_all_answers_bytes: 0, small_call_extra_bytes: 0, ..config.limits }, all_calls_bytes: hagel.PAGE_BYTES })
+        defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
+        let body = b"{\"query\":\"a\",\"documents\":[\"b\"]}"
+        let head = "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: ${body.len()}\r\n\r\n"
+        let received = std.bytes.Bytes.new()
+        received.push_str(head)
+        received.push_bytes(body)
+        let request = http.Request { head: http.parse_head(received.view_of(), head.len())?, body_span: std.bytes.Span { off: head.len().to_u32(), len: body.len().to_u32() }, rx: move received }
+        provide { Rerank(model, tokenizer) } { answer_on_worker(free_maps, model_file.len(), meters, traffic_lock, mut request) }
+        let log = std.sys.Stdio.Capture.stdout_text()?
+        assert log.contains("\"status\":503,") && log.contains("\"error\":\"hagel has as much to do as it can hold: try again in a second\"")
+    } }
 }

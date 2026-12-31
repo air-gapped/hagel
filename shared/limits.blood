@@ -382,7 +382,7 @@ pub layer LimitedNet(traffic_lock: std.sync.Mutex<Traffic>, meters: Meters, call
         }) { return new_bytes }
         traffic_lock.with({ mut traffic => traffic.keep_open_unless_already(raw_fd, now_ns + traffic.limits.refused_caller_keep_open_ns) })
         let status = if body_too_large { 413u16 } else { 503u16 }
-        let refusal = if body_too_large { traffic_lock.with({ mut traffic => traffic.body_too_large_response(received.len()) }) } else { overloaded_response(traffic_lock.with({ mut traffic => traffic.refusal_param.clone() })) }
+        let refusal = if body_too_large { traffic_lock.with({ mut traffic => traffic.body_too_large_response(received.len()) }) } else { Refusal.overloaded(traffic_lock.with({ mut traffic => traffic.refusal_param.clone() })).to_response() }
         std.sys.Net.send(fd, std.bytes.of_str(json_refusal_as_http_text(refusal))) ?? ()
         std.sys.Net.shutdown_write(fd) ?? ()
         meters.count_response(path, status)
@@ -463,7 +463,7 @@ pub layer CallQueue(traffic_lock: std.sync.Mutex<Traffic>, workers: u64): http.W
         if traffic_lock.with({ mut traffic =>
             if decoded_body_bytes <= traffic.limits.max_body_bytes && !traffic.is_queue_full(calls_at_work, kind.counts_as_long(), workers) { return false }
             traffic.set_connection_bytes(traffic.bind_fd_if_new(conn), 0)
-            let refusal = if decoded_body_bytes > traffic.limits.max_body_bytes { traffic.body_too_large_response(decoded_body_bytes) } else { overloaded_response(traffic.refusal_param) }
+            let refusal = if decoded_body_bytes > traffic.limits.max_body_bytes { traffic.body_too_large_response(decoded_body_bytes) } else { Refusal.overloaded(traffic.refusal_param).to_response() }
             traffic.refusals_to_send.push((conn, move refusal))
             true
         }) { return .Ok(()) }
@@ -517,7 +517,7 @@ priv fn start_waiting_calls(traffic_lock: std.sync.Mutex<Traffic>, workers: u64,
         if http.WorkerLane.try_submit(reactor_id, conn, meta, move request, move body) is .Err(_) {
             traffic_lock.with({ mut traffic =>
                 traffic.end_work(kind.counts_as_long())
-                if !traffic.has_hung_up(conn) { traffic.refusals_to_send.push((conn, overloaded_response(traffic.refusal_param))) }
+                if !traffic.has_hung_up(conn) { traffic.refusals_to_send.push((conn, Refusal.overloaded(traffic.refusal_param).to_response())) }
                 traffic.remove_accepted_call(conn, bytes)
             })
         }

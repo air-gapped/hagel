@@ -99,39 +99,32 @@ pub layer SoundCallClassifier: hagel.CallClassifier {
     }
 }
 
-pub fn bad_request_result(refusal: hagel.Refusal) -> hagel.CallResult {
-    hagel.CallResult { response: hagel.error_response(400, refusal), logged_error: refusal.message.clone() }
-}
-
 // 400 for one that is late: clients send a call again by themselves after a 5xx.
-pub fn stopped_call_result(call: hagel.Call) -> hagel.CallResult {
-    if call.is_past_work_deadline() { return bad_request_result(hagel.Refusal.new("the recording took more than $MAX_WORK_SECONDS seconds to transcribe here. Split it, or check that the language is the one spoken.", "file")) }
-    hagel.CallResult { response: http.Response.status(499), logged_error: hagel.CALLER_HUNG_UP }
+pub fn stopped_call_refusal(call: hagel.Call) -> hagel.Refusal {
+    if call.is_past_work_deadline() { return hagel.Refusal.new("the recording took more than $MAX_WORK_SECONDS seconds to transcribe here. Split it, or check that the language is the one spoken.", "file") }
+    hagel.caller_hung_up("file")
 }
 
 pub layer Transcriptions(engine: Engine, vad: tinyasr.vad.Vad, codes: Vec<str>, pieces_at_once: u64, guesser: LanguageGuesser, ffmpeg_path: str): hagel.CallHandler needs { std.tasks.Tasks, hagel.Decoder } {
-    fn answer(model: [u8], _path: str, req: http.Request, call: hagel.Call) -> hagel.CallResult {
-        tinyasr.transcribe_call(engine, model, vad, codes, pieces_at_once, call, req.header("content-type") ?? "", req.body_bytes(), guesser, ffmpeg_path)
+    fn answer(model: [u8], _path: str, req: http.Request, call: hagel.Call, mut notes: hagel.CallNotes) -> hagel.CallAnswer fails { hagel.Refusal } {
+        tinyasr.transcribe_call(engine, model, vad, codes, pieces_at_once, call, req.header("content-type") ?? "", req.body_bytes(), guesser, mut notes, ffmpeg_path)?
     }
 }
 
-pub fn transcribe_call(engine: Engine, model: [u8], vad: tinyasr.vad.Vad, codes: Vec<str>, pieces_at_once: u64, call: hagel.Call, content_type: str, body: [u8], guesser: LanguageGuesser, ffmpeg_path: str = "") -> hagel.CallResult needs { std.tasks.Tasks, hagel.Decoder } {
-    if model.len() != engine.model_bytes {
-        let message = "the model file is not the one this server opened"
-        return hagel.CallResult { response: hagel.error_response(500, hagel.Refusal.new(message, "model")), logged_error: message }
-    }
-    let form = hagel.read_form(content_type, body) catch { refusal => return bad_request_result(refusal) }
-    let options = parse_options(form.fields, codes) catch { refusal => return bad_request_result(refusal) }
-    if !call.try_reserve_answer(MAX_ANSWER_BYTES) { return hagel.CallResult { response: hagel.overloaded_response("file") } }
-    if call.should_stop() { return stopped_call_result(call) }
+pub fn transcribe_call(engine: Engine, model: [u8], vad: tinyasr.vad.Vad, codes: Vec<str>, pieces_at_once: u64, call: hagel.Call, content_type: str, body: [u8], guesser: LanguageGuesser, mut notes: hagel.CallNotes, ffmpeg_path: str = "") -> hagel.CallAnswer needs { std.tasks.Tasks, hagel.Decoder } fails { hagel.Refusal } {
+    if model.len() != engine.model_bytes { fail hagel.Refusal.new("the model file is not the one this server opened", "model", 500) }
+    let form = hagel.read_form(content_type, body)?
+    let options = parse_options(form.fields, codes)?
+    if !call.try_reserve_answer(MAX_ANSWER_BYTES) { fail hagel.Refusal.overloaded("file") }
+    if call.should_stop() { fail stopped_call_refusal(call) }
     let wait_ms = std.u64.saturating_sub(MAX_LONG_CALL_WAIT_NS, call.waited_ns) / 1_000_000
     let samples = hagel.decode_sound(body[form.file_start..form.file_end], ffmpeg_path, MAX_RECORDING_SECONDS, MAX_EXPANDED_FLAC_BYTES, { => call.should_stop() }, wait_ms) catch {
-        hagel.NoRoomForFfmpeg {} => return hagel.CallResult { response: hagel.overloaded_response("file") }
-        hagel.DecodingStopped {} => return stopped_call_result(call)
-        hagel.SoundError { message } => return bad_request_result(hagel.Refusal.new(message, "file"))
+        hagel.NoRoomForFfmpeg {} => fail hagel.Refusal.overloaded("file")
+        hagel.DecodingStopped {} => fail stopped_call_refusal(call)
+        hagel.SoundError { message } => fail hagel.Refusal.new(message, "file")
     }
     let chances = voice_chances(vad, samples, call)
-    if call.should_stop() { return stopped_call_result(call) }
+    if call.should_stop() { fail stopped_call_refusal(call) }
     let language_source = "named"
     if options.language_code == "" {
         let (language_code, source) = guesser.choose_language_and_source(samples, chances)
@@ -145,18 +138,16 @@ pub fn transcribe_call(engine: Engine, model: [u8], vad: tinyasr.vad.Vad, codes:
         for word in heard { words.push(word.clone()) }
         if heard.len() > 0 && (count == 0 || tinyasr.text.ends_sentence(words[count - 1].text, language_rules)) { words[count].text = tinyasr.text.capitalized(words[count].text) }
     }
-    if call.should_stop() { return stopped_call_result(call) }
+    if call.should_stop() { fail stopped_call_refusal(call) }
     let seconds = samples.len().to_f64() / SAMPLES_PER_SECOND.to_f64()
     let unheard_spans = unheard_spans_in_seconds(words, speech, seconds)
-    let response = transcription_response(words, options, seconds, language_rules, unheard_spans)
-    if hagel.response_body_bytes(response) > MAX_ANSWER_BYTES {
-        return hagel.CallResult { response: hagel.error_response(413, hagel.Refusal.new("the answer exceeds $MAX_ANSWER_BYTES bytes. Split the recording.", "file")) }
-    }
+    let answer = transcription_answer(words, options, seconds, language_rules, unheard_spans)?
     let comma_led_log_json = ",\"seconds\":$seconds,\"language\":\"${options.language_code}\",\"language_source\":\"$language_source\""
     let unheard_seconds = total_seconds(unheard_spans)
     if unheard_seconds > 0.0 { comma_led_log_json.push(",\"unheard_seconds\":${round_to_milliseconds(unheard_seconds)}") }
     if options.unknown_fields.len() > 0 { comma_led_log_json.push(",\"unknown_fields\":${std.json.encode(options.unknown_fields.clone())}") }
-    hagel.CallResult { response: move response, counter_increments: [1, (samples.len() + SAMPLES_PER_SECOND - 1) / SAMPLES_PER_SECOND], comma_led_log_json }
+    notes = hagel.CallNotes { counter_increments: [1, (samples.len() + SAMPLES_PER_SECOND - 1) / SAMPLES_PER_SECOND], comma_led_log_json }
+    answer
 }
 
 pub fn configured_languages(setting: str, codes: Vec<str>) -> Vec<str> fails { hagel.Refusal } {

@@ -14,12 +14,11 @@ pub fn cue_time(seconds: f64, decimal_mark: str) -> str {
 /// At most three decimals, for show only: sums of times have tails such as 2.7600000000000002.
 pub fn round_to_milliseconds(seconds: f64) -> f64 { std.f64.round(seconds * 1000.0) / 1000.0 }
 
-priv fn json_reply(move text: str) -> http.Response {
-    http.Response.text(200, move text).with_content_type("application/json")
-}
-
-pub fn transcription_response(words: [Word], options: Options, duration: f64, lang: tinyasr.langs.Lang, gaps: [(f64, f64)] = []) -> http.Response {
-    response_in_format(words, options, duration, lang, gaps).with_header("Content-Language", options.language_code).with_header("X-Unheard-Seconds", "${round_to_milliseconds(total_seconds(gaps))}")
+pub fn transcription_answer(words: [Word], options: Options, duration: f64, lang: tinyasr.langs.Lang, gaps: [(f64, f64)] = []) -> hagel.CallAnswer fails { hagel.Refusal } {
+    let answer = answer_in_format(words, options, duration, lang, gaps)
+    if answer.body.len() > MAX_ANSWER_BYTES { fail hagel.Refusal.new("the answer exceeds $MAX_ANSWER_BYTES bytes. Split the recording.", "file", 413) }
+    answer.headers = [("Content-Language", options.language_code.clone()), ("X-Unheard-Seconds", "${round_to_milliseconds(total_seconds(gaps))}")]
+    answer
 }
 
 pub fn total_seconds(spans: [(f64, f64)]) -> f64 {
@@ -28,10 +27,10 @@ pub fn total_seconds(spans: [(f64, f64)]) -> f64 {
     seconds
 }
 
-priv fn response_in_format(words: [Word], options: Options, duration: f64, lang: tinyasr.langs.Lang, gaps: [(f64, f64)]) -> http.Response {
+priv fn answer_in_format(words: [Word], options: Options, duration: f64, lang: tinyasr.langs.Lang, gaps: [(f64, f64)]) -> hagel.CallAnswer {
     let (text, offsets) = finished_text(words, lang)
-    if options.format == "text" { return http.Response.text(200, text) }
-    if options.format == "json" { return json_reply("{\"text\":${std.json.encode(text)}}") }
+    if options.format == "text" { return hagel.CallAnswer { body: text, content_type: "text/plain" } }
+    if options.format == "json" { return hagel.CallAnswer { body: "{\"text\":${std.json.encode(text)}}" } }
     let verbose = options.format == "verbose_json"
     let srt = options.format == "srt"
     let decimal_mark = if srt { "," } else { "." }
@@ -62,7 +61,7 @@ priv fn response_in_format(words: [Word], options: Options, duration: f64, lang:
         id += 1
         first = next
     }
-    if !verbose { return http.Response.text(200, out).with_content_type(if srt { "application/x-subrip" } else { "text/vtt" }) }
+    if !verbose { return hagel.CallAnswer { body: move out, content_type: if srt { "application/x-subrip" } else { "text/vtt" } } }
     out.push("]")
     if options.word_times {
         out.push(",\"words\":[")
@@ -78,5 +77,5 @@ priv fn response_in_format(words: [Word], options: Options, duration: f64, lang:
         out.push("{\"start\":${round_to_milliseconds(gaps[cut].0)},\"end\":${round_to_milliseconds(gaps[cut].1)}}")
     }
     out.push("]}")
-    json_reply(move out)
+    hagel.CallAnswer { body: move out }
 }

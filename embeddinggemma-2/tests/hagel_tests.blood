@@ -57,7 +57,7 @@ test "an answer never takes more room than was set aside" {
         let tokenizer = open_tokenizer(model_file, model)
         let facts = CallFacts {}
         let reserved_bytes = 0u64
-        let response = answer(model_file, model, tokenizer, std.bytes.of_str("{\"input\":[\"a\",\"b\",\"c\",\"d\",\"e\"]}"), mut facts, { bytes => { reserved_bytes = bytes; true } }, { => false })
+        let response = respond(model_file, model, tokenizer, std.bytes.of_str("{\"input\":[\"a\",\"b\",\"c\",\"d\",\"e\"]}"), mut facts, { bytes => { reserved_bytes = bytes; true } }, { => false })
         assert response.status == 200 && hagel.response_body_bytes(response) <= reserved_bytes
         assert facts.answer_capacity_bytes >= reserved_bytes && facts.answer_capacity_bytes < reserved_bytes + hagel.PAGE_BYTES
     }
@@ -78,9 +78,9 @@ test "a request gets one embedding per text, in order and in the size asked for"
         let model = hagel.open_model(model_file)?
         let tokenizer = open_tokenizer(model_file, model)
         let facts = CallFacts {}
-        let response = answer(model_file, model, tokenizer, std.bytes.of_str(r#"{"model":"embeddinggemma-2","input":["hello world",[2,23391,1902,1]],"dimensions":256}"#), mut facts, { _ => true }, { => false })
+        let response = respond(model_file, model, tokenizer, std.bytes.of_str(r#"{"model":"embeddinggemma-2","input":["hello world",[2,23391,1902,1]],"dimensions":256}"#), mut facts, { _ => true }, { => false })
         assert response.status == 200
-        assert facts.text_count == 2 && facts.picture_count == 0 && facts.total_tokens == 8 && facts.longest_input_tokens == 4 && facts.dimensions == 256 && facts.refusal_message == ""
+        assert facts.text_count == 2 && facts.picture_count == 0 && facts.total_tokens == 8 && facts.longest_input_tokens == 4 && facts.dimensions == 256
         let reply = std.json.decode<EmbeddingReply>(match response.body { .Text(json) => json.clone(), _ => "" })?
         assert reply.data.len() == 2 && reply.usage.prompt_tokens == 8
         assert reply.data[1].index == 1 && reply.data[0].embedding.len() == 256
@@ -100,8 +100,8 @@ test "a call logs at most three unknown field names without changing its answer"
         let odd_fields = r#""dimesions":256,"$long\u00e5":true,"odd\u0020field":{"secret":1},"fourth":null"#
         let odd_fields = odd_fields.replace(r#"$long"#, long_name)
         let odd_call = "${plain_call[0..plain_call.len() - 1]},$odd_fields}"
-        let plain_answer = answer(model_file, model, tokenizer, plain_call, mut facts_of_plain_call, { _ => true }, { => false })
-        let odd_answer = answer(model_file, model, tokenizer, odd_call, mut facts_of_odd_call, { _ => true }, { => false })
+        let plain_answer = respond(model_file, model, tokenizer, plain_call, mut facts_of_plain_call, { _ => true }, { => false })
+        let odd_answer = respond(model_file, model, tokenizer, odd_call, mut facts_of_odd_call, { _ => true }, { => false })
         assert plain_answer.status == 200 && odd_answer.status == 200
         assert plain_answer.body is .Text(plain_json) && odd_answer.body is .Text(odd_json) && plain_json == odd_json
         assert !facts_of_plain_call.comma_led_log_json().contains("unknown_fields")
@@ -117,8 +117,8 @@ test "a bad request is refused and never stops the program" {
         let broken_bodies = ["", "[]", "{}", "{\"input\":", "{\"input\":7}", "{\"input\":\"\"}", "{\"input\":[]}", "{\"input\":[\"a\",1]}", "{\"input\":[[]]}", "{\"input\":[262144]}", "{\"input\":[-1]}", "{\"input\":\"a\",\"dimensions\":100}", "{\"input\":\"a\",\"encoding_format\":\"x\"}"]
         for body in broken_bodies {
             let facts = CallFacts {}
-            assert answer(model_file, model, tokenizer, std.bytes.of_str(body), mut facts, { _ => true }, { => false }).status == 400
-            assert facts.refusal_message.len() > 0
+            let response = respond(model_file, model, tokenizer, std.bytes.of_str(body), mut facts, { _ => true }, { => false })
+            assert response.status == 400 && refusal_message_of(response).len() > 0
         }
     }
 }
@@ -130,15 +130,15 @@ test "images, audio and video are refused with a clear message" {
         let tokenizer = open_tokenizer(model_file, model)
         for input in [r#"[{"type":"image_url","image_url":{"url":"data:image/png;base64,AA"}}]"#, r#"{"type":"input_audio"}"#, r#""data:image/png;base64,AA""#, r#"["a","data:audio/wav;base64,AA"]"#, r#""data:video/mp4;base64,AA""#, r#""DATA:Image/PNG;base64,AA""#] {
             let facts = CallFacts {}
-            assert answer(model_file, model, tokenizer, std.bytes.of_str("{\"input\":$input}"), mut facts, { _ => true }, { => false }).status == 400
-            assert facts.refusal_message == ONLY_TEXT_TAKEN
+            let response = respond(model_file, model, tokenizer, std.bytes.of_str("{\"input\":$input}"), mut facts, { _ => true }, { => false })
+            assert response.status == 400 && refusal_message_of(response) == ONLY_TEXT_TAKEN
         }
         let facts = CallFacts {}
-        assert answer(model_file, model, tokenizer, r#"{"input":"data:application/pdf;base64,AA"}"#, mut facts, { _ => true }, { => false }).status == 400
-        assert facts.refusal_message == ONLY_TEXT_TAKEN
+        let response = respond(model_file, model, tokenizer, r#"{"input":"data:application/pdf;base64,AA"}"#, mut facts, { _ => true }, { => false })
+        assert response.status == 400 && refusal_message_of(response) == ONLY_TEXT_TAKEN
         for input in ["https://example.org/cat.png", "Data: 3 of 4", "data:", "ååååååååååå", "日日日日日日日日"] {
             let facts = CallFacts {}
-            assert answer(model_file, model, tokenizer, std.bytes.of_str("{\"input\":\"$input\"}"), mut facts, { _ => true }, { => false }).status == 200
+            assert respond(model_file, model, tokenizer, std.bytes.of_str("{\"input\":\"$input\"}"), mut facts, { _ => true }, { => false }).status == 200
         }
     }
 }
@@ -150,12 +150,12 @@ test "token numbers must begin and end as the model's own do" {
         let tokenizer = open_tokenizer(model_file, model)
         for input in ["[15339,1917]", "[2,23391,1902]", "[23391,1902,1]", "[2,1]", "[[2,1]]", "[[2,23391,1902,1],[15339,1917]]"] {
             let facts = CallFacts {}
-            assert answer(model_file, model, tokenizer, std.bytes.of_str("{\"input\":$input}"), mut facts, { _ => true }, { => false }).status == 400
-            assert facts.refusal_message.contains("send the text itself")
+            let response = respond(model_file, model, tokenizer, std.bytes.of_str("{\"input\":$input}"), mut facts, { _ => true }, { => false })
+            assert response.status == 400 && refusal_message_of(response).contains("send the text itself")
         }
         for input in ["[2,23391,1902,1]", "[[2,23391,1902,1]]"] {
             let facts = CallFacts {}
-            assert answer(model_file, model, tokenizer, std.bytes.of_str("{\"input\":$input}"), mut facts, { _ => true }, { => false }).status == 200
+            assert respond(model_file, model, tokenizer, std.bytes.of_str("{\"input\":$input}"), mut facts, { _ => true }, { => false }).status == 200
             assert facts.total_tokens == 4
         }
     }
@@ -178,6 +178,19 @@ fn picture_part(file: [u8]) -> str {
 
 fn url_part(url: str) -> str { "{\"type\":\"image_url\",\"image_url\":{\"url\":\"$url\"}}" }
 
+fn respond(model_file: [u8], model: hagel.Model, tokenizer: Tokenizer, body: [u8], mut facts: CallFacts, try_reserve_answer: u64 -> bool, should_stop: () -> bool, ffmpeg_path: str = "", addresses_allowed: bool = false) -> http.Response needs { std.tasks.Tasks, hagel.Decoder, LocalHost, hagel.MediaSource } {
+    match move (try answer(model_file, model, tokenizer, body, mut facts, try_reserve_answer, should_stop, ffmpeg_path, addresses_allowed)) {
+        .Ok(answer) => hagel.CallAnswer.into_response(move answer)
+        .Err(refusal) => refusal.to_response()
+    }
+}
+
+fn refusal_message_of(response: http.Response) -> str {
+    let .Text(json) = response.body else { return "" }
+    let reply = std.json.decode<hagel.OpenAiErrorBody>(json) catch { std.json.Bad { .. } => return "" }
+    reply.error.message
+}
+
 fn text_part(text: str) -> str { "{\"type\":\"text\",\"text\":\"$text\"}" }
 
 fn message(parts: Vec<str>) -> str { "{\"input\":[{\"role\":\"user\",\"content\":[${std.text.join(parts, ",")}]}]}" }
@@ -192,7 +205,7 @@ fn similarity_to_google(picture_index: u64, expected_tokens: u64) -> f32 needs {
     let has_words = known_pictures[picture_index].before.len() > 0
     if has_words { parts = [text_part(known_pictures[picture_index].before), parts[0].clone(), text_part(known_pictures[picture_index].after)] }
     let facts = CallFacts {}
-    let response = answer(model_file, model, tokenizer, std.bytes.of_str(message(parts)), mut facts, { _ => true }, { => false })
+    let response = respond(model_file, model, tokenizer, std.bytes.of_str(message(parts)), mut facts, { _ => true }, { => false })
     assert response.status == 200 && facts.picture_count == 1 && facts.text_count == if has_words { 1 } else { 0 }
     let reply = std.json.decode<EmbeddingReply>(match response.body { .Text(json) => json.clone(), _ => "" })?
     assert reply.data.len() == 1 && reply.usage.prompt_tokens == expected_tokens
@@ -305,10 +318,10 @@ test "what is wrong with a message is said, and a plain text still works" {
         ]
         for (body, expected_words) in cases {
             let facts = CallFacts {}
-            let response = answer(model_file, model, tokenizer, std.bytes.of_str(body), mut facts, { _ => true }, { => false })
+            let response = respond(model_file, model, tokenizer, std.bytes.of_str(body), mut facts, { _ => true }, { => false })
             assert response.status == 400
-            if !facts.refusal_message.contains(expected_words) { std.sys.Stdio.eprintln("wanted: $expected_words, got: ${facts.refusal_message}") }
-            assert facts.refusal_message.contains(expected_words)
+            if !refusal_message_of(response).contains(expected_words) { std.sys.Stdio.eprintln("wanted: $expected_words, got: ${refusal_message_of(response)}") }
+            assert refusal_message_of(response).contains(expected_words)
             assert facts.total_tokens == 0
         }
         for known in known_texts()?.slice(0, 2) {
@@ -316,7 +329,7 @@ test "what is wrong with a message is said, and a plain text still works" {
         }
         let words_without_role = "{\"input\":[{\"content\":[${text_part("hello world")}]}]}"
         let facts = CallFacts {}
-        assert answer(model_file, model, tokenizer, std.bytes.of_str(words_without_role), mut facts, { _ => true }, { => false }).status == 200
+        assert respond(model_file, model, tokenizer, std.bytes.of_str(words_without_role), mut facts, { _ => true }, { => false }).status == 200
         assert facts.total_tokens == 4 && facts.picture_count == 0 && facts.text_count == 1
     }
 }
@@ -463,7 +476,7 @@ test "another model's name is refused, and no name is fine" {
         let tokenizer = open_tokenizer(model_file, model)
         for (body, status) in [(r#"{"input":"a"}"#, 200u16), (r#"{"model":"embeddinggemma-2","input":"a"}"#, 200u16), (r#"{"model":"embeddinggemma","input":"a"}"#, 404u16)] {
             let facts = CallFacts {}
-            assert answer(model_file, model, tokenizer, std.bytes.of_str(body), mut facts, { _ => true }, { => false }).status == status
+            assert respond(model_file, model, tokenizer, std.bytes.of_str(body), mut facts, { _ => true }, { => false }).status == status
         }
     }
 }
@@ -499,8 +512,8 @@ test "each limit on what a call may hold is where it is said to be" {
             ("\"${"a ".repeat(8300)}\"", 400u16, "longer than 8192 tokens"),
         ] {
             let facts = CallFacts {}
-            let answered_status = answer(model_file, model, tokenizer, std.bytes.of_str("{\"input\":$input}"), mut facts, { _ => no_room_so_accepted_calls_get_503 }, { => false }).status
-            assert "$answered_status ${facts.refusal_message}".starts_with("$status") && facts.refusal_message.contains(expected_words)
+            let response = respond(model_file, model, tokenizer, std.bytes.of_str("{\"input\":$input}"), mut facts, { _ => no_room_so_accepted_calls_get_503 }, { => false })
+            assert response.status == status && refusal_message_of(response).contains(expected_words)
         }
     }
 }
@@ -546,4 +559,34 @@ test "the program asks for just the tensors the model files hold, and names one 
         assert (try model.require_tensors(names)) is .Err(hagel.MissingTensor { name }) && name == removed.name
         model.require_tensors(needed_tensor_names(false))?
     }
+}
+
+fn answer_on_worker(free_maps: std.sync.Mutex<Vec<std.ReadMap>>, model_bytes: u64, meters: hagel.Meters, traffic_lock: std.sync.Mutex<hagel.Traffic>, mut request: http.Request) needs { hagel.CallHandler, std.sys.Clock, std.sys.Stdio } {
+    provide { hagel.AnswerOnWorker(free_maps, 0, model_bytes, [], meters, traffic_lock) } { let _ = http.WorkerHandler.handle(http.RequestMeta {}, mut request, .Buffered) }
+}
+
+test "a call refused for lack of room is logged with the reason" {
+    provide { VideoDecoder, std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Stdio.Capture } {
+        let fd = std.sys.Fs.open(MODEL, .Read)?
+        defer std.sys.close_quiet(move fd)
+        let model_file = std.sys.Fs.read(MODEL)?
+        let model = hagel.open_model(model_file)?
+        let tokenizer = open_tokenizer(model_file, model)
+        let free_maps = std.sync.Mutex.new(hagel.open_map_for_each_worker(fd, 1)?)
+        defer hagel.close_maps(std.sync.Mutex.into_inner(move free_maps))
+        let config = program_config(false, LIMITS)
+        let meters = hagel.Meters.new(1, config)?
+        defer hagel.Meters.close(move meters)
+        let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: hagel.Limits { max_all_answers_bytes: 0, small_call_extra_bytes: 0, ..config.limits }, all_calls_bytes: hagel.PAGE_BYTES })
+        defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
+        let body = b"{\"input\":\"a\"}"
+        let head = "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: ${body.len()}\r\n\r\n"
+        let received = std.bytes.Bytes.new()
+        received.push_str(head)
+        received.push_bytes(body)
+        let request = http.Request { head: http.parse_head(received.view_of(), head.len())?, body_span: std.bytes.Span { off: head.len().to_u32(), len: body.len().to_u32() }, rx: move received }
+        provide { tls.Disabled, EmbeddingHandler(model, tokenizer, "", "", -1, hagel.FetchConfig {}) } { answer_on_worker(free_maps, model_file.len(), meters, traffic_lock, mut request) }
+        let log = std.sys.Stdio.Capture.stdout_text()?
+        assert log.contains("\"status\":503,") && log.contains("\"error\":\"hagel has as much to do as it can hold: try again in a second\",\"texts\":1,")
+    } }
 }

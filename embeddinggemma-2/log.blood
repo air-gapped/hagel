@@ -26,11 +26,11 @@ pub fn program_config(takes_media: bool, limits: hagel.Limits, ffmpeg: str = "")
 pub struct CallFacts {
     text_count: u64 = 0, picture_count: u64 = 0, sound_count: u64 = 0, film_frame_count: u64 = 0,
     total_tokens: u64 = 0, longest_input_tokens: u64 = 0, dimensions: u64 = 0, as_base64: bool = false,
-    refusal_message: str = "", unknown_fields: str = "", answer_capacity_bytes: u64 = 0
+    has_work_to_log: bool = false, unknown_fields: str = "", answer_capacity_bytes: u64 = 0
 }
 
 pub fn CallFacts.comma_led_log_json(facts: CallFacts) -> str {
-    if !facts.refusal_message.is_empty() { return facts.unknown_fields.clone() }
+    if !facts.has_work_to_log { return facts.unknown_fields.clone() }
     let line = hagel.LogLine { json: "" }
     line.add_number("texts", facts.text_count)
     if facts.picture_count > 0 { line.add_number("pictures", facts.picture_count) }

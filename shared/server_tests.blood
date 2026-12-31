@@ -5,10 +5,9 @@ priv layer EveryCallIsShort: CallClassifier {
 }
 
 priv layer WaitAtGate(gate: std.sync.Channel<u8>): CallHandler {
-    fn answer(_model: [u8], _path: str, request: http.Request, _call: Call) -> CallResult {
+    fn answer(_model: [u8], _path: str, request: http.Request, _call: Call, mut _notes: CallNotes) -> CallAnswer fails { Refusal } {
         if request.body_bytes() == b"x" { let _ = gate.recv() ?? 0 }
-        if request.body_bytes() == b"y" { return CallResult { response: http.Response.text(200, "a".repeat(4096)) } }
-        CallResult { response: http.Response.text(200, "ok\n") }
+        CallAnswer { body: if request.body_bytes() == b"y" { "a".repeat(4096) } else { "ok\n" } }
     }
 }
 
@@ -95,7 +94,7 @@ priv fn check_short_queue(refuse: bool) needs { std.sys.Host, std.os.Libc, Linge
             assert traffic_lock.with({ mut traffic => traffic.all_calls_bytes == 0 && traffic.accepted_calls.len() == 0 && traffic.waiting_calls.len() == 0 })
             if refuse {
                 assert two.starts_with("HTTP/1.1 503 ") && two.contains("\r\nRetry-After: 1\r\n")
-                let .Text(body) = overloaded_response("documents").body else { assert false; return }
+                let .Text(body) = Refusal.overloaded("documents").to_response().body else { assert false; return }
                 assert two.ends_with("\r\n\r\n$body")
                 assert meters.prometheus_text(0).contains("hagel_requests_total{path=\"/call\",status=\"503\"} 1\n")
                 let log = std.sys.Stdio.Capture.stdout_text()?
@@ -117,9 +116,9 @@ test "a program can name its request field when the pool refuses a call" {
 }
 
 priv layer ReportFdOfEachCall(fds: std.sync.Channel<i32>): CallHandler {
-    fn answer(_model: [u8], _path: str, _request: http.Request, call: Call) -> CallResult {
+    fn answer(_model: [u8], _path: str, _request: http.Request, call: Call, mut _notes: CallNotes) -> CallAnswer fails { Refusal } {
         let _ = fds.send(call.traffic_lock.with({ mut traffic => traffic.fd_of_accepted_call(call.conn) }))
-        CallResult { response: http.Response.text(200, "ok\n") }
+        CallAnswer { body: "ok\n" }
     }
 }
 
@@ -230,10 +229,11 @@ test "each call is booked on its own connection, also the second in a packet and
 }
 
 priv layer RefuseWithReason: CallHandler needs { std.sys.Clock } {
-    fn answer(_model: [u8], _path: str, request: http.Request, _call: Call) -> CallResult {
+    fn answer(_model: [u8], _path: str, request: http.Request, _call: Call, mut notes: CallNotes) -> CallAnswer fails { Refusal } {
         std.sys.Clock.sleep(std.time.Duration { ns: 30_000_000 })
         let (status, reason) = if request.body_bytes() == b"x" { (503u16, "no room to fetch media") } else { (413u16, "the answer is too large") }
-        CallResult { response: error_response(status, Refusal.new(reason, "input")), counter_increments: [5], comma_led_log_json: ",\"seconds\":7", logged_error: reason }
+        notes = CallNotes { counter_increments: [5], comma_led_log_json: ",\"seconds\":7" }
+        fail Refusal.new(reason, "input", status)
     }
 }
 
@@ -285,7 +285,7 @@ test "a refusal by the worker is logged and counted once, with its reason and it
             }
             let answers = std.tasks.Task.join_ok(move caller)?
             assert served
-            assert answers[0].starts_with("HTTP/1.1 503 ") && answers[1].starts_with("HTTP/1.1 413 ") && answers[2].starts_with("HTTP/1.1 413 ")
+            assert answers[0].starts_with("HTTP/1.1 503 ") && answers[0].contains("\r\nRetry-After: 1\r\n") && answers[1].starts_with("HTTP/1.1 413 ") && answers[2].starts_with("HTTP/1.1 413 ")
         }
         let log = std.sys.Stdio.Capture.stdout_text()?
         let metrics_text = meters.prometheus_text(0)
@@ -301,4 +301,31 @@ test "a refusal by the worker is logged and counted once, with its reason and it
         assert metrics_text.contains("hagel_queue_seconds_count 2\n")
         assert traffic_lock.with({ mut traffic => traffic.already_logged_refusals.is_empty() })
     } }
+}
+
+priv fn answer_on_worker(free_maps: std.sync.Mutex<Vec<std.ReadMap>>, meters: Meters, traffic_lock: std.sync.Mutex<Traffic>, mut request: http.Request) needs { CallHandler, std.sys.Clock, std.sys.Stdio } {
+    provide { AnswerOnWorker(free_maps, 0, 1, [], meters, traffic_lock) } { let _ = http.WorkerHandler.handle(http.RequestMeta {}, mut request, .Buffered) }
+}
+
+test "a call without a free copy of the model is logged with the reason" {
+    provide { std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        let config = queue_test_config(Limits {
+            max_body_bytes: 1, max_all_calls_bytes: 1, small_call_extra_bytes: 0, max_all_answers_bytes: 1,
+            call_stall_timeout_ms: 1, call_arrival_timeout_ms: 1, answer_read_timeout_ns: 1, answer_stall_timeout_ns: 1,
+            max_short_call_wait_ns: 1, max_long_call_wait_ns: 1, max_media_call_wait_ns: 1,
+            queue_places: 1, short_call_extra_places: 1, max_connections: 1, refused_caller_keep_open_ns: 1
+        })
+        let meters = Meters.new(1, config)?
+        defer Meters.close(move meters)
+        let traffic_lock = std.sync.Mutex.new(Traffic { limits: config.limits.clone(), all_calls_bytes: PAGE_BYTES })
+        defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
+        let no_maps = std.sync.Mutex.new(Vec.new_linear<std.ReadMap>())
+        defer close_maps(std.sync.Mutex.into_inner(move no_maps))
+        let head = "POST / HTTP/1.1\r\nHost: x\r\n\r\n"
+        let received = std.bytes.Bytes.new()
+        received.push_str(head)
+        let request = http.Request { head: http.parse_head(received.view_of(), head.len())?, body_span: std.bytes.Span { off: head.len().to_u32(), len: 0 }, rx: move received }
+        provide { RefuseWithReason } { answer_on_worker(no_maps, meters, traffic_lock, mut request) }
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("\"error\":\"hagel has as much to do as it can hold: try again in a second\"")
+    }
 }

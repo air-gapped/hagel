@@ -57,10 +57,10 @@ priv layer WatchedPoll(watch: std.sync.Mutex<SocketWatch>): std.sys.Poll needs {
 }
 
 priv layer EchoWork: CallHandler {
-    fn answer(_model: [u8], _path: str, req: http.Request, _call: Call) -> CallResult {
+    fn answer(_model: [u8], _path: str, req: http.Request, _call: Call, mut _notes: CallNotes) -> CallAnswer fails { Refusal } {
         let said = std.bytes.Bytes.new()
         said.push_bytes(req.body_bytes())
-        CallResult { response: http.Response.text(200, if req.body_bytes() == b"much" { "a".repeat(LONG_ANSWER_BYTES) } else { said.to_str() ?? "" }) }
+        CallAnswer { body: if req.body_bytes() == b"much" { "a".repeat(LONG_ANSWER_BYTES) } else { said.to_str() ?? "" } }
     }
 }
 

@@ -381,42 +381,33 @@ priv fn is_known_field(field: std.json.Field) -> bool {
     field.key_eq("input") || field.key_eq("model") || field.key_eq("dimensions") || field.key_eq("encoding_format") || field.key_eq("user") || field.key_eq("messages")
 }
 
-pub fn answer(model_file: [u8], model: hagel.Model, tokenizer: Tokenizer, body: [u8], mut facts: CallFacts, try_reserve_answer: u64 -> bool, should_stop: () -> bool, ffmpeg_path: str = "", addresses_allowed: bool = false) -> http.Response needs { std.tasks.Tasks, hagel.Decoder, LocalHost, hagel.MediaSource } {
+pub fn answer(model_file: [u8], model: hagel.Model, tokenizer: Tokenizer, body: [u8], mut facts: CallFacts, try_reserve_answer: u64 -> bool, should_stop: () -> bool, ffmpeg_path: str = "", addresses_allowed: bool = false) -> hagel.CallAnswer needs { std.tasks.Tasks, hagel.Decoder, LocalHost, hagel.MediaSource } fails { hagel.Refusal } {
     facts.unknown_fields = hagel.unknown_fields_for_log(body, { field => is_known_field(field) })
-    let request = try { read_request(model_file, model, tokenizer, body, should_stop, ffmpeg_path, try_reserve_answer, addresses_allowed)? } catch {
-        hagel.NoRoomForFfmpeg {} => return hagel.overloaded_response()
-        hagel.MediaError { status, message, param } => {
-            facts.refusal_message = message.clone()
-            return hagel.error_response(status, hagel.Refusal.new(message, param))
-        }
-        hagel.Refusal { message, param, status } => {
-            facts.refusal_message = message.clone()
-            return hagel.error_response(status, hagel.Refusal.new(message, param))
-        }
-        std.json.Bad { .. } => {
-            facts.refusal_message = "the body is not the JSON this call takes"
-            return hagel.error_response(400, hagel.Refusal.new(facts.refusal_message, "body"))
-        }
+    let request = read_request(model_file, model, tokenizer, body, should_stop, ffmpeg_path, try_reserve_answer, addresses_allowed) catch {
+        hagel.NoRoomForFfmpeg {} => fail hagel.Refusal.overloaded()
+        hagel.MediaError { status, message, param } => fail hagel.Refusal.new(message, param, status)
+        std.json.Bad { .. } => fail hagel.Refusal.new("the body is not the JSON this call takes", "body")
+        _ => ?
     }
     facts.record_request(request)
     let answer_bytes = max_answer_bytes(request.inputs.len(), request.dimensions, request.as_base64)
     let film_reserved_the_answer = request.total_film_decode_pixels > 0
-    if !film_reserved_the_answer && !try_reserve_answer(answer_bytes) { return hagel.overloaded_response() }
+    if !film_reserved_the_answer && !try_reserve_answer(answer_bytes) { fail hagel.Refusal.overloaded() }
     let json = std.text.Builder.with_capacity(answer_bytes)
     json.push_str("{\"object\":\"list\",\"data\":[")
     let has_media = !request.pictures.is_empty() || request.sound is .Some(_)
     for i in 0..request.inputs.len() {
         let embedding_or_stopped = if !has_media { embed_unless_stopped(model_file, model, request.inputs[i], should_stop) } else {
             embed_with_media_unless_stopped(model_file, model, request.inputs[i], std.mem.replace(mut request.pictures, []), std.mem.replace(mut request.sound, .None), should_stop) catch {
-                hagel.Refusal { message, param, status } => {
-                    facts = CallFacts { refusal_message: message.clone(), unknown_fields: facts.unknown_fields.clone() }
-                    return hagel.error_response(status, hagel.Refusal.new(message, param))
+                refusal => {
+                    facts = CallFacts { unknown_fields: facts.unknown_fields.clone() }
+                    fail refusal
                 }
             }
         }
         let .Some(embedding) = embedding_or_stopped else {
-            facts.refusal_message = hagel.CALLER_HUNG_UP
-            return hagel.error_response(hagel.CALLER_HUNG_UP_STATUS, hagel.caller_hung_up())
+            facts.has_work_to_log = false
+            fail hagel.caller_hung_up()
         }
         if i > 0 { json.push_str(",") }
         json.push_str("{\"object\":\"embedding\",\"index\":$i,\"embedding\":")
@@ -425,10 +416,11 @@ pub fn answer(model_file: [u8], model: hagel.Model, tokenizer: Tokenizer, body: 
     }
     json.push_str("],\"model\":\"$NAME\",\"usage\":{\"prompt_tokens\":${facts.total_tokens},\"total_tokens\":${facts.total_tokens}}}")
     facts.answer_capacity_bytes = json.capacity()
-    http.Response.text(200, json.finish()).with_content_type("application/json")
+    hagel.CallAnswer { body: json.finish() }
 }
 
 priv fn CallFacts.record_request(mut facts: CallFacts, request: EmbeddingRequest) {
+    facts.has_work_to_log = true
     facts.text_count = request.text_count()
     facts.picture_count = request.pictures.count({ picture => picture.token_budget == PICTURE_TOKEN_BUDGET })
     facts.sound_count = if request.sound is .Some(_) { 1 } else { 0 }
@@ -459,11 +451,11 @@ priv fn push_embedding_at_unit_length(mut json: std.text.Builder, values: [f32],
     json.push_str("]")
 }
 
-priv fn answer_allowing_addresses(model_file: [u8], model: hagel.Model, tokenizer: Tokenizer, http_request: http.Request, call: hagel.Call, mut facts: CallFacts, ffmpeg_path: str, fetch_config: hagel.FetchConfig, media_root: str, media_folder_fd: i32, traffic_lock: std.sync.Mutex<hagel.Traffic>, calls_fetching: std.sync.Mutex<u64>) -> http.Response needs { std.tasks.Tasks, hagel.Decoder, LocalHost, hagel.LocalIO, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
+priv fn answer_allowing_addresses(model_file: [u8], model: hagel.Model, tokenizer: Tokenizer, http_request: http.Request, call: hagel.Call, mut facts: CallFacts, ffmpeg_path: str, fetch_config: hagel.FetchConfig, media_root: str, media_folder_fd: i32, traffic_lock: std.sync.Mutex<hagel.Traffic>, calls_fetching: std.sync.Mutex<u64>) -> hagel.CallAnswer needs { std.tasks.Tasks, hagel.Decoder, LocalHost, hagel.LocalIO, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { hagel.Refusal } {
     provide { hagel.MediaSource.Fetch(fetch_config, traffic_lock, calls_fetching) } {
         provide { hagel.MediaSource.Local(media_root, media_folder_fd, traffic_lock) } {
             let addresses_allowed = true
-            answer(model_file, model, tokenizer, http_request.body_bytes(), mut facts, { bytes => call.try_reserve_answer(bytes) }, { => call.should_stop() }, ffmpeg_path, addresses_allowed)
+            answer(model_file, model, tokenizer, http_request.body_bytes(), mut facts, { bytes => call.try_reserve_answer(bytes) }, { => call.should_stop() }, ffmpeg_path, addresses_allowed)?
         }
     }
 }
@@ -475,14 +467,15 @@ priv fn drop_counter(move counter: std.sync.Mutex<u64>) { let _ = std.sync.Mutex
 pub layer EmbeddingHandler(model: hagel.Model, tokenizer: Tokenizer, ffmpeg_path: str, media_root: str, media_folder_fd: i32, fetch_config: hagel.FetchConfig): hagel.CallHandler needs { std.tasks.Tasks, hagel.Decoder, LocalHost, hagel.LocalIO, hagel.MediaSource, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
     let calls_fetching: std.sync.Mutex<u64> = std.sync.Mutex.new(0u64)
     defer drop_counter(move calls_fetching)
-    fn answer(model_file: [u8], _path: str, req: http.Request, call: hagel.Call) -> hagel.CallResult {
+    fn answer(model_file: [u8], _path: str, req: http.Request, call: hagel.Call, mut notes: hagel.CallNotes) -> hagel.CallAnswer fails { hagel.Refusal } {
         let facts = CallFacts {}
-        let response = if media_folder_fd < 0 && fetch_config.allowed_hosts == "" {
-            embeddinggemma_2.answer(model_file, model, tokenizer, req.body_bytes(), mut facts, { bytes => call.try_reserve_answer(bytes) }, { => call.should_stop() }, ffmpeg_path)
+        let answer_or_refusal = if media_folder_fd < 0 && fetch_config.allowed_hosts == "" {
+            try embeddinggemma_2.answer(model_file, model, tokenizer, req.body_bytes(), mut facts, { bytes => call.try_reserve_answer(bytes) }, { => call.should_stop() }, ffmpeg_path)
         } else {
-            answer_allowing_addresses(model_file, model, tokenizer, req, call, mut facts, ffmpeg_path, fetch_config, media_root, media_folder_fd, call.shared_traffic_lock(), calls_fetching)
+            try answer_allowing_addresses(model_file, model, tokenizer, req, call, mut facts, ffmpeg_path, fetch_config, media_root, media_folder_fd, call.shared_traffic_lock(), calls_fetching)
         }
-        hagel.CallResult { response: move response, counter_increments: [facts.total_tokens, facts.text_count, facts.picture_count], comma_led_log_json: facts.comma_led_log_json(), logged_error: facts.refusal_message.clone() }
+        notes = hagel.CallNotes { counter_increments: [facts.total_tokens, facts.text_count, facts.picture_count], comma_led_log_json: facts.comma_led_log_json() }
+        answer_or_refusal?
     }
 }
 

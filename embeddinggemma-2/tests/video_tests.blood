@@ -140,7 +140,7 @@ test "video frames do not spend the still-picture allowance" {
         let parts = Vec.filled(8, move still)
         parts.push(test_video("$TEST_VIDEO_URL${frame_as_base64("tiny-frame-0.jpg")?}"))
         let facts = CallFacts {}
-        let reply = answer(model_file, model, tokenizer, message(parts), mut facts, { _ => false }, { => false })
+        let reply = respond(model_file, model, tokenizer, message(parts), mut facts, { _ => false }, { => false })
         assert reply.status == 503 && facts.picture_count == 8 && facts.text_count == 0
     }
 }

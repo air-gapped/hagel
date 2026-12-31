@@ -127,9 +127,9 @@ fn compare_film_by_address_and_inline(traffic_lock: std.sync.Mutex<hagel.Traffic
     let linked = test_video("file://$root/short.mp4")
     let call_facts = CallFacts {}
     provide { hagel.MediaSource.Local(root, folder, traffic_lock) } {
-        let inline_response = answer(model_file, model, tokenizer, message([inline]), mut call_facts, { _ => true }, { => false }, ffmpeg_path)
+        let inline_response = respond(model_file, model, tokenizer, message([inline]), mut call_facts, { _ => true }, { => false }, ffmpeg_path)
         call_facts = CallFacts {}
-        let linked_response = answer(model_file, model, tokenizer, message([linked]), mut call_facts, { _ => true }, { => false }, ffmpeg_path, true)
+        let linked_response = respond(model_file, model, tokenizer, message([linked]), mut call_facts, { _ => true }, { => false }, ffmpeg_path, true)
         assert inline_response.status == 200 && linked_response.status == 200
         assert inline_response.body is .Text(inline_text) && linked_response.body is .Text(linked_text) && inline_text == linked_text
     }

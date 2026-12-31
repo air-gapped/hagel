@@ -8,8 +8,10 @@ priv struct OpenAiError { pub message: str, pub type: str, param: str, code: Opt
 @derive(std.Json)
 pub struct OpenAiErrorBody { pub error: OpenAiError }
 
-pub fn error_response(status: u16, refusal: Refusal) -> http.Response {
-    http.Response.json(status, OpenAiErrorBody { error: OpenAiError { message: refusal.message.clone(), type: if status < 500 { "invalid_request_error" } else { "server_error" }, param: refusal.param.clone(), code: .None } })
+pub fn Refusal.to_response(refusal: Refusal) -> http.Response {
+    let Refusal { message, param, status } = refusal.clone()
+    let response = http.Response.json(status, OpenAiErrorBody { error: OpenAiError { message, type: if status < 500 { "invalid_request_error" } else { "server_error" }, param, code: .None } })
+    if status == 503 { response.with_header("Retry-After", "1") } else { response }
 }
 
 pub fn Refusal.new(message: str, param: str, status: u16 = 400) -> Refusal { Refusal { message: message.clone(), param: param.clone(), status } }
@@ -42,7 +44,16 @@ pub struct ProgramConfig {
     pub max_answer_bytes: u64
 }
 
-pub struct CallResult { pub response: http.Response, pub counter_increments: Vec<u64> = [], pub comma_led_log_json: str = "", pub logged_error: str = "" }
+pub struct CallAnswer { pub body: str, pub content_type: str = "application/json", pub headers: Vec<(str, str)> = [] }
+
+pub fn CallAnswer.into_response(move answer: CallAnswer) -> http.Response {
+    let CallAnswer { body, content_type, headers } = move answer
+    let response = http.Response.text(200, move body).with_content_type(content_type)
+    for (name, value) in headers { response = response.with_header(name, value) }
+    response
+}
+
+pub struct CallNotes { pub counter_increments: Vec<u64> = [], pub comma_led_log_json: str = "" }
 
 @derive(Copy)
 pub struct Call { priv traffic_lock: view std.sync.Mutex<Traffic>, priv conn: http.ConnId, pub request_id: u64, pub waited_ns: u64 = 0 }
@@ -59,7 +70,7 @@ pub fn Call.is_past_work_deadline(call: Call) -> bool { call.traffic_lock.with({
 pub fn Call.try_reserve_answer(call: Call, bytes: u64) -> bool { call.traffic_lock.with({ mut traffic => traffic.try_reserve_answer(call.conn, bytes) }) }
 
 pub shareable service CallHandler {
-    fn answer(model_file: [u8], path: str, request: http.Request, call: Call) -> CallResult;
+    fn answer(model_file: [u8], path: str, request: http.Request, call: Call, mut notes: CallNotes) -> CallAnswer fails { Refusal };
 }
 
 pub const CALLER_HUNG_UP: str = "the caller hung up"
@@ -83,20 +94,16 @@ priv fn path_of_route(call_paths: Vec<str>, route_id: u32) -> str {
     }
 }
 
-pub fn overloaded_response(param: str = "input") -> http.Response { error_response(503, Refusal.new("hagel has as much to do as it can hold: try again in a second", param)).with_header("Retry-After", "1") }
+pub fn Refusal.overloaded(param: str = "input") -> Refusal { Refusal.new("hagel has as much to do as it can hold: try again in a second", param, 503) }
 
 priv fn wait_expired_response(waited_ns: u64, param: str) -> http.Response {
-    error_response(503, Refusal.new("the call waited ${waited_ns / 1_000_000} ms in the queue: try again in a second", param)).with_header("Retry-After", "1")
-}
-
-pub fn body_too_large_response(received_bytes: u64, json_halves: (str, str)) -> http.Response {
-    http.Response.text(413, "${json_halves.0}$received_bytes${json_halves.1}").with_content_type("application/json")
+    Refusal.new("the call waited ${waited_ns / 1_000_000} ms in the queue: try again in a second", param, 503).to_response()
 }
 
 pub fn Traffic.body_too_large_response(traffic: Traffic, received_bytes: u64) -> http.Response {
-    if traffic.body_too_large_json_halves is .Some(json_halves) { return body_too_large_response(received_bytes, json_halves) }
+    if traffic.body_too_large_json_halves is .Some(json_halves) { return http.Response.text(413, "${json_halves.0}$received_bytes${json_halves.1}").with_content_type("application/json") }
     let max_body_bytes = traffic.limits.max_body_bytes
-    error_response(413, Refusal.new("a call may hold $max_body_bytes bytes: send less in one call", traffic.refusal_param))
+    Refusal.new("a call may hold $max_body_bytes bytes: send less in one call", traffic.refusal_param, 413).to_response()
 }
 
 priv fn json_refusal_as_http_text(response: http.Response) -> str {
@@ -115,7 +122,7 @@ pub fn response_body_bytes(response: http.Response) -> u64 {
 
 priv fn is_logged_when_sent(status: u16) -> bool { status == 413 || status == 503 }
 
-priv layer AnswerOnWorker(free_maps: std.sync.Mutex<Vec<std.ReadMap>>, model_start: u64, model_end: u64, call_paths: Vec<str>, meters: Meters, traffic_lock: std.sync.Mutex<Traffic>): http.WorkerHandler needs { CallHandler, std.sys.Clock, std.sys.Stdio } {
+pub layer AnswerOnWorker(free_maps: std.sync.Mutex<Vec<std.ReadMap>>, model_start: u64, model_end: u64, call_paths: Vec<str>, meters: Meters, traffic_lock: std.sync.Mutex<Traffic>): http.WorkerHandler needs { CallHandler, std.sys.Clock, std.sys.Stdio } {
     fn handle(meta: http.RequestMeta, mut request: http.Request, _body: http.CompletedBody) -> http.Outcome {
         let work_start_ns = std.sys.Clock.now()
         let request_bytes = request.rx.len()
@@ -128,16 +135,22 @@ priv layer AnswerOnWorker(free_maps: std.sync.Mutex<Vec<std.ReadMap>>, model_sta
         let call = Call.new(traffic_lock, meta.conn_id, meta.request_id)
         call.waited_ns = std.u64.saturating_sub(work_start_ns, meta.start_ns)
         let has_no_model = model_start == model_end
-        let result = if has_no_model { CallHandler.answer([], path, request, call) } else {
-            with_free_map(free_maps, { model_map => CallHandler.answer(model_map.view_of()[model_start..model_end], path, request, call) }) ?? CallResult { response: overloaded_response(traffic_lock.with({ mut traffic => traffic.refusal_param.clone() })) }
+        let notes = CallNotes {}
+        let answer_or_refusal = if has_no_model { try CallHandler.answer([], path, request, call, mut notes) } else {
+            with_free_map(free_maps, { model_map => try CallHandler.answer(model_map.view_of()[model_start..model_end], path, request, call, mut notes) }) ?? .Err(Refusal.overloaded(traffic_lock.with({ mut traffic => traffic.refusal_param.clone() })))
+        }
+        let refusal_message = if answer_or_refusal is .Err(refusal) { refusal.message.clone() } else { "" }
+        let response = match move answer_or_refusal {
+            .Ok(answer) => CallAnswer.into_response(move answer)
+            .Err(refusal) => refusal.to_response()
         }
         meters.working.dec()
         let end_ns = std.sys.Clock.now()
-        traffic_lock.with({ mut traffic => traffic.replace_reservation_with_answer(meta.conn_id, response_body_bytes(result.response), end_ns) })
-        if is_logged_when_sent(result.response.status) { traffic_lock.with({ mut traffic => traffic.mark_refusal_as_logged(meta.conn_id) }) }
-        meters.record_worked_call(path, result.response.status, std.u64.saturating_sub(end_ns, meta.start_ns), end_ns - work_start_ns, result.counter_increments)
-        log_request(meta, "POST", path, result.response.status, .Some((result.comma_led_log_json, result.logged_error)), end_ns - work_start_ns)
-        .Reply(move result.response)
+        traffic_lock.with({ mut traffic => traffic.replace_reservation_with_answer(meta.conn_id, response_body_bytes(response), end_ns) })
+        if is_logged_when_sent(response.status) { traffic_lock.with({ mut traffic => traffic.mark_refusal_as_logged(meta.conn_id) }) }
+        meters.record_worked_call(path, response.status, std.u64.saturating_sub(end_ns, meta.start_ns), end_ns - work_start_ns, notes.counter_increments)
+        log_request(meta, "POST", path, response.status, .Some((notes.comma_led_log_json, refusal_message)), end_ns - work_start_ns)
+        .Reply(move response)
     }
 }
 

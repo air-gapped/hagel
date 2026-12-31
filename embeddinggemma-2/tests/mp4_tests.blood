@@ -123,11 +123,11 @@ test "MP4 takes video slots between words alongside stills and JPEG frames" {
         let jpeg_frame = test_video("$TEST_VIDEO_URL${frame_as_base64("tiny-frame-0.jpg")?}")
         let body = message([text_part("a red boat"), film, still, jpeg_frame, text_part("at sea")])
         let call_facts = CallFacts {}
-        assert answer(model_file, model, tokenizer, body, mut call_facts, { _ => true }, { => false }).status == 400
-        assert call_facts.refusal_message.contains("HAGEL_FFMPEG")
+        let response = respond(model_file, model, tokenizer, body, mut call_facts, { _ => true }, { => false })
+        assert response.status == 400 && refusal_message_of(response).contains("HAGEL_FFMPEG")
         call_facts = CallFacts {}
         let ffmpeg_that_must_not_start = "/absent"
-        assert answer(model_file, model, tokenizer, body, mut call_facts, { _ => false }, { => false }, ffmpeg_that_must_not_start).status == 503
+        assert respond(model_file, model, tokenizer, body, mut call_facts, { _ => false }, { => false }, ffmpeg_that_must_not_start).status == 503
         let request = read_request(model_file, model, tokenizer, body, { => false }, small_ffmpeg(), { _ => true })?
         assert request.pictures.len() == 3 && request.pictures[0].resized_frames.len() == 2 && request.text_count() == 1
     }
@@ -163,7 +163,7 @@ test "MP4 ffmpeg gives embeddings close to Google's for every known video" {
             let film_file = std.sys.Fs.read(hagel.test_file(expected.file))?
             let film = test_video("data:video/mp4;base64,${std.enc.base64_str(film_file, .Standard)}")
             let call_facts = CallFacts {}
-            let response = answer(model_file, model, tokenizer, message([film]), mut call_facts, { _ => true }, { => false }, ffmpeg_path)
+            let response = respond(model_file, model, tokenizer, message([film]), mut call_facts, { _ => true }, { => false }, ffmpeg_path)
             assert response.status == 200
             let reply = std.json.decode<EmbeddingReply>(match response.body { .Text(text) => text.clone(), _ => "" })?
             assert reply.usage.prompt_tokens == expected.tokens
@@ -230,17 +230,17 @@ fn check_refusals_of_failing_decoder(start_count: std.sync.Mutex<u64>, model_fil
     let (no_memory_left, films_of_others_take_too_long) = (-2i32, -3i32)
     for open_code in [no_memory_left, films_of_others_take_too_long] {
         provide { FailingDecoder(start_count, open_code), hagel.MediaSource.Refuse } {
-            let response = answer(model_file, model, tokenizer, body, mut call_facts, { _ => true }, { => false }, "/ffmpeg")
+            let response = respond(model_file, model, tokenizer, body, mut call_facts, { _ => true }, { => false }, "/ffmpeg")
             assert response.status == 503 && response.headers.contains("Retry-After: 1")
             call_facts = CallFacts {}
-            assert answer(model_file, model, tokenizer, r#"{"input":"a"}"#, mut call_facts, { _ => true }, { => false }, "/ffmpeg").status == 200
+            assert respond(model_file, model, tokenizer, r#"{"input":"a"}"#, mut call_facts, { _ => true }, { => false }, "/ffmpeg").status == 200
         }
     }
     assert start_count.with({ mut count => count }) == 0
     provide { FailingDecoder(start_count, 0), hagel.MediaSource.Refuse } {
         call_facts = CallFacts {}
-        assert answer(model_file, model, tokenizer, body, mut call_facts, { _ => true }, { => false }, "/ffmpeg").status == 400
-        assert call_facts.refusal_message.contains("could not decode")
+        let response = respond(model_file, model, tokenizer, body, mut call_facts, { _ => true }, { => false }, "/ffmpeg")
+        assert response.status == 400 && refusal_message_of(response).contains("could not decode")
     }
 }
 
@@ -370,7 +370,7 @@ test "film listing and decoding timeouts return 504" {
             for code in [-3i64, -4] {
                 provide { DecoderEndingWith(code) } {
                     let call_facts = CallFacts {}
-                    let response = answer(model_file, model, tokenizer, body, mut call_facts, { _ => true }, { => false }, "/ffmpeg")
+                    let response = respond(model_file, model, tokenizer, body, mut call_facts, { _ => true }, { => false }, "/ffmpeg")
                     assert response.status == 504
                 }
             }
