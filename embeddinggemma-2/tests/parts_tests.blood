@@ -3,7 +3,9 @@ namespace embeddinggemma_2
 fn parts_of(text: str) -> Vec<embeddinggemma_2.parts.Part> fails { hagel.Refusal } { embeddinggemma_2.parts.read_parts(std.json.Cursor.new(text))? }
 
 fn open_data_url_picture(url: [u8], first_row: u64) -> Picture fails { hagel.Refusal } {
-    open_picture(embeddinggemma_2.parts.decode_data_url_picture(url, "input")?, first_row)?
+    let file = embeddinggemma_2.parts.decode_data_url_picture(url, "input")?
+    let (size, orientation) = check_picture_and_get_size_and_orientation(file, PICTURE_TOKEN_BUDGET) catch { PictureError { message } => fail hagel.Refusal.new(message, "input") }
+    Picture.new(move file, size, orientation, first_row, PICTURE_TOKEN_BUDGET, "input")
 }
 
 fn assert_refused_part(text: str, param: str, advice: str) needs { std.test.Asserts } {

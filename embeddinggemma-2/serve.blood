@@ -206,8 +206,9 @@ priv fn add_message_media_and_get_ids(model_file: [u8], model: hagel.Model, toke
         }
         match move part {
             .Picture(file) => {
-                let picture = open_picture(move file, ids.len() + 1, PICTURE_TOKEN_BUDGET, if address_param == "" { "$part_param.image_url.url" } else { address_param })?
-                request.add_picture(mut ids, move picture, PICTURE_TOKEN)?
+                let param = if address_param == "" { "$part_param.image_url.url" } else { address_param }
+                let (size, orientation) = check_picture_and_get_size_and_orientation(file, PICTURE_TOKEN_BUDGET) catch { PictureError { message: reason } => fail hagel.Refusal.new(reason, param) }
+                request.add_picture(mut ids, Picture.new(move file, size, orientation, ids.len() + 1, PICTURE_TOKEN_BUDGET, param), PICTURE_TOKEN)?
             }
             .Sound(file) => request.add_sound(mut ids, move file, if address_param == "" { "$part_param.input_audio.data" } else { address_param }, ffmpeg_path, should_stop)?
             .JpegFrames(frames) => request.add_jpeg_frames(mut ids, move frames, "$part_param.video_url.url", should_stop)?
@@ -273,20 +274,19 @@ priv fn EmbeddingRequest.add_jpeg_frames(mut request: EmbeddingRequest, mut ids:
     let first_frame_size: Option<(u32, u32)> = .None
     for frame in move frames {
         if should_stop() { fail hagel.caller_hung_up() }
-        let picture = open_picture(move frame, ids.len() + 1, FRAME_TOKEN_BUDGET, param)?
-        if first_frame_size is .Some(size) && size != picture.size {
+        let (size, orientation) = check_picture_and_get_size_and_orientation(frame, FRAME_TOKEN_BUDGET) catch { PictureError { message } => fail hagel.Refusal.new(message, param) }
+        if first_frame_size is .Some(first_size) && first_size != size {
             fail hagel.Refusal.new("send JPEG frames of the same size after turning them upright", param)
         }
-        first_frame_size = .Some(picture.size)
-        request.add_picture(mut ids, move picture, VIDEO_TOKEN)?
+        first_frame_size = .Some(size)
+        request.add_picture(mut ids, Picture.new(move frame, size, orientation, ids.len() + 1, FRAME_TOKEN_BUDGET, param), VIDEO_TOKEN)?
     }
 }
 
 priv fn EmbeddingRequest.add_film(mut request: EmbeddingRequest, mut ids: Vec<u32>, move film: FilmIndex, param: str) fails { hagel.Refusal } {
     request.total_film_decode_pixels = film.decode_pixels_within_limit(param, request.total_film_decode_pixels)?
-    let (width, height) = film.size
-    let picture = Picture { first_row: ids.len() + 1, tokens_per_frame: picture_token_count(width, height, UPRIGHT, FRAME_TOKEN_BUDGET), orientation: UPRIGHT, size: film.size, token_budget: FRAME_TOKEN_BUDGET, param: param.clone(), file: [], film: .Some(move film) }
-    request.add_picture(mut ids, move picture, VIDEO_TOKEN)?
+    let size = film.size
+    request.add_picture(mut ids, Picture.new([], size, UPRIGHT, ids.len() + 1, FRAME_TOKEN_BUDGET, param, .Some(move film)), VIDEO_TOKEN)?
 }
 
 priv fn decode_wav_or_flac(file: [u8], param: str) -> Vec<f32> fails { hagel.Refusal } {

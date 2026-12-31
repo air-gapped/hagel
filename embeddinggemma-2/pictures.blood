@@ -22,25 +22,31 @@ priv const JPEG_EXIF_SEGMENT: u64 = 0xe1
 
 pub struct Picture { file: Vec<u8>, first_row: u64, tokens_per_frame: u64, orientation: u64, size: (u32, u32), token_budget: u64, param: str, film: Option<FilmIndex> = .None, resized_frames: Vec<Vec<u8>> = [] }
 
+pub struct PictureError { pub message: str }
+
+pub fn Picture.new(move file: Vec<u8>, size: (u32, u32), orientation: u64, first_row: u64, token_budget: u64, param: str, move film: Option<FilmIndex> = .None) -> Picture {
+    Picture { tokens_per_frame: picture_token_count(size.0, size.1, UPRIGHT, token_budget), file: move file, first_row, orientation, size, token_budget, param: param.clone(), film: move film }
+}
+
 pub fn picture_caps() -> image.Caps { image.Caps { max_pixels: MAX_PIXELS } }
 
 priv fn starts_as_supported_picture(file: [u8]) -> bool {
     file.starts_with(b"\x89PNG") || file.starts_with(b"\xff\xd8") || file.starts_with(b"GIF8") || file.starts_with(b"RIFF")
 }
 
-pub fn open_picture(move file: Vec<u8>, first_row: u64, token_budget: u64 = PICTURE_TOKEN_BUDGET, param: str = "input") -> Picture fails { hagel.Refusal } {
-    if file[..].starts_with(b"%PDF-") { fail hagel.Refusal.new(SEND_PDF_AS_PICTURES, param) }
+pub fn check_picture_and_get_size_and_orientation(file: [u8], token_budget: u64) -> ((u32, u32), u64) fails { PictureError } {
+    if file.starts_with(b"%PDF-") { fail PictureError { message: SEND_PDF_AS_PICTURES } }
     let advice = if token_budget == FRAME_TOKEN_BUDGET { WHOLE_FRAME_NEEDED } else { WHOLE_PICTURE_NEEDED }
-    if !starts_as_supported_picture(file) { fail hagel.Refusal.new(advice, param) }
+    if !starts_as_supported_picture(file) { fail PictureError { message: advice } }
     let header = image.inspect(file, picture_caps()) catch {
-        image.Error.PixelLimit { .. } => fail hagel.Refusal.new("a picture has more than $MAX_PIXELS pixels: make it smaller first", param)
-        _ => fail hagel.Refusal.new(advice, param)
+        image.Error.PixelLimit { .. } => fail PictureError { message: "a picture has more than $MAX_PIXELS pixels: make it smaller first" }
+        _ => fail PictureError { message: advice }
     }
-    if header.w > MAX_SIDE || header.h > MAX_SIDE { fail hagel.Refusal.new("a picture has a side longer than $MAX_SIDE pixels: make it smaller first", param) }
-    let is_png_of_16_bits = file[..].starts_with(b"\x89PNG") && number_or_zero_past_end(file, PNG_BIT_DEPTH_AT, 1, true) == 16
-    if is_png_of_16_bits && header.w.to_u64() * header.h.to_u64() > MAX_PIXELS_OF_16_BITS { fail hagel.Refusal.new("a picture has more than $MAX_PIXELS_OF_16_BITS pixels of 16 bits a colour: make it smaller, or save it with 8 bits", param) }
+    if header.w > MAX_SIDE || header.h > MAX_SIDE { fail PictureError { message: "a picture has a side longer than $MAX_SIDE pixels: make it smaller first" } }
+    let is_png_of_16_bits = file.starts_with(b"\x89PNG") && number_or_zero_past_end(file, PNG_BIT_DEPTH_AT, 1, true) == 16
+    if is_png_of_16_bits && header.w.to_u64() * header.h.to_u64() > MAX_PIXELS_OF_16_BITS { fail PictureError { message: "a picture has more than $MAX_PIXELS_OF_16_BITS pixels of 16 bits a colour: make it smaller, or save it with 8 bits" } }
     let orientation = exif_orientation(file)
-    Picture { tokens_per_frame: picture_token_count(header.w, header.h, orientation, token_budget), file: move file, first_row, orientation, size: upright_size(header.w, header.h, orientation), token_budget, param: param.clone() }
+    (upright_size(header.w, header.h, orientation), orientation)
 }
 
 pub fn picture_token_count(stored_width: u32, stored_height: u32, orientation: u64, token_budget: u64 = PICTURE_TOKEN_BUDGET) -> u64 {
