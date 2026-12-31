@@ -2,7 +2,7 @@
 
 1. Make a folder named for the program. Add its `package.blood` with a version and an entry, and add the folder to `workspace.blood`.
    Pass through the capabilities needed by `hagel`, with `allow_ffi: true` so Blood keeps `cpu.c`.
-   Provide `std.os.Libc` and `hagel.Sockets` at the entry point. To fetch media with `hagel.Fetch`, do as
+   Provide `std.os.Libc` and `hagel.Sockets` at the entry point. To fetch media with `hagel.MediaSource.Fetch`, do as
    [EmbeddingGemma 2](../embeddinggemma-2/build.sh) does.
 
 2. Write the model reader and the work it does. The shared GGUF reader takes F32, Q8_0 and BF16.
@@ -10,21 +10,21 @@
    and 8-bit rows whose length is a multiple of 32. They drop the rest without a word.
    Work out memory and scratch sizes from the model's own shapes. The server counts the body and answer separately.
 
-3. In `main`, open the built-in model and give `hagel.serve` its mappings and their byte range.
+3. In `main`, open the built-in model and give `hagel.serve_until_stopped` its mappings and their byte range.
    For a program with no model, pass an empty range with no mappings.
-   Fill `About` with the model facts, ordered counters, POST paths, ceilings, queue waits and time to stop.
-   Write `Classify.kind` to return Short, Long or Media. The queue first asks if a call is short.
+   Fill `ProgramFacts` with the model facts, ordered counters, POST paths, ceilings, queue waits and time to stop.
+   Write `CallClassifier.kind` to return Short, Long or Media. The queue first asks if a call is short.
    Once a long call has a place, it checks for media.
 
-4. Write `Work.answer` to take the model bytes, path, whole HTTP request and `Call`.
-   Check `Call.gone` at useful breaks and use `Call.reserve` to set aside answer bytes before making the reply.
+4. Write `CallHandler.answer` to take the model bytes, path, whole HTTP request and `Call`.
+   Check `Call.should_stop` at useful breaks and use `Call.try_reserve_answer` to set aside answer bytes before making the reply.
    Use `Call.request_id` when the reply needs the ID that appears in the request log.
-   Return `Done` with the reply, counts in the order set in `About`, and any extra log fields or error.
-   See [TinyASR](../tinyasr/serve.blood) for how to use `hagel.read_form`, cap workers with `About.max_workers`
-   and put short calls first with `About.short_first`. Each worker can still use the full thread pool.
+   Return `CallResult` with the reply, counts in the order set in `ProgramFacts`, and any extra log fields or error.
+   See [TinyASR](../tinyasr/serve.blood) for how to use `hagel.read_form`, cap workers with `ProgramFacts.max_workers`
+   and put short calls first with `ProgramFacts.short_calls_first`. Each worker can still use the full thread pool.
    The worker finishes before the server opens the answer stream. Streaming words as they are made needs a separate service.
 
-   Set `About.load` to the most memory the program takes at rest, for a short call and for a long one.
+   Set `ProgramFacts.memory_needs` to the most memory the program takes at rest, for a short call and for a long one.
    Then it works on no more calls at once than the container's memory limit has room for.
 
 5. Put a `build.sh` in the program folder. The root scripts read it with `program` set to the folder name.
@@ -43,7 +43,7 @@
    List the model files, build modes and calls on the program's page.
    Link the page from the root README.
 
-   Set `About.refusal_param` to name the request field in the shared server’s own
+   Set `ProgramFacts.refusal_param` to name the request field in the shared server’s own
    refusals. Each program holds one model. Worker replies with a 413 or 503 use the shared refusal log and counters.
 
 7. From the workspace root, run `blood check`, `blood lint` and `BLOOD_JOBS=3 blood test --release`.
