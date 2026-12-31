@@ -1,5 +1,5 @@
 Workspace {
-    members: ["shared", "embeddinggemma-2", "lupe-multilingual-reranker-small", "tinyasr", "tinyasr/server", "tinyasr/converter"]
+    members: ["shared", "embeddinggemma-2", "lupe-multilingual-reranker-small", "lupe-multilingual-reranker-small/converter", "tinyasr", "tinyasr/server", "tinyasr/converter"]
     toolchain: "0.0.28"
     grants: [
         Grant { source: .Blood, via: ["http", "schedule"], caps: [.Clock] }
