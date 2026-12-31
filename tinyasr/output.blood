@@ -7,6 +7,9 @@ fn stamp(seconds: f64, dot: str) -> str {
     "${two(ms / 3600000)}:${two(ms / 60000 % 60)}:${two(ms / 1000 % 60)}$dot${ms / 100 % 10}${two(ms % 100)}"
 }
 
+/// At most three decimals, for show only: sums of times have tails such as 2.7600000000000002.
+fn shown(seconds: f64) -> f64 { std.f64.round(seconds * 1000.0) / 1000.0 }
+
 fn json_reply(move text: str) -> http.Response {
     http.Response.text(200, move text).with_content_type("application/json")
 }
@@ -23,7 +26,7 @@ fn formatted(words: [Word], o: Options, duration: f64, l: tinyasr.langs.Lang, ga
     let srt = o.format == "srt"
     let dot = if srt { "," } else { "." }
     let out = if verbose {
-        "{\"task\":\"transcribe\",\"language\":${std.json.encode(o.lang.clone())},\"duration\":$duration,\"text\":${std.json.encode(text)},\"segments\":["
+        "{\"task\":\"transcribe\",\"language\":${std.json.encode(o.lang.clone())},\"duration\":${shown(duration)},\"text\":${std.json.encode(text)},\"segments\":["
     } else if srt { "" } else { "WEBVTT\n\n" }
     // One segment per cue. Break on a pause or after six seconds.
     let (a, id) = (0u64, 0u64)
@@ -42,7 +45,7 @@ fn formatted(words: [Word], o: Options, duration: f64, l: tinyasr.langs.Lang, ga
         let line = text[offsets[a]..offsets[b]].trim()
         if verbose {
             if id > 0 { out.push(",") }
-            out.push("{\"id\":$id,\"start\":$start,\"end\":$end,\"text\":${std.json.encode(line)}}")
+            out.push("{\"id\":$id,\"start\":${shown(start)},\"end\":${shown(end)},\"text\":${std.json.encode(line)}}")
         } else {
             if srt { out.push("${id + 1}\n") }
             out.push("${stamp(start, dot)} --> ${stamp(end, dot)}\n$line\n\n")
@@ -56,14 +59,14 @@ fn formatted(words: [Word], o: Options, duration: f64, l: tinyasr.langs.Lang, ga
         out.push(",\"words\":[")
         for i in 0..words.len() {
             if i > 0 { out.push(",") }
-            out.push("{\"word\":${std.json.encode(words[i].text.clone())},\"start\":${words[i].start},\"end\":${words[i].end}}")
+            out.push("{\"word\":${std.json.encode(words[i].text.clone())},\"start\":${shown(words[i].start)},\"end\":${shown(words[i].end)}}")
         }
         out.push("]")
     }
     out.push(",\"unheard\":[")
     for i in 0..gaps.len() {
         if i > 0 { out.push(",") }
-        out.push("{\"start\":${gaps[i].0},\"end\":${gaps[i].1}}")
+        out.push("{\"start\":${shown(gaps[i].0)},\"end\":${shown(gaps[i].1)}}")
     }
     out.push("]}")
     json_reply(move out)
