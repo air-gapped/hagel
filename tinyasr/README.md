@@ -102,10 +102,10 @@ The answer has `segments` and `words`, with `start` and `end` in seconds.
 `verbose_json` also has `unheard`: the places where TinyASR heard a voice but found no words. Listen to those yourself.
 
 ```json
-{"unheard": [{"start": 5.92, "end": 11.82}]}
+{"unheard": [{"start": 5.92, "end": 11.0}]}
 ```
 
-Every answer, in any format, has the sum of them in seconds in the `X-Unheard-Seconds` header. In a stream it is `unheard_seconds` in the last event. Gaps under 1.4 seconds and wrong words are not marked.
+Every answer, in any format, has the sum of them in seconds in the `X-Unheard-Seconds` header. In a stream it is `unheard_seconds` in the last event. Each place starts and ends with voice, and a pause of 1.4 seconds or more divides it. Gaps under 1.4 seconds and wrong words are not marked.
 
 ## What fits in a call
 

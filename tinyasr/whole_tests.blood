@@ -27,3 +27,21 @@ test "own long pauses without decoding them" {
     assert frames_to_hear(speech, 0, 4000, 0) == (950, 1138)
     assert frames_to_hear(speech, 990, 1110, 1) == (990, 1110)
 }
+
+test "unheard starts and ends with voice however much silence surrounds it" {
+    let speech = Vec.filled<bool>(1600, false)
+    for i in 50..100u64 { speech[i] = true }
+    for end in [100u64, 600, 1600] {
+        assert unheard_spans_in_seconds([], speech[..end], end.to_f64() / 25.0) == [(2.0, 4.0)]
+    }
+}
+
+test "unheard splits at each long pause and counts only voiced frames in each part" {
+    let speech = Vec.filled<bool>(220, false)
+    for (voice_from, voice_to) in [(0u64, 35u64), (70, 90), (124, 139), (174, 208)] {
+        for i in voice_from..voice_to { speech[i] = true }
+    }
+    assert unheard_spans_in_seconds([], speech, 8.8) == [(0.0, 1.4), (2.8, 5.56)]
+    speech[138] = false
+    assert unheard_spans_in_seconds([], speech, 8.8) == [(0.0, 1.4)]
+}

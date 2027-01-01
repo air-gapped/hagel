@@ -139,9 +139,10 @@ fn recordings(files: [(str,str)], missed: str = "") needs { hagel.Decoder, std.s
         let answer_json = std.json.Cursor.new(done.body)
         let gap = answer_json.field("unheard")?.index(0)?
         assert gap.field("start")?.as_f64()? == 5.92
-        assert gap.field("end")?.as_f64()? == answer_json.field("duration")?.as_f64()?
+        assert gap.field("end")?.as_f64()? == 11.0
+        assert done.headers.contains(("X-Unheard-Seconds", "5.08"))
         let logged = "{\"request\":1${notes.comma_led_log_json}}"
-        assert (std.json.Cursor.new(logged).field("unheard_seconds")?.as_f64()? - 5.9).abs() < 0.000001
+        assert (std.json.Cursor.new(logged).field("unheard_seconds")?.as_f64()? - 5.08).abs() < 0.000001
     }
     let .Err(wrong_model) = try transcribe_call(engine, model[1..], vad, codes, width, call, "multipart/form-data; boundary=a", upload("tinyasr/speech/sv.wav", "sv")?, guesser, mut hagel.CallNotes {}) else { assert false; return }
     traffic_lock.with({ mut traffic => traffic.answers.clear() })
