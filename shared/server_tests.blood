@@ -99,6 +99,9 @@ priv fn check_short_queue(refuse: bool) needs { std.sys.Host, std.os.Libc, Linge
             } else {
                 assert two.starts_with("HTTP/1.1 200 ") && two.ends_with("a".repeat(4096))
             }
+            let lines = std.sys.Stdio.Capture.stdout_text()?.lines().filter({ line => line.contains("\"status\":413,") })
+            assert lines.len() == 1
+            assert lines[0].contains("\"limit\":\"max_body_bytes\",\"error\":\"a call may hold 1 bytes: send less in one call\"")
             assert big.starts_with("HTTP/1.1 413 ") && big.contains("\"param\":\"documents\"")
         }
     }
@@ -261,6 +264,7 @@ test "a refusal by the worker is logged and counted once, with its reason and it
         }
         let config = queue_test_config(limits)
         config.counter_names_and_help = [("test_work_total", "Work done")]
+        config.body_too_large_json_halves = .Some(("{\"error\":{\"message\":\"received ", " bytes\"}}"))
         let pool = open_worker_pool(2, config)?
         defer pool.release()
         let meters = Meters.new(2, config)?
@@ -293,10 +297,11 @@ test "a refusal by the worker is logged and counted once, with its reason and it
             assert metrics_text.contains("hagel_requests_total{path=\"/call\",status=\"$status\"} 1\n")
         }
         assert log.lines().filter({ line => line.contains("\"path\":\"/v1/models\",\"status\":413,") }).len() == 1
+        assert log.contains("\"limit\":\"max_body_bytes\",\"error\":\"received 2 bytes\"")
         assert metrics_text.contains("hagel_requests_total{path=\"/v1/models\",status=\"413\"} 1\n")
         assert metrics_text.contains("test_work_total 10\n")
         assert metrics_text.contains("hagel_queue_seconds_count 2\n")
-        assert traffic_lock.with({ mut traffic => traffic.already_logged_refusals.is_empty() })
+        assert traffic_lock.with({ mut traffic => traffic.already_counted_refusals.is_empty() })
     } }
 }
 
@@ -404,7 +409,62 @@ priv fn check_pool_refusal(traffic_lock: std.sync.Mutex<Traffic>, meters: Meters
     }
     assert replies[0].value is .Reply(reply) && reply.status == 503
     provide { Routes(config), AnswerWithoutWorker(meters, 1, traffic_lock, config.call_paths) } { http.Exchange.on_send(meta, mut http.ResponseHead.new(503)) }
-    assert std.sys.Stdio.Capture.stdout_text()?.lines().filter({ line => line.contains("\"status\":503") }).len() == 1
+    let log = std.sys.Stdio.Capture.stdout_text()?
+    assert log.lines().len() == 1 && log.contains("\"status\":503")
+    assert log.contains("\"error\":\"${Refusal.overloaded().message}\"") && !log.contains("\"limit\":")
     assert meters.prometheus_text(0).contains("hagel_requests_total{path=\"/call\",status=\"503\"} 1\n")
-    assert traffic_lock.with({ mut traffic => traffic.already_logged_refusals.is_empty() })
+    assert traffic_lock.with({ mut traffic => traffic.already_counted_refusals.is_empty() })
+}
+
+test "a full queue and each wait limit leave the caller's reason once" {
+    provide { std.sys.Clock.Test, std.sys.Stdio.Capture, http.WorkerLane.None, EveryCallIsShort } {
+        let config = queue_test_config(Limits {
+            max_body_bytes: 1, max_all_calls_bytes: 64_000, small_call_extra_bytes: 0, max_all_answers_bytes: 4096,
+            call_stall_timeout_ms: 1, call_arrival_timeout_ms: 1, answer_read_timeout_ns: 1, answer_stall_timeout_ns: 1,
+            max_short_call_wait_ns: 100_000_000, max_long_call_wait_ns: 200_000_000, max_media_call_wait_ns: 300_000_000,
+            queue_places: 3, short_call_extra_places: 0, max_connections: 4, refused_caller_keep_open_ns: 1
+        })
+        let meters = Meters.new(1, config)?
+        defer Meters.close(move meters)
+        let traffic_lock = std.sync.Mutex.new(Traffic { limits: config.limits.clone() })
+        defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
+        check_queue_refusals(traffic_lock, meters, config)?
+    }
+}
+
+priv fn check_queue_refusals(traffic_lock: std.sync.Mutex<Traffic>, meters: Meters, config: ProgramConfig) needs { std.sys.Clock, std.sys.Clock.TestControl, std.sys.Stdio, std.sys.Stdio.CaptureControl, http.WorkerLane, CallClassifier, std.test.Asserts } fails { http.Rejected, std.Malformed } {
+    let limits = ["max_short_call_wait_ns", "max_long_call_wait_ns", "max_media_call_wait_ns", "queue_places"]
+    let kinds = [CallKind.Short, .Long, .Media]
+    provide { CallQueue(traffic_lock, 0, meters, config.call_paths) } {
+        for i in 0..limits.len() {
+            let conn = http.ConnId { slot: i.to_u32(), gen: 1 }
+            let meta = http.RequestMeta { conn_id: conn, request_id: i, route_id: FIRST_CALL_ROUTE }
+            let head = "POST /call HTTP/1.1\r\nHost: private\r\n\r\n"
+            let received = std.bytes.Bytes.new()
+            received.push_str(head)
+            let request = http.Request { head: http.parse_head(received.view_of(), head.len())?, body_span: std.bytes.Span { off: head.len().to_u32(), len: 0 }, rx: move received }
+            if i < kinds.len() {
+                traffic_lock.with({ mut traffic => traffic.enqueue(WaitingCall { conn, meta, request: move request, body: .Buffered, kind: kinds[i] }) })
+            } else { assert http.WorkerLane.try_submit(1, conn, meta, move request, .Buffered).is_ok() }
+        }
+        std.sys.Clock.Test.advance(std.time.millis(350))
+        let replies: Vec<http.OffloadResult<http.Outcome>> = []
+        assert http.WorkerLane.drain_into(1, mut replies) == 4
+        std.sys.Clock.Test.advance(std.time.millis(10))
+        for reply in replies {
+            let i = reply.conn.slot.to_u64()
+            let meta = http.RequestMeta { conn_id: reply.conn, request_id: i, route_id: FIRST_CALL_ROUTE }
+            let .Reply(response) = reply.value else { assert false; return }
+            assert response.status == 503
+            provide { Routes(config), AnswerWithoutWorker(meters, 1, traffic_lock, config.call_paths) } { http.Exchange.on_send(meta, mut http.ResponseHead.new(503)) }
+            let log = std.sys.Stdio.Capture.stdout_text()?
+            let lines = log.lines().filter({ line => line.contains("\"request_id\":$i,") })
+            assert lines.len() == 1 && !lines[0].contains("private")
+            let waited = if i < kinds.len() { 350u64 } else { 0 }
+            let message = if i < kinds.len() { "the call waited 350 ms in the queue: try again in a second" } else { Refusal.overloaded().message }
+            assert refusal_message(response) == message
+            assert lines[0].contains("\"wait_ms\":${waited}.0,\"limit\":\"${limits[i]}\",\"error\":\"$message\"")
+        }
+        assert meters.prometheus_text(0).contains("hagel_requests_total{path=\"/call\",status=\"503\"} 4\n")
+    }
 }

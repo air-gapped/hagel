@@ -92,7 +92,7 @@ pub struct Traffic {
     pub fd_by_conn: Map<http.ConnId, i32> = Map.new()
     pub waiting_calls: Vec<WaitingCall> = []
     pub refusals_to_send: Vec<(http.ConnId, http.Response)> = []
-    pub already_logged_refusals: Vec<LoggedRefusal> = []
+    pub already_counted_refusals: Vec<CountedRefusal> = []
     pub long_calls_at_work: u64 = 0
     pub work_memory_budget: WorkMemory = WorkMemory {}
     pub booked_work_bytes: u64 = 0
@@ -114,7 +114,7 @@ pub struct AcceptedCall { pub fd: i32, pub conn: http.ConnId, pub is_long: bool 
 priv struct Answer { pub conn: http.ConnId, pub fd: i32, pub bytes: u64, pub is_ready: bool = false, pub read_deadline_ns: u64 = 0, pub last_progress_ns: u64 = 0 }
 
 @derive(Copy)
-priv struct LoggedRefusal { pub conn: http.ConnId, pub fd: i32 }
+priv struct CountedRefusal { pub conn: http.ConnId, pub fd: i32 }
 
 @derive(Copy)
 pub enum CallKind { Short, Long, Media }
@@ -192,11 +192,13 @@ pub fn Traffic.is_queue_full(traffic: Traffic, calls_at_work: u64, is_long: bool
     places_taken >= traffic.limits.queue_places + if is_long { 0 } else { traffic.limits.short_call_extra_places }
 }
 
-pub fn Limits.max_wait_ns(limits: Limits, kind: CallKind) -> u64 {
+pub fn Limits.max_wait_ns(limits: Limits, kind: CallKind) -> u64 { limits.wait_limit(kind).0 }
+
+priv fn Limits.wait_limit(limits: Limits, kind: CallKind) -> (u64, str) {
     match kind {
-        .Short => limits.max_short_call_wait_ns
-        .Long => limits.max_long_call_wait_ns
-        .Media => limits.max_media_call_wait_ns
+        .Short => (limits.max_short_call_wait_ns, "max_short_call_wait_ns")
+        .Long => (limits.max_long_call_wait_ns, "max_long_call_wait_ns")
+        .Media => (limits.max_media_call_wait_ns, "max_media_call_wait_ns")
     }
 }
 
@@ -209,8 +211,8 @@ priv fn Traffic.dequeue_gone_or_expired_call(mut traffic: Traffic, now_ns: u64) 
 
 pub fn Traffic.has_hung_up(traffic: Traffic, conn: http.ConnId) -> bool { traffic.accepted_calls.any({ call => call.conn == conn && call.hung_up }) }
 
-pub fn Traffic.mark_refusal_as_logged(mut traffic: Traffic, conn: http.ConnId) {
-    if !traffic.has_hung_up(conn) { traffic.already_logged_refusals.push(LoggedRefusal { conn, fd: traffic.fd_of_accepted_call(conn) }) }
+pub fn Traffic.mark_refusal_as_counted(mut traffic: Traffic, conn: http.ConnId) {
+    if !traffic.has_hung_up(conn) { traffic.already_counted_refusals.push(CountedRefusal { conn, fd: traffic.fd_of_accepted_call(conn) }) }
 }
 
 pub fn Traffic.mark_overdue_work(mut traffic: Traffic, now_ns: u64) {
@@ -386,12 +388,14 @@ pub layer LimitedNet(traffic_lock: std.sync.Mutex<Traffic>, meters: Meters, call
             !body_too_large && traffic.try_hold_received_bytes(raw_fd, received.len())
         }) { return new_bytes }
         traffic_lock.with({ mut traffic => traffic.keep_open_unless_already(raw_fd, now_ns + traffic.limits.refused_caller_keep_open_ns) })
-        let status = if body_too_large { 413u16 } else { 503u16 }
-        let refusal = if body_too_large { traffic_lock.with({ mut traffic => traffic.body_too_large_response(received.len()) }) } else { Refusal.overloaded(traffic_lock.with({ mut traffic => traffic.refusal_param.clone() })).to_response() }
+        let (refusal, limit) = traffic_lock.with({ mut traffic =>
+            if body_too_large { (traffic.body_too_large_response(received.len()), "max_body_bytes") }
+            else { (Refusal.overloaded(traffic.refusal_param).to_response(), "max_all_calls_bytes") }
+        })
         std.sys.Net.send(fd, std.bytes.of_str(json_refusal_as_http_text(refusal))) ?? ()
         std.sys.Net.shutdown_write(fd) ?? ()
-        meters.count_response(path, status)
-        log_request(http.RequestMeta { start_ns: now_ns }, if path == OTHER_PATH { "" } else { "POST" }, path, status, .None, 0)
+        meters.count_response(path, refusal.status)
+        log_refusal(http.RequestMeta { start_ns: now_ns }, path, refusal, limit, 0, if path == OTHER_PATH { "" } else { "POST" })
         fail std.sys.IoError { kind: .BrokenPipe, path: "" }
     }
 
@@ -415,7 +419,7 @@ pub layer LimitedNet(traffic_lock: std.sync.Mutex<Traffic>, meters: Meters, call
         let stays_open = traffic_lock.with({ mut traffic =>
             traffic.mark_hung_up(raw_fd)
             traffic.set_connection_bytes(raw_fd, 0)
-            traffic.already_logged_refusals.retain({ refusal => refusal.fd != raw_fd })
+            traffic.already_counted_refusals.retain({ refusal => refusal.fd != raw_fd })
             traffic.answers.retain({ answer => answer.fd != raw_fd || !answer.is_ready })
             traffic.unbind_fd(raw_fd)
             if caller_has_more_to_read { traffic.keep_open_unless_already(raw_fd, now_ns + traffic.limits.answer_read_timeout_ns) }
@@ -465,13 +469,16 @@ pub layer CallQueue(traffic_lock: std.sync.Mutex<Traffic>, workers: u64, meters:
         let decoded_body_bytes = req.body_bytes().len()
         let calls_at_work = http.WorkerLane.in_flight()
         let kind = CallClassifier.kind(req, false)
-        if traffic_lock.with({ mut traffic =>
-            if decoded_body_bytes <= traffic.limits.max_body_bytes && !traffic.is_queue_full(calls_at_work, kind.counts_as_long(), workers) { return false }
-            traffic.set_connection_bytes(traffic.bind_fd_if_new(conn), 0)
-            let refusal = if decoded_body_bytes > traffic.limits.max_body_bytes { traffic.body_too_large_response(decoded_body_bytes) } else { Refusal.overloaded(traffic.refusal_param).to_response() }
-            traffic.refusals_to_send.push((conn, move refusal))
-            true
-        }) { return .Ok(()) }
+        if traffic_lock.with({ mut traffic => decoded_body_bytes > traffic.limits.max_body_bytes || traffic.is_queue_full(calls_at_work, kind.counts_as_long(), workers) }) {
+            let (refusal, limit) = traffic_lock.with({ mut traffic =>
+                traffic.set_connection_bytes(traffic.bind_fd_if_new(conn), 0)
+                if decoded_body_bytes > traffic.limits.max_body_bytes { (traffic.body_too_large_response(decoded_body_bytes), "max_body_bytes") }
+                else { (Refusal.overloaded(traffic.refusal_param).to_response(), "queue_places") }
+            })
+            log_refusal(meta, path_of_route(call_paths, meta.route_id), refusal, limit)
+            traffic_lock.with({ mut traffic => traffic.refusals_to_send.push((conn, move refusal)) })
+            return .Ok(())
+        }
         let queued_meta = meta
         queued_meta.start_ns = std.sys.Clock.now()
         if kind.counts_as_long() { kind = CallClassifier.kind(req, true) }
@@ -500,14 +507,15 @@ pub layer CallQueue(traffic_lock: std.sync.Mutex<Traffic>, workers: u64, meters:
                 caller_hung_up
             })
             let waited_ns = call.waited_ns(now_ns)
+            let path = path_of_route(call_paths, call.meta.route_id)
             if caller_hung_up {
-                let path = path_of_route(call_paths, call.meta.route_id)
                 meters.record_worked_call(path, CALLER_HUNG_UP_STATUS, waited_ns, 0, [])
                 log_request(call.meta, "POST", path, CALLER_HUNG_UP_STATUS, .Some(("", CALLER_HUNG_UP)), 0)
                 out.push(http.OffloadResult { conn, value: .Abort })
             } else {
-                let param = traffic_lock.with({ mut traffic => traffic.refusal_param.clone() })
-                out.push(http.OffloadResult { conn, value: .Reply(wait_expired_response(waited_ns, param)) })
+                let (refusal, limit) = traffic_lock.with({ mut traffic => (wait_expired_response(waited_ns, traffic.refusal_param), traffic.limits.wait_limit(call.kind).1) })
+                log_refusal(call.meta, path, refusal, limit, waited_ns)
+                out.push(http.OffloadResult { conn, value: .Reply(move refusal) })
             }
             finished += 1
         }
@@ -537,11 +545,12 @@ priv fn start_waiting_calls(traffic_lock: std.sync.Mutex<Traffic>, workers: u64,
         if http.WorkerLane.try_submit(reactor_id, conn, meta, move request, move body) is .Err(_) {
             let path = path_of_route(call_paths, meta.route_id)
             meters.count_response(path, 503)
-            log_request(meta, "POST", path, 503, .None, 0)
+            let refusal = Refusal.overloaded(traffic_lock.with({ mut traffic => traffic.refusal_param.clone() }))
+            log_request(meta, "POST", path, 503, .Some(("", refusal.message.clone())), 0)
             traffic_lock.with({ mut traffic =>
-                traffic.mark_refusal_as_logged(conn)
+                traffic.mark_refusal_as_counted(conn)
                 traffic.end_work(kind.counts_as_long())
-                if !traffic.has_hung_up(conn) { traffic.refusals_to_send.push((conn, Refusal.overloaded(traffic.refusal_param).to_response())) }
+                if !traffic.has_hung_up(conn) { traffic.refusals_to_send.push((conn, refusal.to_response())) }
                 traffic.remove_accepted_call(conn, bytes)
             })
         }

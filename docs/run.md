@@ -130,7 +130,7 @@ A handful of callers who send large calls slowly can fill hagel, so that others 
 hagel writes JSON lines to standard output. They never hold what was sent or answered. They can hold the names of fields hagel does not know, and the host and path of a media address that failed.
 
 - **`start`** says which model is inside, with its checksum, and every limit and setting. `calls_at_once` and `long_calls_at_once` say how much it works on together.
-- **`request`** comes once for each call. `ms` is the time from the whole call to the answer, and `wait_ms` the part spent in the queue. If the caller sent a `traceparent`, its `trace_id` is there.
+- **`request`** comes once for each call. `ms` is the time from the whole call to the answer, and `wait_ms` the part spent in the queue. If the caller sent a `traceparent`, its `trace_id` is there. For a refused call, `error` gives the message sent to the caller. If a limit refused it before work began, `limit` names it as in `start`.
 
 ## Metrics
 

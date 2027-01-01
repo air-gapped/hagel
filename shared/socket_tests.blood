@@ -200,6 +200,9 @@ priv fn check_sockets(watch: std.sync.Mutex<SocketWatch>) needs { std.sys.Host, 
         assert std.text.join(tally.wrong, "\n") == ""
         assert tally.answered > 100 && closed > 200
         assert tally.refused_too_long_in_body > 0 && tally.refused_no_room_in_body > 0
+        let log = std.sys.Stdio.Capture.stdout_text() ?? ""
+        assert log.contains("\"limit\":\"max_all_calls_bytes\",\"error\":\"${Refusal.overloaded().message}\"")
+        assert log.contains("\"limit\":\"max_body_bytes\",\"error\":\"a call may hold 100000 bytes: send less in one call\"")
         assert tally.gave_way > 0 && tally.cut_off > 0
         let closed_by_http = traffic_lock.with({ mut traffic => traffic.connections.map({ connection => connection.fd }) })
         assert watch.with({ mut watch => watch.open.len() }) == closed_by_http.len()

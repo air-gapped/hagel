@@ -123,7 +123,16 @@ pub fn response_body_bytes(response: http.Response) -> u64 {
     }
 }
 
-priv fn is_logged_when_sent(status: u16) -> bool { status == 413 || status == 503 }
+priv fn refusal_message(response: http.Response) -> str {
+    let .Text(body) = response.body else { return "" }
+    try { std.json.Cursor.new(body).field("error")?.field("message")?.as_str()? } catch { std.json.Bad { .. } => return "" }
+}
+
+priv fn log_refusal(meta: http.RequestMeta, path: str, response: http.Response, limit: str, waited_ns: u64 = 0, method: str = "POST") needs { std.sys.Clock, std.sys.Stdio } {
+    log_request(meta, method, path, response.status, .Some(("", refusal_message(response))), 0, limit, .Some(waited_ns))
+}
+
+priv fn is_counted_when_sent(status: u16) -> bool { status == 413 || status == 503 }
 
 pub layer AnswerOnWorker(free_maps: std.sync.Mutex<Vec<std.ReadMap>>, model_start: u64, model_end: u64, call_paths: Vec<str>, meters: Meters, traffic_lock: std.sync.Mutex<Traffic>): http.WorkerHandler needs { CallHandler, std.sys.Clock, std.sys.Stdio } {
     fn handle(meta: http.RequestMeta, mut request: http.Request, _body: http.CompletedBody) -> http.Outcome {
@@ -156,7 +165,7 @@ pub layer AnswerOnWorker(free_maps: std.sync.Mutex<Vec<std.ReadMap>>, model_star
         let end_ns = std.sys.Clock.now()
         if !was_streamed {
             traffic_lock.with({ mut traffic => traffic.replace_reservation_with_answer(meta.conn_id, response_body_bytes(response), end_ns) })
-            if is_logged_when_sent(response.status) { traffic_lock.with({ mut traffic => traffic.mark_refusal_as_logged(meta.conn_id) }) }
+            if is_counted_when_sent(response.status) { traffic_lock.with({ mut traffic => traffic.mark_refusal_as_counted(meta.conn_id) }) }
         }
         meters.record_worked_call(path, response.status, std.u64.saturating_sub(end_ns, meta.start_ns), end_ns - work_start_ns, notes.counter_increments)
         log_request(meta, "POST", path, response.status, .Some((notes.comma_led_log_json, refusal_message)), end_ns - work_start_ns)
@@ -170,18 +179,20 @@ priv layer AnswerWithoutWorker(meters: Meters, max_body_bytes: u64, traffic_lock
     fn check_head(meta: http.RequestMeta, request: http.Request) -> http.ExchangeHeadVerdict {
         let _ = traffic_lock.with({ mut traffic => traffic.bind_fd_if_new(meta.conn_id) })
         let body_bytes = request.head.content_length
-        if body_bytes > max_body_bytes { .Reply(traffic_lock.with({ mut traffic => traffic.body_too_large_response(body_bytes) })) } else { .Proceed }
+        if body_bytes <= max_body_bytes { return .Proceed }
+        let refusal = traffic_lock.with({ mut traffic => traffic.body_too_large_response(body_bytes) })
+        log_refusal(meta, path_of_route(call_paths, meta.route_id), refusal, "max_body_bytes")
+        .Reply(move refusal)
     }
 
     fn on_send(meta: http.RequestMeta, mut head: http.ResponseHead) {
-        if is_logged_when_sent(head.status) {
+        if is_counted_when_sent(head.status) {
             if traffic_lock.with({ mut traffic =>
-                let .Some(position) = traffic.already_logged_refusals.find_index({ refusal => refusal.conn == meta.conn_id }) else { return false }
-                traffic.already_logged_refusals.try_remove(position) is .Some(_)
+                let .Some(position) = traffic.already_counted_refusals.find_index({ refusal => refusal.conn == meta.conn_id }) else { return false }
+                traffic.already_counted_refusals.try_remove(position) is .Some(_)
             }) { return }
             let path = path_of_route(call_paths, meta.route_id)
             meters.count_response(path, head.status)
-            log_request(meta, "POST", path, head.status, .None, 0)
         }
     }
 

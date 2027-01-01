@@ -78,7 +78,7 @@ priv fn log_server_start(settings: [Setting], threads: u64, config: ProgramConfi
     log_line.write()
 }
 
-priv fn log_request(meta: http.RequestMeta, method: str, path: str, status: u16, fields_and_error: Option<(str, str)>, work_ns: u64) needs { std.sys.Clock, std.sys.Stdio } {
+priv fn log_request(meta: http.RequestMeta, method: str, path: str, status: u16, fields_and_error: Option<(str, str)>, work_ns: u64, limit: str = "", waited_ns: Option<u64> = .None) needs { std.sys.Clock, std.sys.Stdio } {
     let log_line = start_log_line(if status >= 500 { "error" } else if status >= 400 { "warn" } else { "info" }, "request")
     log_line.add_number("request_id", meta.request_id)
     if meta.trace is .Some(trace) { log_line.add_text("trace_id", trace.trace_id.to_hex()) }
@@ -88,7 +88,8 @@ priv fn log_request(meta: http.RequestMeta, method: str, path: str, status: u16,
     let answer_ns = std.u64.saturating_sub(std.sys.Clock.now(), meta.start_ns)
     log_line.add_ms_from_ns("ms", answer_ns)
     if fields_and_error is .Some((fields, error)) {
-        log_line.add_ms_from_ns("wait_ms", std.u64.saturating_sub(answer_ns, work_ns))
+        log_line.add_ms_from_ns("wait_ms", waited_ns ?? std.u64.saturating_sub(answer_ns, work_ns))
+        if limit != "" { log_line.add_text("limit", limit) }
         if error.len() > 0 { log_line.add_text("error", error) }
         log_line.json.push(fields)
     }
