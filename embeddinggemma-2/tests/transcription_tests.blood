@@ -23,55 +23,11 @@ fn transcription_config() -> hagel.ProgramConfig {
     }
 }
 
-fn form_boundary(request: http.Request) -> str {
-    let content_type = request.header("content-type") ?? ""
-    let parts = std.text.split(content_type, ";")
-    if !parts[0].trim().eq_ignore_ascii_case("multipart/form-data") { return "" }
-    for part in parts {
-        let parameter = part.trim().strip_prefix("boundary=") ?? ""
-        let boundary = if parameter.starts_with("\"") && parameter.ends_with("\"") && parameter.len() >= 2 { parameter[1..parameter.len() - 1].clone() } else { parameter.clone() }
-        if boundary.len() > 0 && boundary.len() <= 70 { return boundary }
-    }
-    ""
-}
-
-fn file_range_in_form(request: http.Request) -> Option<(u64, u64)> {
-    let boundary = form_boundary(request)
-    if boundary == "" { return .None }
-    let body = request.body_bytes()
-    let first_marker = "--$boundary\r\n"
-    if !std.bytes.starts_with(body, first_marker) { return .None }
-    let marker = "\r\n--$boundary"
-    let part_start = first_marker.len()
-    while part_start < body.len() {
-        let head_search_end = std.num.min(part_start + 8192, body.len())
-        let head_end = std.bytes.find(body, part_start, head_search_end, b"\r\n\r\n")
-        if head_end == head_search_end { return .None }
-        let file_start = head_end + 4
-        let file_end = file_start
-        loop {
-            file_end = std.bytes.find(body, file_end, body.len(), marker)
-            if file_end == body.len() { return .None }
-            let after_marker = body[file_end + marker.len()..]
-            if std.bytes.starts_with(after_marker, b"\r\n") || after_marker == b"--" || std.bytes.starts_with(after_marker, b"--\r\n") { break }
-            file_end += 1
-        }
-        let head_lines = std.bytes.Span { off: part_start.to_u32(), len: (head_end + 2 - part_start).to_u32() }
-        if (try http.header_in(body, head_lines, "content-disposition")).ok() is .Some(span) {
-            let disposition = std.text.from_utf8_slice(body[span.off.to_u64()..span.off.to_u64() + span.len.to_u64()]) ?? ""
-            let fields = std.text.split(disposition, ";")
-            if fields[0].trim().eq_ignore_ascii_case("form-data") && fields.any({ field => field.trim() == "name=\"file\"" || field.trim() == "name=file" }) { return .Some((file_start, file_end)) }
-        }
-        part_start = file_end + marker.len() + 2
-        if body[part_start - 2..part_start] == b"--" { return .None }
-    }
-    .None
-}
-
 layer SumOfFileBytes: hagel.CallHandler needs { std.sys.Clock } {
     fn answer(_model: [u8], _path: str, req: http.Request, call: hagel.Call, mut notes: hagel.CallNotes) -> hagel.CallAnswer fails { hagel.Refusal } {
-        let .Some((start, end)) = file_range_in_form(req) else { fail hagel.Refusal.new("expected a multipart file", "file") }
-        let length = end - start
+        let form = hagel.read_form(req.header("content-type") ?? "", req.body_bytes()) ?? fail hagel.Refusal.new("expected a multipart file", "file")
+        let file = req.body_bytes()[form.file_start..form.file_end]
+        let length = file.len()
         if length > MAX_FILE_BYTES { fail hagel.Refusal.new("the file holds $length bytes", "file", 413) }
         if !call.try_reserve_answer(128) { fail hagel.Refusal.overloaded() }
         for _ in 0..WORK_SECONDS * 20 {
@@ -79,7 +35,7 @@ layer SumOfFileBytes: hagel.CallHandler needs { std.sys.Clock } {
             pause_ms(50)
         }
         let sum = 0u64
-        for byte in req.body_bytes()[start..end] { sum += byte.to_u64() }
+        for byte in file { sum += byte.to_u64() }
         notes = hagel.CallNotes { counter_increments: [WORK_SECONDS, 1], comma_led_log_json: ",\"seconds\":$WORK_SECONDS,\"files\":1" }
         hagel.CallAnswer { body: "{\"length\":$length,\"sum\":$sum}" }
     }
