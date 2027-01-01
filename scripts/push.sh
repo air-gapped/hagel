@@ -72,7 +72,11 @@ upload_and_delete licenses.tar.gz
 cp dist/uploaded "$files/SHA256SUMS"
 cat dist/uploaded >>dist/published
 upload_and_delete SHA256SUMS
-gh release view "v$HAGEL_VERSION" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[] | "\(.digest | ltrimstr("sha256:"))  \(.name)"' | sort >dist/on-the-page
-sort dist/uploaded | cmp - dist/on-the-page || stop "a file on the release page is not the one that was sent"
+for file in $(cut -d ' ' -f 3 dist/uploaded); do
+    sum_on_page=$(gh release view "v$HAGEL_VERSION" --repo "$GITHUB_REPOSITORY" --json assets --jq ".assets[] | select(.name == \"$file\") | .digest // \"\"")
+    # GitHub does not promise a sum for a file on a draft.
+    [ -n "$sum_on_page" ] || sum_on_page=sha256:$(gh release download "v$HAGEL_VERSION" --repo "$GITHUB_REPOSITORY" --pattern "$file" --output - | sha256sum | cut -d ' ' -f 1)
+    grep -qxF "${sum_on_page#sha256:}  $file" dist/uploaded || stop "$file on the release page is not the one that was sent"
+done
 gh release edit "v$HAGEL_VERSION" --repo "$GITHUB_REPOSITORY" --draft=false ||
     [ "$(gh release view "v$HAGEL_VERSION" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = false ] || stop "the release page is still a draft"

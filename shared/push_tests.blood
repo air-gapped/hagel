@@ -44,10 +44,11 @@ case "${0##*/} $1 $2" in
     printf '{"config":{"digest":"%s"}}' "$(cat "$(file_of "$3")")" ;;
 "gh release list") answer "$RELEASES" "$@" ;;
 "gh release create") publish "$1 $2 $3 $6 $7 $8" && while [ "$1" != --notes-file ]; do shift; done && cp "$2" "$folder/draft" ;;
-"gh release upload") publish "$1 $2 $3 ${4##*/}" && sha256sum <"$4" | sed "s|-$|${4##*/}|" >>"$folder/files-of-draft" ;;
+"gh release upload") publish "$1 $2 $3 ${4##*/}" && cp "$4" "$folder/sent-${4##*/}" && sha256sum <"$4" | sed "s|-$|${4##*/}|" >>"$folder/files-of-draft" ;;
 "gh release view")
-    sed "s/^.*  $WRONG_FILE$/0  $WRONG_FILE/; s/\(.*\)  \(.*\)/{\"digest\":\"sha256:\1\",\"name\":\"\2\"}/" "$folder/files-of-draft" | jq -s --argjson draft "$([ -e "$folder/page" ] && echo false || echo true)" '{assets: ., isDraft: $draft}' >"$folder/assets"
+    sed "s/^.*  $WRONG_FILE$/0  $WRONG_FILE/; s/\(.*\)  \(.*\)/{\"digest\":\"sha256:\1\",\"name\":\"\2\"}/" "$folder/files-of-draft" | jq "$([ -z "$WITHOUT_SUMS" ] && echo . || echo .digest=null)" | jq -s --argjson draft "$([ -e "$folder/page" ] && echo false || echo true)" '{assets: ., isDraft: $draft}' >"$folder/assets"
     answer "$(cat "$folder/assets")" "$@" ;;
+"gh release download") [ "$7" = "$WRONG_FILE" ] && echo another || cat "$folder/sent-$7" ;;
 "gh release edit") publish "$1 $2 $3 $6" && mv "$folder/draft" "$folder/page" && [ -z "$LOST_ANSWER" ] ;;
 "gh api -X") publish "$2 $3 $4" && rm "$folder/draft" "$folder/files-of-draft" ;;
 "gh api --paginate")
@@ -85,7 +86,7 @@ esac
 
 fn run_release_script(folder: str, script: str, settings_that_override: [str]) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
     let arguments: Vec<str> = [folder.clone(), script.clone(), "BREAK_AT=0", "GITHUB_REF=refs/heads/main", "GITHUB_REPOSITORY=owner/name", "HAGEL_VERSION=$FIRST_VERSION",
-        "RELEASES=[]", "TAGS=[]", "COMPARED=ahead", "RELEASED_CHANGES=## Next release", "IMAGE_WITH_FFMPEG=", "LABELS=", "WRONG_TAG=", "WRONG_FILE=no-file", "NEWEST_ON_MAIN=COMMIT", "NOT_LOGGED_IN=", "LOST_ANSWER=", "REGISTRY_AUTH_FILE=login",
+        "RELEASES=[]", "TAGS=[]", "COMPARED=ahead", "RELEASED_CHANGES=## Next release", "IMAGE_WITH_FFMPEG=", "LABELS=", "WRONG_TAG=", "WRONG_FILE=no-file", "WITHOUT_SUMS=", "NEWEST_ON_MAIN=COMMIT", "NOT_LOGGED_IN=", "LOST_ANSWER=", "REGISTRY_AUTH_FILE=login",
         r#"RUNS={"workflow_runs":[{"head_sha":"COMMIT","status":"completed","conclusion":"success"}]}"#]
     for setting in settings_that_override { arguments.push(setting.clone()) }
     run_script(r#"
@@ -242,10 +243,15 @@ test "a file that came out wrong on the page keeps the page closed" {
         let temp = std.r#test.TempDir.with_prefix("hagel-release")?
         defer std.r#test.TempDir.close_quiet(move temp)
         lay_out_repository_and_stand_ins(temp.path())?
-        let run = run_release_script(temp.path(), "push.sh", ["WRONG_FILE=tinyasr-linux-x86_64"])?
-        assert run.status is .Code { code: 1 }
-        assert run.stderr.contains("is not the one that was sent")
-        assert !std.sys.Fs.exists(temp.join("page")?)?
+        for without_sums in ["", "yes"] {
+            let run = run_release_script(temp.path(), "push.sh", ["WRONG_FILE=tinyasr-linux-x86_64", "WITHOUT_SUMS=$without_sums"])?
+            assert run.status is .Code { code: 1 }
+            assert run.stderr.contains("tinyasr-linux-x86_64 on the release page is not the one that was sent")
+            assert !std.sys.Fs.exists(temp.join("page")?)?
+        }
+        let run = run_release_script(temp.path(), "push.sh", ["WITHOUT_SUMS=yes"])?
+        assert run.status is .Code { code: 0 }
+        assert std.sys.Fs.exists(temp.join("page")?)?
     }
 }
 

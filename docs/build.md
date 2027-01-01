@@ -116,6 +116,10 @@ Of EmbeddingGemma 2 only the image with media is published, never the text-only 
 
 GitHub then signs where the images and the files came from. [Anybody can check that](check-origin.md), also without the internet.
 
+If only the job `attest` failed, run it again with GitHub's "Re-run failed jobs".
+
+If the release page is open but the job `release` failed, nothing was signed, and the same commit is refused. Write under `## Next release` why there is a new release, push that, and start at step 2.
+
 ## Before you commit
 
 Install [gitleaks](https://github.com/gitleaks/gitleaks), and write a file with the names that must never get out, one on each line. Keep that file outside the repository. Then install the hooks:

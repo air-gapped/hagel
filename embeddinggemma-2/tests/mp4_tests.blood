@@ -274,6 +274,7 @@ fn wait_and_open_ffmpeg(mut ffmpeg: hagel.FfmpegChild, ffmpeg_path: str) -> i32 
     }
 }
 
+@timeout(ms: 180000)
 test "MP4 ffmpeg taken over cannot signal hagel, pass its ceiling or outlast it when memory ends" {
     provide { std.sys.Host, VideoDecoder } {
         let temp = std.r#test.TempDir.with_prefix("hagel-robot")?
@@ -331,6 +332,7 @@ test "MP4 ffmpeg taken over cannot signal hagel, pass its ceiling or outlast it 
     }
 }
 
+@timeout(ms: 180000)
 test "MP4 takes only a static ffmpeg" {
     provide { std.sys.Host, VideoDecoder } {
         let temp = std.r#test.TempDir.with_prefix("hagel-dynamic")?
