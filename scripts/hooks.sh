@@ -134,7 +134,12 @@ hooks.sh:install)
     ! git config core.hooksPath >/dev/null || die "nothing changed: core.hooksPath is set, so git would not run these hooks"
     for hook in $hooks; do may_replace $hook || die "nothing changed: $common/hooks/$hook is not from here"; done
     git config hagel.names "$list" && mkdir -p "$common/hooks" || die "could not set up"
-    for hook in $hooks; do cp "$0" "$common/hooks/$hook" && chmod +x "$common/hooks/$hook" || die "could not write $hook"; done
+    for hook in $hooks; do
+        new=$(mktemp "$common/hooks/.$hook.XXXXXXXX") || die "could not prepare $hook"
+        trap 'rm -f "$new"' EXIT
+        cp "$0" "$new" && chmod +rx "$new" && mv -fT "$new" "$common/hooks/$hook" || die "could not write $hook"
+        trap - EXIT
+    done
     command -v gitleaks >/dev/null || echo "hooks: gitleaks is not installed, so they stop every commit"
     echo "hooks: installed in $common/hooks"
     exit 0 ;;
