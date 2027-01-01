@@ -114,6 +114,6 @@ With queries of 14 tokens, sent eight at a time, it answers 78 a second. One cor
 
 ## Where it comes from
 
-The model is Google's, under [Apache 2.0](LICENSE), with its numbers rounded to eight bits. [MODEL](MODEL) names the exact files. How to calculate it was learnt from [embeddinggemma.c](https://github.com/QuixiAI/embeddinggemma.c).
+The model is Google's, under [Apache 2.0](LICENSE), with its numbers rounded to eight bits. Google asks everybody who runs it to follow the [Gemma Prohibited Use Policy](https://ai.google.dev/gemma/prohibited_use_policy). [MODEL](MODEL) names the exact files. How to calculate it was learnt from [embeddinggemma.c](https://github.com/QuixiAI/embeddinggemma.c).
 
 To build the program yourself, see [Build and change it](../docs/build.md).

@@ -4,3 +4,5 @@ The media build also holds mmproj-embeddinggemma-2-Q8_0.gguf.
 ggml-org converted both to GGUF, Q8_0. Both come from ggml-org/embeddinggemma-2-GGUF at
 https://huggingface.co/ggml-org/embeddinggemma-2-GGUF/tree/6ea3e3a309d12a4779cfda98b8c19800d2d5da71
 Hagel uses both files as supplied.
+Google asks that whoever runs the model follows the Gemma Prohibited Use Policy:
+https://ai.google.dev/gemma/prohibited_use_policy
