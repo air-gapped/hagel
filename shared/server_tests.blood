@@ -326,3 +326,50 @@ test "a call without a free copy of the model is logged with the reason" {
         assert std.sys.Stdio.Capture.stdout_text()?.contains("\"error\":\"hagel has as much to do as it can hold: try again in a second\"")
     }
 }
+
+test "callers who leave the queue are logged and counted once among callers who stay" {
+    provide { std.sys.Clock.Test, std.sys.Stdio.Capture, http.WorkerLane.None, EveryCallIsShort } {
+        let second = 1_000_000_000u64
+        let config = queue_test_config(Limits {
+            max_body_bytes: 1, max_all_calls_bytes: 64_000, small_call_extra_bytes: 0, max_all_answers_bytes: 4096,
+            call_stall_timeout_ms: 500, call_arrival_timeout_ms: 2000, answer_read_timeout_ns: 2 * second, answer_stall_timeout_ns: second,
+            max_short_call_wait_ns: second, max_long_call_wait_ns: second, max_media_call_wait_ns: second,
+            queue_places: 4, short_call_extra_places: 0, max_connections: 16, refused_caller_keep_open_ns: second
+        })
+        let meters = Meters.new(1, config)?
+        defer Meters.close(move meters)
+        let traffic_lock = std.sync.Mutex.new(Traffic { limits: config.limits.clone() })
+        defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
+        check_queue_hangups(traffic_lock, meters, config.call_paths)?
+    }
+}
+
+priv fn check_queue_hangups(traffic_lock: std.sync.Mutex<Traffic>, meters: Meters, paths: Vec<str>) needs { std.sys.Clock, std.sys.Clock.TestControl, std.sys.Stdio, std.sys.Stdio.CaptureControl, http.WorkerLane, CallClassifier, std.test.Asserts } fails { http.Rejected, std.Malformed } {
+    provide { CallQueue(traffic_lock, 0, meters, paths) } {
+        for i in 0..4u64 {
+            let conn = http.ConnId { slot: i.to_u32(), gen: 1 }
+            let meta = http.RequestMeta { conn_id: conn, request_id: 10 + i, route_id: FIRST_CALL_ROUTE }
+            let head = "POST /call HTTP/1.1\r\nHost: local\r\n\r\n"
+            let received = std.bytes.Bytes.new()
+            received.push_str(head)
+            let request = http.Request { head: http.parse_head(received.view_of(), head.len())?, body_span: std.bytes.Span { off: head.len().to_u32(), len: 0 }, rx: move received }
+            assert http.WorkerLane.try_submit(1, conn, meta, move request, .Buffered).is_ok()
+            if i % 2 == 1 { traffic_lock.with({ mut traffic => traffic.mark_call_hung_up(conn) }) }
+        }
+        std.sys.Clock.Test.advance(std.time.millis(250))
+        let replies: Vec<http.OffloadResult<http.Outcome>> = []
+        assert http.WorkerLane.drain_into(1, mut replies) == 2
+        assert http.WorkerLane.drain_into(1, mut replies) == 0
+        assert http.WorkerLane.in_flight() == 2
+        for reply in replies { assert reply.value is .Abort }
+        let log = std.sys.Stdio.Capture.stdout_text()?
+        assert log.lines().len() == 2
+        for id in [11u64, 13] {
+            assert log.contains("\"request_id\":$id,\"method\":\"POST\",\"path\":\"/call\",\"status\":499,\"ms\":250.0,\"wait_ms\":250.0,\"error\":\"the caller hung up\"")
+        }
+        let metrics_text = meters.prometheus_text(2)
+        assert metrics_text.contains("hagel_requests_total{path=\"/call\",status=\"499\"} 2\n")
+        assert metrics_text.contains("hagel_queue_seconds_count 2\n")
+        assert metrics_text.contains("hagel_request_seconds_count 2\n")
+    }
+}

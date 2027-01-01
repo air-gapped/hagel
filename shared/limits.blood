@@ -460,7 +460,7 @@ pub layer ConnectionCloser(traffic_lock: std.sync.Mutex<Traffic>): http.Ticker n
     }
 }
 
-pub layer CallQueue(traffic_lock: std.sync.Mutex<Traffic>, workers: u64): http.WorkerLane needs { http.WorkerLane, std.sys.Clock, CallClassifier } {
+pub layer CallQueue(traffic_lock: std.sync.Mutex<Traffic>, workers: u64, meters: Meters, call_paths: Vec<str>): http.WorkerLane needs { http.WorkerLane, std.sys.Clock, std.sys.Stdio, CallClassifier } {
     fn try_submit(reactor_id: u64, conn: http.ConnId, meta: http.RequestMeta, move req: http.Request, move body: http.CompletedBody) -> Result<(), (http.Overloaded, http.Request)> {
         let decoded_body_bytes = req.body_bytes().len()
         let calls_at_work = http.WorkerLane.in_flight()
@@ -477,7 +477,7 @@ pub layer CallQueue(traffic_lock: std.sync.Mutex<Traffic>, workers: u64): http.W
         if kind.counts_as_long() { kind = CallClassifier.kind(req, true) }
         let call = WaitingCall { conn, meta: queued_meta, request: move req, body: move body, kind }
         traffic_lock.with({ mut traffic => traffic.enqueue(move call) })
-        start_waiting_calls(traffic_lock, workers, reactor_id, queued_meta.start_ns)
+        start_waiting_calls(traffic_lock, workers, meters, call_paths, reactor_id, queued_meta.start_ns)
         .Ok(())
     }
 
@@ -499,10 +499,19 @@ pub layer CallQueue(traffic_lock: std.sync.Mutex<Traffic>, workers: u64): http.W
                 traffic.remove_accepted_call(conn, bytes)
                 caller_hung_up
             })
-            out.push(http.OffloadResult { conn, value: if caller_hung_up { .Abort } else { .Reply(wait_expired_response(call.waited_ns(now_ns), traffic_lock.with({ mut traffic => traffic.refusal_param.clone() }))) } })
+            let waited_ns = call.waited_ns(now_ns)
+            if caller_hung_up {
+                let path = path_of_route(call_paths, call.meta.route_id)
+                meters.record_worked_call(path, CALLER_HUNG_UP_STATUS, waited_ns, 0, [])
+                log_request(call.meta, "POST", path, CALLER_HUNG_UP_STATUS, .Some(("", CALLER_HUNG_UP)), 0)
+                out.push(http.OffloadResult { conn, value: .Abort })
+            } else {
+                let param = traffic_lock.with({ mut traffic => traffic.refusal_param.clone() })
+                out.push(http.OffloadResult { conn, value: .Reply(wait_expired_response(waited_ns, param)) })
+            }
             finished += 1
         }
-        start_waiting_calls(traffic_lock, workers, reactor_id, now_ns)
+        start_waiting_calls(traffic_lock, workers, meters, call_paths, reactor_id, now_ns)
         let refusals = traffic_lock.with({ mut traffic => std.mem.replace(mut traffic.refusals_to_send, []) })
         for (conn, refusal) in move refusals {
             out.push(http.OffloadResult { conn, value: .Reply(move refusal) })
@@ -520,13 +529,17 @@ pub layer CallQueue(traffic_lock: std.sync.Mutex<Traffic>, workers: u64): http.W
     ..
 }
 
-priv fn start_waiting_calls(traffic_lock: std.sync.Mutex<Traffic>, workers: u64, reactor_id: u64, now_ns: u64) needs { http.WorkerLane } {
+priv fn start_waiting_calls(traffic_lock: std.sync.Mutex<Traffic>, workers: u64, meters: Meters, call_paths: Vec<str>, reactor_id: u64, now_ns: u64) needs { http.WorkerLane, std.sys.Clock, std.sys.Stdio } {
     while http.WorkerLane.in_flight() < workers {
         let .Some(call) = traffic_lock.with({ mut traffic => traffic.start_next_call(workers, now_ns) }) else { return }
         let WaitingCall { conn, meta, request, body, kind } = move call
         let bytes = request.rx.len()
         if http.WorkerLane.try_submit(reactor_id, conn, meta, move request, move body) is .Err(_) {
+            let path = path_of_route(call_paths, meta.route_id)
+            meters.count_response(path, 503)
+            log_request(meta, "POST", path, 503, .None, 0)
             traffic_lock.with({ mut traffic =>
+                traffic.mark_refusal_as_logged(conn)
                 traffic.end_work(kind.counts_as_long())
                 if !traffic.has_hung_up(conn) { traffic.refusals_to_send.push((conn, Refusal.overloaded(traffic.refusal_param).to_response())) }
                 traffic.remove_accepted_call(conn, bytes)

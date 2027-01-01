@@ -319,7 +319,8 @@ fn hang_up_on_three_calls(port: u16) -> str needs { std.sys.Net, std.sys.Clock, 
     }
     if !metrics_with_three_calls.contains("hagel_requests_running 2\n") || !metrics_with_three_calls.contains("hagel_requests_waiting 1\n") { return "the three calls were not there" }
     if !metrics_without_the_waiting_one.contains("hagel_requests_running 2\n") || !metrics_without_the_waiting_one.contains("hagel_requests_waiting 0\n") { return "a call waits on although its caller is gone" }
-    if metrics_when_all_are_gone.contains("hagel_requests_total{path=\"/v1/embeddings\",status=\"499\"} 2\n") && metrics_when_all_are_gone.contains("hagel_requests_waiting 0\n") { "" } else { "work went on for callers who are gone" }
+    if !metrics_without_the_waiting_one.contains("hagel_requests_total{path=\"/v1/embeddings\",status=\"499\"} 1\n") { return "the caller who left the queue was not counted" }
+    if metrics_when_all_are_gone.contains("hagel_requests_total{path=\"/v1/embeddings\",status=\"499\"} 3\n") && metrics_when_all_are_gone.contains("hagel_requests_waiting 0\n") { "" } else { "work went on for callers who are gone" }
 }
 
 test "work stops when the caller has hung up" {
@@ -659,13 +660,16 @@ test "with one worker 64 short calls that wait take the places of long ones" {
     assert traffic.is_queue_full(0, true, 1) && !traffic.is_queue_full(0, false, 1)
 }
 
-fn check_media_queue(traffic_lock: std.sync.Mutex<hagel.Traffic>) needs { std.test.Asserts, std.sys.Clock, std.sys.Clock.TestControl, http.WorkerLane } fails { http.Rejected, std.json.Bad } {
+fn check_media_queue(traffic_lock: std.sync.Mutex<hagel.Traffic>) needs { std.test.Asserts, std.sys.Clock, std.sys.Clock.TestControl, std.sys.Stdio, http.WorkerLane } fails { http.Rejected, std.json.Bad, metrics.Error } {
     let picture = r#"{"input":[{"content":[{"type":"im\u0061ge_url","image_url":{"url":"data:image/png;base64,AA=="}}]}]}"#
     let sound = r#"{"input":[{"content":[{"type":"input_audio","input_audio":{"data":"AA==","format":"wav"}}]}]}"#
     let video = r#"{"input":[{"content":[{"type":"video_url","video_url":{"url":"data:video/jpeg;base64,/9g="}}]}]}"#
     let text = r#"{"input":[{"content":[{"type":"text","text":"image_url"}]}]}"#
     let calls = [picture, "${sound}${" ".repeat(70_000)}", text, r#"{"input":"a"}"#, video]
-    provide { hagel.CallQueue(traffic_lock, 0), EmbeddingCallClassifier(true) } {
+    let config = program_config(true, limits_for(true))
+    let meters = hagel.Meters.new(1, config)?
+    defer hagel.Meters.close(move meters)
+    provide { hagel.CallQueue(traffic_lock, 0, meters, config.call_paths), EmbeddingCallClassifier(true) } {
         for i in 0..calls.len() {
             let body = calls[i]
             let head = embeddings_head(body.len())
@@ -707,7 +711,7 @@ fn check_media_queue(traffic_lock: std.sync.Mutex<hagel.Traffic>) needs { std.te
 test "media queue deadlines keep bodies charged until refusal" {
     let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: hagel.Limits { max_all_calls_bytes: 100_000, ..limits_for(true) } })
     defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
-    provide { std.sys.Clock.Test, http.WorkerLane.None } { check_media_queue(traffic_lock)? }
+    provide { std.sys.Clock.Test, std.sys.Stdio.Null, http.WorkerLane.None } { check_media_queue(traffic_lock)? }
 }
 
 test "one without a call gives way first, then one with an answer, then one with a call that arrives, and never one with a call" {

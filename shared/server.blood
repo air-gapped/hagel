@@ -164,20 +164,6 @@ pub layer AnswerOnWorker(free_maps: std.sync.Mutex<Vec<std.ReadMap>>, model_star
     }
 }
 
-priv layer RecordPoolRefusals(meters: Meters, call_paths: Vec<str>, traffic_lock: std.sync.Mutex<Traffic>): http.WorkerLane needs { http.WorkerLane, std.sys.Clock, std.sys.Stdio } {
-    fn try_submit(reactor_id: u64, conn: http.ConnId, meta: http.RequestMeta, move request: http.Request, move body: http.CompletedBody) -> Result<(), (http.Overloaded, http.Request)> {
-        let submitted = http.WorkerLane.try_submit(reactor_id, conn, meta, move request, move body)
-        if submitted is .Err(_) {
-            traffic_lock.with({ mut traffic => traffic.mark_refusal_as_logged(conn) })
-            let path = path_of_route(call_paths, meta.route_id)
-            meters.count_response(path, 503)
-            log_request(meta, "POST", path, 503, .None, 0)
-        }
-        move submitted
-    }
-    ..
-}
-
 priv layer AnswerWithoutWorker(meters: Meters, max_body_bytes: u64, traffic_lock: std.sync.Mutex<Traffic>, call_paths: Vec<str>): http.Exchange needs { http.App, http.WorkerLane, std.sys.Clock, std.sys.Stdio } {
     fn routes(mut router: http.RouterBuilder) fails { http.RouteConflict } { http.App.routes(mut router)? }
 
@@ -230,8 +216,8 @@ pub fn run_server(move server: http.BoundServer, signals: std.sys.SignalWatcher,
         defer std.tasks.Task.join_ok<()>(move running)
         defer pool.close()
         provide { Routes(config), http.WorkerLane.FromPool(pool), ConnectionCloser(traffic_lock) } {
-            provide { RecordPoolRefusals(meters, config.call_paths, traffic_lock) } {
-                provide { LimitedNet(traffic_lock, meters, config.call_paths), CallQueue(traffic_lock, workers) } { provide { AnswerWithoutWorker(meters, config.limits.max_body_bytes, traffic_lock, config.call_paths) } { server.run_on_signals(signals)? } }
+            provide { LimitedNet(traffic_lock, meters, config.call_paths), CallQueue(traffic_lock, workers, meters, config.call_paths) } {
+                provide { AnswerWithoutWorker(meters, config.limits.max_body_bytes, traffic_lock, config.call_paths) } { server.run_on_signals(signals)? }
             }
         }
     }
