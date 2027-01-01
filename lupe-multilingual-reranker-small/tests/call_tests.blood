@@ -35,11 +35,7 @@ test "rerank sorts sigmoid scores stably even at the ends of the range" {
     assert rows[4].1 == 0.0
 }
 
-fn repeated_word(count: u64) -> str {
-    let text = ""
-    for _ in 0..count { text.push(" z") }
-    text
-}
+fn repeated_word(count: u64) -> str { " z".repeat(count) }
 
 test "rerank reports cut documents and returns only the requested results" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
@@ -71,8 +67,7 @@ test "rerank names rejected fields and enforces token and document ceilings befo
         let model_file = std.sys.Fs.read("models/lupe-multilingual-reranker-small-Q8_0.gguf")?
         let model = hagel.open_model(model_file)?
         let tokenizer = open_tokenizer(model_file, model)
-        let thousand_empty_documents = "\"\""
-        for _ in 0..999 { thousand_empty_documents.push(",\"\"") }
+        let thousand_empty_documents = std.text.join(Vec.filled(1000, "\"\""), ",")
         let examples: Vec<(str, str, u16)> = [
             (r#"{"model":"other","query":"q","documents":["d"]}"#, "model", 404),
             (r#"{"query":"","documents":["d"]}"#, "query", 400),
