@@ -8,15 +8,15 @@ Small AI models that run on the CPU you have to spare. Each program is one file 
 |---|---|---|
 | [**EmbeddingGemma 2**](embeddinggemma-2/README.md) | Turns text, pictures, sound and video into embeddings | OpenAI |
 | [**Lupe**](lupe-multilingual-reranker-small/README.md) | Puts documents in order for a query | Cohere, Jina |
-| [**TinyASR**](tinyasr/README.md) | Turns speech into text, in 75 languages, also [while somebody speaks](tinyasr/README.md#write-while-somebody-speaks) | OpenAI |
+| [**TinyASR**](tinyasr/README.md) | Turns speech into text, from files or [while somebody speaks](tinyasr/README.md#write-while-somebody-speaks), in 75 languages, all inside | OpenAI, also Realtime |
 
-No GPU, no internet, nothing to install beside it. *Hagel* is Swedish for hail: small, hard, and it comes in numbers.
+No GPU, and nothing to install beside it. Everything is inside, so it also starts on a closed network. *Hagel* is Swedish for hail: small, hard, and it comes in numbers.
 
 hagel is written in Blood, a very young language, mostly by AI agents. It is opinionated: it does what we wanted, the way we wanted it. There are no guarantees of any kind. If you want it different, fork it.
 
 ## Try it
 
-You need Podman or Docker on Linux, and an x86-64 processor with AVX2. Start a program, give it a few seconds, and ask it from another terminal.
+You need Podman or Docker on Linux, and an x86-64 processor with AVX2. There is no build for ARM. Start a program, give it a few seconds, and ask it from another terminal.
 
 ### Embeddings
 
@@ -44,7 +44,7 @@ curl http://127.0.0.1:8080/v1/rerank \
 
 ### Speech to text
 
-`speech.wav` is a recording of your own, in WAV or FLAC.
+`speech.wav` is a recording of your own, in WAV or FLAC. MP3 and M4A need [an image with FFmpeg](docs/ffmpeg.md).
 
 ```sh
 podman run --rm -p 127.0.0.1:8080:8080 ghcr.io/air-gapped/hagel/tinyasr:0.1
