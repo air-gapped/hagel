@@ -32,15 +32,18 @@ priv fn media_error(param: str, message: str, status: u16 = 400) -> MediaError {
 }
 
 priv const ALIBABA_METADATA: u32 = 0x6464_64c8
+priv const ORACLE_METADATA: u32 = 0xc000_00c0
+priv const AMAZON_METADATA: std.sys.Ipv6Addr = std.sys.Ipv6Addr { hi: 0xfd00_0ec2_0000_0000, lo: 0x254 }
+priv const GOOGLE_METADATA: std.sys.Ipv6Addr = std.sys.Ipv6Addr { hi: 0xfd20_00ce_0000_0000, lo: 0x254 }
 
-priv fn is_local_ipv4(bits: u32) -> bool { bits == 0 || bits == ALIBABA_METADATA || bits >> 24 == 127 || bits >> 16 == 0xa9fe }
+priv fn is_local_ipv4(bits: u32) -> bool { bits >> 24 == 0 || bits == ALIBABA_METADATA || bits == ORACLE_METADATA || bits >> 24 == 127 || bits >> 16 == 0xa9fe }
 
 priv fn is_local_ip(ip: std.sys.IpAddr) -> bool {
     match ip {
         .V4(address) => is_local_ipv4(address.bits())
         .V6(address) => {
             let upper_low_bits = address.lo >> 32
-            if address.hi == 0xfd00_0ec2_0000_0000 && address.lo == 0x254 { return true }
+            if address == AMAZON_METADATA || address == GOOGLE_METADATA { return true }
             if address.hi >> 54 == 0x3fa || (address.hi == 0 && address.lo <= 1) { return true }
             if address.hi >> 48 == 0x2002 { return is_local_ipv4((address.hi >> 16).to_u32()) }
             let holds_ipv4 = (address.hi == 0 && (upper_low_bits == 0 || upper_low_bits == 0xffff || upper_low_bits == 0xffff0000))
