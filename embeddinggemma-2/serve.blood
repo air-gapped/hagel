@@ -148,11 +148,15 @@ priv fn EmbeddingRequest.add_picture(mut request: EmbeddingRequest, mut ids: Vec
     request.pictures.push(move picture)
 }
 
-priv fn add_message_media_and_get_ids(model_file: [u8], model: hagel.Model, tokenizer: Tokenizer, message: std.json.Cursor, mut request: EmbeddingRequest, should_stop: () -> bool, ffmpeg_path: str, try_reserve_answer: u64 -> bool, addresses_allowed: bool = false) -> Vec<u32> needs { hagel.Decoder, LocalHost, hagel.MediaSource, std.tasks.Tasks } fails { hagel.Refusal, std.json.Bad, hagel.NoRoomForFfmpeg, hagel.MediaError } {
+priv fn message_content(message: std.json.Cursor) -> std.json.Cursor fails { hagel.Refusal, std.json.Bad } {
     if message.str_or("role", "user")? != "user" { fail hagel.Refusal.new("role must be user, or left out", "input") }
     let .Some(content) = message.opt_field("content")? else { fail hagel.Refusal.new(TEXT_AND_MEDIA_TAKEN, "input") }
     if !(content.kind()? is .Array) { fail hagel.Refusal.new(TEXT_AND_MEDIA_TAKEN, "input") }
-    let parts = embeddinggemma_2.parts.read_parts(content, ffmpeg_path.len() > 0, if addresses_allowed { .AddressesAllowed } else { .InlineOnly })?
+    content
+}
+
+priv fn add_message_media_and_get_ids(model_file: [u8], model: hagel.Model, tokenizer: Tokenizer, message: std.json.Cursor, mut request: EmbeddingRequest, should_stop: () -> bool, ffmpeg_path: str, try_reserve_answer: u64 -> bool, addresses_allowed: bool) -> Vec<u32> needs { hagel.Decoder, LocalHost, hagel.MediaSource, std.tasks.Tasks } fails { hagel.Refusal, std.json.Bad, hagel.NoRoomForFfmpeg, hagel.MediaError } {
+    let parts = embeddinggemma_2.parts.read_parts(message_content(message)?, !ffmpeg_path.is_empty(), if addresses_allowed { .AddressesAllowed } else { .InlineOnly })?
     let has_film = parts.any({ part => part is .Film(_) || (part is .Address(kind, _) && kind == "video_url") })
     let decoder = hagel.FfmpegChild {}
     if has_film && !hagel.Decoder.try_begin_film(mut decoder, std.tasks.Tasks.width()) { fail hagel.NoRoomForFfmpeg {} }
@@ -162,8 +166,8 @@ priv fn add_message_media_and_get_ids(model_file: [u8], model: hagel.Model, toke
     let open_remote_films: Vec<hagel.OpenMedia> = []
     let film_files: Vec<i32> = []
     defer {
-        for i in 0..open_remote_films.len() { hagel.MediaSource.close(open_remote_films[i]) }
-        for i in 0..film_files.len() { if film_files[i] >= 0 { hagel.Decoder.close(film_files[i]) } }
+        for media in move open_remote_films { hagel.MediaSource.close(media) }
+        for fd in move film_files { if fd >= 0 { hagel.Decoder.close(fd) } }
         if decoder_is_open { hagel.Decoder.stop(mut decoder) } else if decoder.input_file >= 0 { hagel.Decoder.close(decoder.input_file) }
     }
     let ids: Vec<u32> = [FIRST_TOKEN]
@@ -173,14 +177,10 @@ priv fn add_message_media_and_get_ids(model_file: [u8], model: hagel.Model, toke
         if should_stop() { fail hagel.caller_hung_up() }
         let part_param = "input[0].content[$next_part]"
         next_part += 1
-        if part is .Text(text) {
-            refuse_media_as_text(model, text)?
-            adjoining_text.push(text)
-            refuse_long_text(adjoining_text)?
-            continue
+        if !(part is .Text(_)) {
+            append_text_tokens(model_file, tokenizer, model, adjoining_text, mut ids)
+            adjoining_text = ""
         }
-        append_text_tokens(model_file, tokenizer, model, std.bytes.of_str(adjoining_text), mut ids)
-        adjoining_text = ""
         // The server has one ffmpeg slot: a sound in this call would wait for its own film, and a fetch would keep others waiting.
         let must_free_decoder_slot = part is .Address(_, _) || part is .Sound(_)
         if decoder_is_open && must_free_decoder_slot {
@@ -188,49 +188,40 @@ priv fn add_message_media_and_get_ids(model_file: [u8], model: hagel.Model, toke
             decoder = hagel.FfmpegChild { call_deadline_ms: decoder.call_deadline_ms }
             decoder_is_open = false
         }
-        let opened_film: Option<hagel.OpenMedia> = .None
-        let address_param = ""
-        if part is .Address(kind, url) {
-            let param = "$part_param.$kind.url"
-            let media = hagel.MediaSource.open(url, param, should_stop)?
-            if kind == "video_url" {
+        let (film, param) = match move part {
+            .Text(text) => {
+                refuse_media_as_text(model, text)?
+                adjoining_text.push(text)
+                refuse_long_text(adjoining_text)?
+                continue
+            }
+            .Picture(file) => { request.add_still_picture(mut ids, move file, "$part_param.image_url.url")?; continue }
+            .Sound(file) => { request.add_sound(mut ids, move file, "$part_param.input_audio.data", ffmpeg_path, should_stop)?; continue }
+            .JpegFrames(frames) => { request.add_jpeg_frames(mut ids, move frames, "$part_param.video_url.url", should_stop)?; continue }
+            .Address(kind, url) => {
+                let param = "$part_param.$kind.url"
+                let media = hagel.MediaSource.open(url, param, should_stop)?
+                if kind != "video_url" {
+                    let file = read_addressed_picture_or_sound(media, kind, param, ffmpeg_path, should_stop)?
+                    if kind == "image_url" { request.add_still_picture(mut ids, move file, param)? }
+                    else { request.add_sound(mut ids, move file, param, ffmpeg_path, should_stop)? }
+                    continue
+                }
                 open_remote_films.push(media)
-                opened_film = .Some(media)
-                part = .Film([])
-            } else {
-                defer hagel.MediaSource.close(media)
-                address_param = param.clone()
-                let file = read_addressed_picture_or_sound(media, kind, param, ffmpeg_path, should_stop)?
-                part = if kind == "image_url" { .Picture(move file) } else { .Sound(move file) }
+                if media.disk.fd >= 0 { hagel.open_decoder(mut decoder, ffmpeg_path, should_stop)?; decoder_is_open = true }
+                (index_opened_film(mut decoder, media, param, should_stop, request.total_film_decode_pixels)?, param)
             }
-        }
-        match move part {
-            .Picture(file) => {
-                let param = if address_param == "" { "$part_param.image_url.url" } else { address_param }
-                let (size, orientation) = check_picture_and_get_size_and_orientation(file, PICTURE_TOKEN_BUDGET) catch { PictureError { message: reason } => fail hagel.Refusal.new(reason, param) }
-                request.add_picture(mut ids, Picture.new(move file, size, orientation, ids.len() + 1, PICTURE_TOKEN_BUDGET, param), PICTURE_TOKEN)?
-            }
-            .Sound(file) => request.add_sound(mut ids, move file, if address_param == "" { "$part_param.input_audio.data" } else { address_param }, ffmpeg_path, should_stop)?
-            .JpegFrames(frames) => request.add_jpeg_frames(mut ids, move frames, "$part_param.video_url.url", should_stop)?
             .Film(file) => {
                 let param = "$part_param.video_url.url"
-                let is_read_over_http = opened_film is .Some(media) && media.disk.fd < 0
-                if !decoder_is_open && !is_read_over_http {
-                    hagel.open_decoder(mut decoder, ffmpeg_path, should_stop)?
-                    decoder_is_open = true
-                }
-                let film = if opened_film is .Some(media) { index_opened_film(mut decoder, media, param, should_stop, request.total_film_decode_pixels)? } else {
-                    if hagel.Decoder.set_input(mut decoder, file) != 0 { fail hagel.Refusal.new("cannot open the video in memory", param) }
-                    index_film(mut decoder, file, param, should_stop)?
-                }
-                film_files.push(decoder.input_file)
-                decoder.input_file = -1
-                request.add_film(mut ids, move film, param)?
+                if !decoder_is_open { hagel.open_decoder(mut decoder, ffmpeg_path, should_stop)?; decoder_is_open = true }
+                if hagel.Decoder.set_input(mut decoder, file) != 0 { fail hagel.Refusal.new("cannot open the video in memory", param) }
+                (index_film(mut decoder, file, param, should_stop)?, param)
             }
-            .Text(_) | .Address(_, _) => ()
         }
+        film_files.push(std.mem.replace(mut decoder.input_file, -1))
+        request.add_film(mut ids, move film, param)?
     }
-    append_text_tokens(model_file, tokenizer, model, std.bytes.of_str(adjoining_text), mut ids)
+    append_text_tokens(model_file, tokenizer, model, adjoining_text, mut ids)
     if ids.len() == 1 { fail hagel.Refusal.new("an input is empty", "input") }
     ids.push(LAST_TOKEN)
     if ids.len() > MAX_INPUT_TOKENS { fail input_too_long_refusal() }
@@ -242,12 +233,18 @@ priv fn add_message_media_and_get_ids(model_file: [u8], model: hagel.Model, toke
 }
 
 priv fn read_addressed_picture_or_sound(media: hagel.OpenMedia, kind: str, param: str, ffmpeg_path: str, should_stop: () -> bool) -> Vec<u8> needs { hagel.MediaSource } fails { hagel.Refusal, hagel.MediaError } {
+    defer hagel.MediaSource.close(media)
     if kind == "audio_url" && ffmpeg_path != "" {
         if media.size > MAX_ADDRESSED_SOUND_BYTES_WITH_FFMPEG { fail hagel.Refusal.new("send at most 64 MiB of sound", param) }
     } else if media.size > MAX_ADDRESSED_PICTURE_OR_SOUND_BYTES { fail hagel.Refusal.new("send a picture or sound of at most 15 MB", param) }
     let file = Vec.filled(media.size, 0u8)
     hagel.MediaSource.read(media, 0, mut file, should_stop)?
     file
+}
+
+priv fn EmbeddingRequest.add_still_picture(mut request: EmbeddingRequest, mut ids: Vec<u32>, move file: Vec<u8>, param: str) fails { hagel.Refusal } {
+    let (size, orientation) = check_picture_and_get_size_and_orientation(file, PICTURE_TOKEN_BUDGET) catch { PictureError { message } => fail hagel.Refusal.new(message, param) }
+    request.add_picture(mut ids, Picture.new(move file, size, orientation, ids.len() + 1, PICTURE_TOKEN_BUDGET, param), PICTURE_TOKEN)?
 }
 
 priv fn EmbeddingRequest.add_sound(mut request: EmbeddingRequest, mut ids: Vec<u32>, move file: Vec<u8>, param: str, ffmpeg_path: str, should_stop: () -> bool) needs { hagel.Decoder } fails { hagel.Refusal, hagel.NoRoomForFfmpeg } {
