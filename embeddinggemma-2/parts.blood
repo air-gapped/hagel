@@ -16,10 +16,6 @@ priv const JPEG_FRAMES_NEEDED: str = "send comma-separated base64 JPEG frames as
 
 pub fn read_parts(content: std.json.Cursor, films_enabled: bool = false, address_policy: AddressPolicy = .InlineOnly) -> Vec<Part> fails { hagel.Refusal } {
     let kind = content.kind() catch { _ => fail hagel.Refusal.new(FLAT_LIST_NEEDED, CONTENT_PARAM) }
-    if kind is .Str {
-        let text = content.as_str() catch { _ => fail hagel.Refusal.new("send content as a valid JSON string", CONTENT_PARAM) }
-        return [.Text(move text)]
-    }
     if !(kind is .Array) { fail hagel.Refusal.new("send content as a string or a list of parts", CONTENT_PARAM) }
 
     let rest = content

@@ -31,20 +31,14 @@ fn test_video(url: str) -> str { "{\"type\":\"video_url\",\"video_url\":{\"url\"
 const TEST_PICTURE: str = r#"{"type":"image_url","image_url":{"url":"data:image/png;base64,iVBORw=="}}"#
 const TEST_VIDEO_URL: str = "data:video/jpeg;base64,"
 
-test "parts read a message string and unescape its text" {
-    let parts = parts_of(r#""a \u00e5 boat""#)?
-    assert parts.len() == 1
-    assert parts[0] is .Text(text) && text == "a å boat"
-}
-
 test "parts keep all kinds and frames in caller order without opening files" {
     let audio = test_audio("wav", "UklGRg==")
     let video = test_video("${TEST_VIDEO_URL}/9gB,/9gC")
-    let body = message([text_part("first"), TEST_PICTURE, audio, video, text_part("last")])
+    let body = message([r#"{"type":"text","text":"a \u00e5 boat"}"#, TEST_PICTURE, audio, video, text_part("last")])
     let content = std.json.Cursor.new(body).field("input")?.index(0)?.field("content")?
     let parts = embeddinggemma_2.parts.read_parts(content)?
     assert parts.len() == 5
-    assert parts[0] is .Text(text) && text == "first"
+    assert parts[0] is .Text(text) && text == "a å boat"
     assert parts[1] is .Picture(file) && file.len() == 4 && file[0] == 137 && file[3] == 71
     assert parts[2] is .Sound(file) && file.len() == 4 && file[0] == 82 && file[3] == 70
     assert parts[3] is .JpegFrames(frames) && frames.len() == 2 && frames[0].len() == 3 && frames[1].len() == 3 && frames[0][2] == 1 && frames[1][2] == 2
