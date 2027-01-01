@@ -123,6 +123,25 @@ test "a bad request is refused and never stops the program" {
     }
 }
 
+test "text and media calls take one JSON object with optional trailing whitespace" {
+    provide { VideoDecoder, std.sys.Host, std.tasks.PoolTasks } {
+        let model_file = std.sys.Fs.read(MODEL)?
+        let model = hagel.open_model(model_file)?
+        let tokenizer = open_tokenizer(model_file, model)
+        for takes_media in [false, true] {
+            model.has_media = takes_media
+            let first = r#"{"input":"a"}"#
+            for tail in [r#" {"input":"b"}"#, "{}", " true", " junk"] {
+                let response = respond(model_file, model, tokenizer, "$first$tail", mut CallFacts {}, { _ => true }, { => false })
+                assert response.status == 400 && refusal_message_of(response) == "the body must be one JSON object"
+                let .Text(body) = response.body else { assert false; return }
+                assert std.json.Cursor.new(body).field("error")?.field("param")?.as_str()? == "body"
+            }
+            assert respond(model_file, model, tokenizer, "$first \t\r\n", mut CallFacts {}, { _ => true }, { => false }).status == 200
+        }
+    }
+}
+
 test "images, audio and video are refused with a clear message" {
     provide { VideoDecoder, std.sys.Host, std.tasks.PoolTasks } {
         let model_file = std.sys.Fs.read(MODEL)?

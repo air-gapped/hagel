@@ -64,6 +64,9 @@ pub fn read_request(model_file: [u8], model: hagel.Model, tokenizer: Tokenizer, 
     let fields = std.json.Cursor.new(body)
     if !(fields.kind()? is .Object) { fail hagel.Refusal.new("the body must be a JSON object", "body") }
     hagel.require_served_model(NAME, fields.str_or("model", NAME)?)?
+    let scan = fields
+    scan.skip_value()?
+    if !scan.at_end() { fail hagel.Refusal.new("the body must be one JSON object", "body") }
     let dimensions = fields.opt_u64("dimensions")? ?? EMBEDDING_WIDTH
     if !(dimensions == EMBEDDING_WIDTH || dimensions == 512 || dimensions == 256 || dimensions == 128) { fail hagel.Refusal.new("dimensions must be 768, 512, 256 or 128", "dimensions") }
     let format = fields.str_or("encoding_format", "float")?
