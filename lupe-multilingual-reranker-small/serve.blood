@@ -95,7 +95,7 @@ pub fn read_request(model_file: [u8], model: hagel.Model, tokenizer: Tokenizer, 
         let text = text_value.as_str()?
         refuse_inline_picture(text, path)?
         let document_tokens = tokenize_one_past(model_file, tokenizer, model, std.bytes.of_str(text), max_document_tokens)
-        let pair_tokens = join_pair(query_tokens, document_tokens, query_tokens.len() + MARKS_PER_PAIR + max_document_tokens)
+        let pair_tokens = join_pair(query_tokens, document_tokens, max_document_tokens)
         request.total_tokens += pair_tokens.len()
         if request.total_tokens > MAX_CALL_TOKENS {
             fail hagel.Refusal.new("a call may hold 131,072 tokens in its pairs. Use fewer documents or a smaller max_tokens_per_doc.", "documents")

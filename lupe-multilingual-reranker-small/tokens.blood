@@ -78,9 +78,8 @@ pub fn tokenize_one_past(model_file: [u8], tokenizer: Tokenizer, model: hagel.Mo
     ids
 }
 
-pub fn join_pair(query: [u32], document: [u32], max_tokens: u64) -> Vec<u32> {
-    let document_room = max_tokens.saturating_sub(query.len() + MARKS_PER_PAIR)
-    let kept = std.num.min(document.len(), document_room)
+pub fn join_pair(query: [u32], document: [u32], max_document_tokens: u64) -> Vec<u32> {
+    let kept = std.num.min(document.len(), max_document_tokens)
     let ids: Vec<u32> = Vec.with_capacity(query.len() + kept + MARKS_PER_PAIR)
     ids.push(BOS_ID)
     for id in query { ids.push(id) }
