@@ -71,10 +71,12 @@ priv const MAX_TOKENS_WITHOUT_ADVANCE: u64 = 5
 
 priv const FRAMES_BETWEEN_STOP_CHECKS: u64 = 16
 priv const MAX_KEPT_TOKEN_PRODUCTS: u64 = 64
+priv const MAX_KEPT_DECODER_STEPS: u64 = 64
 priv const OUTPUTS_AT_ONCE: u64 = 32
 pub const MIN_FEATURE_FRAMES: u64 = 16
 
-priv struct Memory {
+@derive(Eq)
+struct Memory {
     last_written: Vec<u32>,
     decoded: Vec<f32>,
     hidden: Vec<f32>,
@@ -82,7 +84,7 @@ priv struct Memory {
     language: u64,
 }
 
-priv fn Model.new_memory(model: Model, weights: [u8], language: u64) -> Memory {
+fn Model.new_memory(model: Model, weights: [u8], language: u64) -> Memory {
     let width = if model.lstm is .Some(layer) { layer.hidden } else { 0 }
     let memory = Memory { last_written: Vec.new(), decoded: Vec.new(), hidden: Vec.filled<f32>(width, 0.0), cell: Vec.filled<f32>(width, 0.0), language }
     // the LSTM learned to start from a blank
@@ -184,21 +186,34 @@ priv fn Memory.remember(mut memory: Memory, id: u32, context_length: u64) {
     if memory.last_written.len() > context_length { memory.last_written.drop_front(1) }
 }
 
-priv struct TokenProducts {
-    ids: Vec<u32>,
-    rows: Vec<Vec<f32>>,
+struct DecoderStep { before: Memory, id: u32, after: Memory }
+
+struct TokenProducts {
+    ids: Vec<u32> = [],
+    rows: Vec<Vec<f32>> = [],
+    steps: Vec<DecoderStep> = [],
 }
 
-priv fn Model.add_waiting_tokens(model: Model, weights: [u8], mut hypotheses: Vec<Hypothesis>, mut seen: TokenProducts) {
+priv fn TokenProducts.find_step(seen: TokenProducts, before: Memory, id: u32) -> Option<Memory> {
+    for step in seen.steps { if step.id == id && step.before == before { return .Some(step.after.clone()) } }
+    .None
+}
+
+fn Model.add_waiting_tokens(model: Model, weights: [u8], mut hypotheses: Vec<Hypothesis>, mut seen: TokenProducts) {
     let waiting = Vec.new<u64>()
-    for i in 0..hypotheses.len() { if hypotheses[i].has_waiting_token { waiting.push(i) } }
+    let befores: Vec<Memory> = []
+    for i in 0..hypotheses.len() {
+        if !hypotheses[i].has_waiting_token { continue }
+        hypotheses[i].has_waiting_token = false
+        if seen.find_step(hypotheses[i].memory, hypotheses[i].tokens[hypotheses[i].tokens.len() - 1].id) is .Some(after) { hypotheses[i].memory = after; continue }
+        waiting.push(i)
+        befores.push(hypotheses[i].memory.clone())
+    }
     let count = waiting.len()
     if count == 0 { return }
     let decoded = Vec.new<f32>()
     for i in waiting {
-        let id = hypotheses[i].tokens[hypotheses[i].tokens.len() - 1].id
-        hypotheses[i].has_waiting_token = false
-        hypotheses[i].memory.remember(id, model.context_length)
+        hypotheses[i].memory.remember(hypotheses[i].tokens[hypotheses[i].tokens.len() - 1].id, model.context_length)
         decoded.append_copy(model.context_vector(weights, hypotheses[i].memory.last_written))
     }
     if model.lstm is .Some(layer) {
@@ -223,7 +238,14 @@ priv fn Model.add_waiting_tokens(model: Model, weights: [u8], mut hypotheses: Ve
     }
     let projected = model.joiner_decoder.apply_here(weights, decoded, count)
     let projected_width = projected.len() / count
-    for row in 0..count { hypotheses[waiting[row]].memory.decoded = projected[row * projected_width..(row + 1) * projected_width].to_vec() }
+    let row = 0u64
+    for before in move befores {
+        let i = waiting[row]
+        hypotheses[i].memory.decoded = projected[row * projected_width..(row + 1) * projected_width].to_vec()
+        if seen.steps.len() == MAX_KEPT_DECODER_STEPS { seen.steps.drop_front(1) }
+        seen.steps.push(DecoderStep { before, id: hypotheses[i].tokens[hypotheses[i].tokens.len() - 1].id, after: hypotheses[i].memory.clone() })
+        row += 1
+    }
 }
 
 priv fn TokenProducts.find_or_compute(mut seen: TokenProducts, weights: [u8], model: Model, layer: Lstm, id: u32) -> Vec<f32> {
@@ -238,7 +260,7 @@ priv fn TokenProducts.find_or_compute(mut seen: TokenProducts, weights: [u8], mo
     row
 }
 
-priv struct Hypothesis {
+struct Hypothesis {
     memory: Memory,
     log_probability: f32,
     tokens: Vec<Token>,
@@ -378,7 +400,7 @@ priv fn Model.beam_search_by_frame(model: Model, weights: [u8], should_stop: () 
     let width = model.joiner_encoder.outputs()
     let hypotheses = Vec.new<Hypothesis>()
     hypotheses.push(Hypothesis { memory: model.new_memory(weights, language), log_probability: 0.0, tokens: Vec.new(), has_waiting_token: false })
-    let products = TokenProducts { ids: Vec.new(), rows: Vec.new() }
+    let products = TokenProducts {}
     let blank = blank_output(model.outputs[language].ids)
     for frame in 0..frames {
         if frame % FRAMES_BETWEEN_STOP_CHECKS == 0 && should_stop() { return Vec.new() }
@@ -429,7 +451,7 @@ priv fn Model.beam_search_by_duration(model: Model, weights: [u8], should_stop: 
     if frames == 0 { return Vec.new() }
     let projected = model.joiner_encoder.apply_parallel(weights, encoded, frames)
     let width = model.joiner_encoder.outputs()
-    let products = TokenProducts { ids: Vec.new(), rows: Vec.new() }
+    let products = TokenProducts {}
     let blank = blank_output(model.outputs[language].ids)
     let waiting_by_frame = Vec.new<Vec<Hypothesis>>()
     for _ in 0..frames { waiting_by_frame.push(Vec.new<Hypothesis>()) }

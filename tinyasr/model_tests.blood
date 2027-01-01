@@ -41,3 +41,62 @@ test "one or two words alone are heard" {
         }
     }
 }
+
+fn after_tokens(model: Model, weights: [u8], language: u64, ids: [u32], mut products: TokenProducts) -> Memory {
+    let hypotheses: Vec<Hypothesis> = [Hypothesis { memory: model.new_memory(weights, language), log_probability: 0.0, tokens: [], has_waiting_token: false }]
+    for id in ids {
+        hypotheses[0].tokens.push(Token { id, frame: 0 })
+        hypotheses[0].has_waiting_token = true
+        model.add_waiting_tokens(weights, mut hypotheses, mut products)
+    }
+    hypotheses[0].memory.clone()
+}
+
+test "a kept decoder step is never taken for that of another text or language, also when two searches share the steps" {
+    provide { std.sys.Host, std.os.Libc } {
+        let file = std.sys.Fs.open("models/tinyasr.gguf", .Read)?
+        defer std.sys.close_quiet(move file)
+        let maps = hagel.open_map_for_each_worker(file, 1)?
+        defer hagel.close_maps(move maps)
+        let archive = maps[0].view_of()
+        let engine = tinyasr.open_engine(archive)?
+        for route in engine.routes {
+            let model = engine.models[route.model]
+            let weights = archive[route.weights_at..]
+            let shared = TokenProducts {}
+            let searches: [(u64, Vec<u32>); 4] = [(route.language, [11, 20, 21, 22]), (route.language, [12, 20, 21, 22]), (route.language, [20, 21, 22]), ((route.language + 1) % model.langs.len(), [11, 20, 21, 22])]
+            for (language, ids) in searches {
+                let alone = after_tokens(model, weights, language, ids, mut TokenProducts {})
+                let first = after_tokens(model, weights, language, ids, mut shared)
+                let steps = shared.steps.len()
+                let again = after_tokens(model, weights, language, ids, mut shared)
+                assert shared.steps.len() == steps
+                for memory in [first, again] { assert memory.decoded == alone.decoded && memory.hidden == alone.hidden && memory.cell == alone.cell }
+            }
+        }
+    }
+}
+
+test "a row among seventeen comes out as it does alone, in every matrix of the decoder" {
+    provide { std.sys.Host, std.os.Libc } {
+        let file = std.sys.Fs.open("models/tinyasr.gguf", .Read)?
+        defer std.sys.close_quiet(move file)
+        let maps = hagel.open_map_for_each_worker(file, 1)?
+        defer hagel.close_maps(move maps)
+        let archive = maps[0].view_of()
+        let engine = tinyasr.open_engine(archive)?
+        for route in engine.routes {
+            let model = engine.models[route.model]
+            let weights = archive[route.weights_at..]
+            let matrices: Vec<tinyasr.linear.Linear> = [model.joiner_decoder.clone()]
+            if model.lstm is .Some(layer) { matrices.append_cloned([layer.from_hidden.clone(), layer.proj.clone()]) }
+            if model.conv2 is .Some(second) { matrices.append_cloned([second.input.clone(), second.output.clone()]) }
+            for matrix in matrices {
+                let inputs = matrix.inputs()
+                let rows = [(i * 37 % 101).to_f32() / 50.0 - 1.0 for i in 0..17 * inputs]
+                let together = matrix.apply_here(weights, rows, 17)
+                for row in 0..17u64 { assert matrix.apply_here(weights, rows[row * inputs..(row + 1) * inputs], 1) == together[row * matrix.outputs()..(row + 1) * matrix.outputs()].to_vec() }
+            }
+        }
+    }
+}
