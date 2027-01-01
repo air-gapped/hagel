@@ -97,6 +97,7 @@ async def write_while(sound):  # gives 24 kHz mono, 16 bits, in pieces of 0.1 s 
         async def send():
             async for piece in sound:
                 await talk.input_audio_buffer.append(audio=base64.b64encode(piece).decode())
+            await talk.input_audio_buffer.commit()  # the last sentence
 
         sending = asyncio.create_task(send())
         async for event in talk:
@@ -108,10 +109,12 @@ async def write_while(sound):  # gives 24 kHz mono, 16 bits, in pieces of 0.1 s 
 
 - **Name the language** if you know it. If more than one may be heard, name them all: `"languages": ["sv", "en"]`. Speech or song in a language you have not named often gives an empty text. Each sentence with at least 2 seconds of speech is then written in the one that fits. The words written while it is spoken can still be in the language before. With no language named, it is guessed from the first 2 seconds of speech and kept for the whole talk. Sentences that end before that can come in a wrong language.
 - **Keywords** work as for a file: `"keywords": ["ljudredigering", "originalmanus"]` beside `languages`. They help the final text only, not the words written while it is spoken. A new list replaces the old one and an empty list takes it away.
-- **A sentence ends** at a full stop, question mark or exclamation mark with more speech after it, after a silence, or after 15 seconds. With `turn_detection` set to `null` you end it yourself with `commit`.
+- **A sentence ends** at a full stop, question mark or exclamation mark with more speech after it, after a silence, or after 15 seconds. With `turn_detection` set to `null`, only `commit` and the 15 seconds end it. When the sound is over, send `commit`, or the last sentence gets no final text until silence follows.
 - **`silence_duration_ms`** can be from 1600 to 15000; less is taken as 1600, more is refused. `session.updated` says what is really used.
 - **Not taken**: other sound than 24 kHz PCM, `semantic_vad`, noise reduction and `prompt`. Each gets an error that names the field.
 - **At most 8 talks** at once, each up to 60 minutes. One too many gets a 503 with `Retry-After` before the socket opens.
+- **A talk is closed** after 60 seconds without a message, and after 5 minutes without speech. So send the silence too when the microphone is muted; a ping is not enough.
+- **Give it 2 threads or more** if files come at the same time. With one thread a long file can hold a talk up until it is closed.
 
 ## Get subtitles
 

@@ -91,26 +91,37 @@ priv fn refuse_unless_empty(value: Option<view std.json.Value>, name: str) fails
     if value is .Some(given) && !given.is_null() && given.len() > 0 || value is .Some(number) && number.is_number() { fail hagel.Refusal.new("$name is not supported", name) }
 }
 
+priv fn refuse_unless_object(value: std.json.Value, name: str) fails { hagel.Refusal } {
+    if !value.is_object() && !value.is_null() { fail hagel.Refusal.new("$name must be an object", name) }
+}
+
 pub fn TalkSettings.with_changes(settings: TalkSettings, session: std.json.Value, codes: Vec<str>) -> TalkSettings fails { hagel.Refusal } {
     let changed = settings.clone()
+    refuse_unless_object(session, "session")?
     if session.get_view("type") is .Some(type) && (type.as_str() ?? "") != "transcription" { fail hagel.Refusal.new("only sessions of type transcription are supported", "session.type") }
     refuse_unless_empty(session.get_view("include"), "session.include")?
     let .Some(audio) = session.get_view("audio") else { return changed }
+    refuse_unless_object(audio, "session.audio")?
     let .Some(input) = audio.get_view("input") else { return changed }
+    refuse_unless_object(input, "session.audio.input")?
     if input.get_view("format") is .Some(format) {
         if (format.at_member_str("type")) != "audio/pcm" || (format.get_view("rate") is .Some(rate) && (rate.as_u64() ?? 0) != TALK_SOUND_RATE.to_u64()) { fail hagel.Refusal.new("the sound must be audio/pcm at $TALK_SOUND_RATE Hz", "session.audio.input.format") }
     }
     refuse_unless_empty(input.get_view("noise_reduction"), "session.audio.input.noise_reduction")?
     if input.get_view("transcription") is .Some(transcription) {
+        refuse_unless_object(transcription, "session.audio.input.transcription")?
         if transcription.get_view("model") is .Some(model) { hagel.require_served_model(MODEL_NAME, model.as_str() ?? "")? }
         for name in ["prompt", "delay"] { refuse_unless_empty(transcription.get_view(name), "session.audio.input.transcription.$name")? }
         let names_languages = transcription.get_view("language") is .Some(_) || transcription.get_view("languages") is .Some(_)
         let languages: Vec<str> = []
-        if transcription.get_view("language") is .Some(language) && language.as_str() is .Some(code) { languages.push(supported_language_code(code, codes)?) }
-        if transcription.get_view("languages") is .Some(listed) { for i in 0..listed.len() {
-            if i == 0 && !languages.is_empty() { fail hagel.Refusal.new("send language or languages, not both", "languages") }
-            if listed.at_view(i) is .Some(language) { add_possible_language(mut languages, language.as_str() ?? "", codes)? }
-        } }
+        if transcription.get_view("language") is .Some(language) && !language.is_null() { languages.push(supported_language_code(language.as_str() ?? "", codes)?) }
+        if transcription.get_view("languages") is .Some(listed) {
+            if !listed.is_array() && !listed.is_null() { fail hagel.Refusal.new("languages takes a list of texts", "languages") }
+            for i in 0..listed.len() {
+                if i == 0 && !languages.is_empty() { fail hagel.Refusal.new("send language or languages, not both", "languages") }
+                if listed.at_view(i) is .Some(language) { add_possible_language(mut languages, language.as_str() ?? "", codes)? }
+            }
+        }
         if names_languages { changed.languages = move languages }
         if transcription.get_view("keywords") is .Some(listed) {
             if !listed.is_array() && !listed.is_null() { fail hagel.Refusal.new("keywords takes a list of texts", "keywords") }
@@ -244,6 +255,7 @@ priv fn words_until_best_cut(words: [Word], rules: tinyasr.langs.Lang) -> u64 {
 }
 
 pub fn TalkState.end_sentence(mut state: TalkState, ear: TalkEar, model_bytes: [u8], end: SentenceEnd) -> bool needs { std.tasks.Tasks } {
+    if ear.call.should_stop() { return false }
     state.find_language_of_sentence(ear)
     state.heard_again_until = state.sentence.end_sample()
     let code = state.sentence.language_code.clone()

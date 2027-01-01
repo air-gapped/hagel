@@ -330,6 +330,26 @@ test "a new talk is refused while sound waits for a worker, not while its own ta
     }
 }
 
+test "at most two ordinary calls work at once beside talks, and one that has waited five seconds goes before a talk" {
+    let second = 1_000_000_000u64
+    let limits = Limits {
+        max_body_bytes: 1, max_all_calls_bytes: 64_000, small_call_extra_bytes: 0, max_all_answers_bytes: 4096,
+        call_stall_timeout_ms: 1, call_arrival_timeout_ms: 1, answer_read_timeout_ns: 1, answer_stall_timeout_ns: 1,
+        max_short_call_wait_ns: 20 * second, max_long_call_wait_ns: 20 * second, max_media_call_wait_ns: 20 * second,
+        queue_places: 1, short_call_extra_places: 1, max_connections: 1, refused_caller_keep_open_ns: 1
+    }
+    for (calls_at_work, waited_seconds, may_start, goes_before_the_talk) in [(1u64, 5u64, true, true), (1, 4, true, false), (2, 5, false, false)] {
+        let traffic = traffic_with_a_test_talk(limits)
+        traffic.talks[0].messages = messages_of(["sound"])
+        traffic.calls_at_work = calls_at_work
+        traffic.max_calls_at_work = 2
+        let conn = http.ConnId { slot: 2, gen: 1 }
+        traffic.waiting_calls.push(WaitingCall { conn, meta: http.RequestMeta { conn_id: conn, start_ns: (10 - waited_seconds) * second }, request: request_for_talk_work(), body: .Empty, kind: .Short })
+        assert traffic.can_start(traffic.waiting_calls[0], 4, 10 * second) == may_start
+        assert traffic.start_next_talk_work(4, 10 * second) is .None == goes_before_the_talk
+    }
+}
+
 pub fn traffic_with_a_test_talk(limits: Limits) -> Traffic {
     Traffic { limits: limits.clone(), max_talks: 1, talks: [Talk { conn: http.ConnId { slot: 1, gen: 1 }, request_id: 1, began_ns: 0, last_message_ns: 0 }] }
 }

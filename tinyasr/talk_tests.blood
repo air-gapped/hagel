@@ -27,6 +27,11 @@ test "a talk takes what it can keep and refuses the rest with the name of the fi
         ("\"transcription\":{\"language\":\"xx\"}", "language"),
         ("\"transcription\":{\"languages\":[\"xx\"]}", "languages"),
         ("\"transcription\":{\"language\":\"sv\",\"languages\":[\"en\"]}", "languages"),
+        ("\"transcription\":\"tinyasr\"", "session.audio.input.transcription"),
+        ("\"transcription\":{\"language\":5}", "language"),
+        ("\"transcription\":{\"language\":\"\"}", "language"),
+        ("\"transcription\":{\"languages\":\"sv\"}", "languages"),
+        ("\"transcription\":{\"languages\":{\"a\":\"sv\"}}", "languages"),
         ("\"transcription\":{\"keywords\":\"manus\"}", "keywords"),
         ("\"transcription\":{\"keywords\":[7]}", "keywords"),
         ("\"transcription\":{\"keywords\":[\"<hemlig>\"]}", "keywords"),
@@ -39,6 +44,11 @@ test "a talk takes what it can keep and refuses the rest with the name of the fi
         let outcome = try TalkSettings {}.with_changes(session, codes)
         let .Err(refusal) = outcome else { assert false; return }
         assert refusal.param == param && !refusal.message.contains("hemlig")
+    }
+    for (session_json, param) in [("5", "session"), ("{\"audio\":[]}", "session.audio"), ("{\"audio\":{\"input\":\"sv\"}}", "session.audio.input")] {
+        let session = std.json.Value.parse(session_json)?
+        let outcome = try TalkSettings {}.with_changes(session, codes)
+        assert outcome is .Err(refusal) && refusal.param == param
     }
 }
 
@@ -150,6 +160,11 @@ test "a silence in the middle of a sentence ends a piece without ending the sent
             assert without_turns.sentence.samples.len() <= 15 * 16_000
         }
         assert without_turns.previous_item_id is .Some(_)
+        traffic_lock.with({ mut traffic => traffic.talks[0].is_gone = true })
+        let after_the_caller_left = TalkState { request_id: 1, settings: TalkSettings { languages: ["sv", "en"] } }
+        after_the_caller_left.hear_sound(ear, bytes, english_then_quiet)?
+        after_the_caller_left.commit_sound(ear, bytes)?
+        assert after_the_caller_left.items == 1 && after_the_caller_left.sentence.language_code == ""
     }
 }
 
