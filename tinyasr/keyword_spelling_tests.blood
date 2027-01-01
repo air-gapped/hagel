@@ -1,0 +1,30 @@
+namespace tinyasr.text
+
+fn heard(text: str, seconds: f64) -> Word { Word { text: text.clone(), first_token_seconds: seconds, last_sound_seconds: seconds + 0.2, token_bytes_and_seconds: [(0u64, seconds)].to_vec(), joins_previous: false } }
+
+test "a keyword is written as the caller wrote it, with a capital where a sentence starts" {
+    let swedish = tinyasr.langs.Lang.new("sv")
+    for (text, listed, starts_sentence, expected) in [
+        ("hira,", "Hira", false, "Hira,"), ("«hira's", "Hira", false, "«Hira's"), ("Regissör", "regissör", false, "regissör"), ("regissör", "regissör", true, "Regissör"),
+        ("Iphone.", "iPhone", true, "iPhone."), ("ÅSA", "Åsa", false, "Åsa"), ("hiras", "Hira", false, "hiras"), ("hi", "Hira", false, "hi"),
+    ] { assert written_as_listed(text, listed, starts_sentence, swedish) == expected }
+    let keywords = [["New"].to_vec(), ["New", "York"].to_vec()]
+    assert longest_keyword_at(["in", "new", "york."], 1, keywords).len() == 2
+    assert longest_keyword_at(["in", "new", "yorkers"], 1, keywords).len() == 1
+    assert longest_keyword_at(["in", "new"], 0, keywords).is_empty()
+}
+
+test "a form of a keyword stays as it was heard without the list" {
+    let english = plain_endings("en")
+    for (one, other, expected) in [("America", "American", true), ("wagons,", "Wagon", true), ("Australia", "Australia's", true), ("polo", "Pole", false), ("car", "cars", false), ("America", "america.", false), ("small", "smallest", false)] { assert differ_by_an_ending(one, other, english) == expected }
+    assert differ_by_an_ending("Filippinerna", "Filippinernas", plain_endings("sv")) && plain_endings("fi").is_empty()
+    let words = [heard("in", 1.0), heard("American", 2.0), heard("American", 5.0)].to_vec()
+    keep_ordinary_forms(mut words, [heard("in", 1.0), heard("America,", 2.1), heard("a", 5.0), heard("merry", 5.1)], [["American"].to_vec()], english)
+    assert words.map({ word => word.text.clone() }) == ["in", "America,", "American"]
+}
+
+test "a piece goes on with a word unless it starts one, is a mark, or has a script without spaces" {
+    for (piece, expected) in [("s", true), ("ö", true), ("да", true), ("ा", true), ("▁a", false), (",", false), ("'", false), ("…", false), ("。", false), ("京", false), ("ไทย", false), ("", false)] {
+        assert goes_on_word(piece, tinyasr.langs.Lang.new("sv")) == expected
+    }
+}

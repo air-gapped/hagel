@@ -1,0 +1,90 @@
+namespace tinyasr.text
+
+priv const MIN_LETTERS_BEFORE_ENDING: u64 = 4
+priv const MARKS_AFTER_A_WORD: str = ",;:—–-،؛…)»“”’"
+priv const FIRST_THAI: u32 = 0x0E00
+priv const LAST_LAO: u32 = 0x0EFF
+priv const FIRST_MYANMAR: u32 = 0x1000
+priv const LAST_MYANMAR: u32 = 0x109F
+
+pub fn goes_on_word(piece: str, lang: tinyasr.langs.Lang) -> bool {
+    if piece.starts_with("▁") { return false }
+    for scalar: u32 in piece.chars() {
+        if scalar < 128 { return is_letter_or_digit(scalar) }
+        let is_without_spaces = (scalar >= FIRST_THAI && scalar <= LAST_LAO) || (scalar >= FIRST_MYANMAR && scalar <= LAST_MYANMAR) || is_khmer(scalar) || scalar >= FIRST_CJK
+        return !is_without_spaces && !contains_scalar(MARKS_AFTER_A_WORD, scalar) && !contains_scalar(SENTENCE_MARKS, scalar) && !contains_scalar(lang.sentence_ends, scalar) && !contains_scalar(lang.trailing_marks, scalar)
+    }
+    false
+}
+
+priv fn span_of_keyword_word(text: str, listed: str) -> Option<(u64, u64)> {
+    let wanted = scalars(std.text.lower(listed))
+    if wanted.is_empty() { return .None }
+    let (from, to, matched) = (0u64, 0u64, 0u64)
+    for scalar: u32 in text.chars() {
+        let letter = std.text.from_scalar(scalar)
+        if matched == 0 && !is_letter_or_digit(scalar) && scalar != wanted[0] {
+            from += letter.len()
+            to = from
+            continue
+        }
+        if matched == wanted.len() { return if is_letter_or_digit(scalar) { .None } else { .Some((from, to)) } }
+        if scalars(std.text.lower(letter))[0] != wanted[matched] { return .None }
+        matched += 1
+        to += letter.len()
+    }
+    if matched == wanted.len() { .Some((from, to)) } else { .None }
+}
+
+pub fn longest_keyword_at(texts: [str], at: u64, keywords: [Vec<str>]) -> Vec<str> {
+    let longest: Vec<str> = []
+    for keyword in keywords {
+        if keyword.len() <= longest.len() || at + keyword.len() > texts.len() { continue }
+        let is_there = true
+        for index in 0..keyword.len() { is_there = is_there && span_of_keyword_word(texts[at + index], keyword[index]).is_some() }
+        if is_there { longest = keyword.clone() }
+    }
+    longest
+}
+
+pub fn written_as_listed(text: str, listed: str, starts_sentence: bool, lang: tinyasr.langs.Lang) -> str {
+    let .Some((from, to)) = span_of_keyword_word(text, listed) else { return text.clone() }
+    let spelled = if starts_sentence && std.text.lower(listed) == listed { capitalized(listed, lang) } else { listed.clone() }
+    "${text[..from]}$spelled${text[to..]}"
+}
+
+pub fn plain_endings(code: str) -> Vec<str> {
+    match code {
+        "sv" => ["s", "n", "en", "ens", "et", "ets", "t", "r", "ar", "er", "or", "na", "arna", "erna", "orna"].to_vec()
+        "en" => ["s", "es", "d", "ed", "ing", "er", "ers", "n", "an", "ans", "ns"].to_vec()
+        _ => []
+    }
+}
+
+priv fn small_letters(text: str) -> str {
+    let letters = ""
+    for scalar: u32 in text.chars() { if is_letter_or_digit(scalar) { letters.push(std.text.lower(std.text.from_scalar(scalar))) } }
+    letters
+}
+
+pub fn differ_by_an_ending(one: str, other: str, endings: [str]) -> bool {
+    let (first, second) = (small_letters(one), small_letters(other))
+    let (shorter, longer) = if first.len() <= second.len() { (first, second) } else { (second, first) }
+    if scalars(shorter).len() < MIN_LETTERS_BEFORE_ENDING || !longer.starts_with(shorter) { return false }
+    let ending = longer[shorter.len()..]
+    endings.any({ known => known == ending })
+}
+
+pub fn keep_ordinary_forms(mut words: Vec<Word>, ordinary: [Word], keywords: [Vec<str>], endings: [str]) {
+    let texts = [word.text.clone() for word in words]
+    for at in 0..words.len() {
+        let keyword = longest_keyword_at(texts, at, keywords)
+        for index in 0..keyword.len() {
+            let word = words[at + index].clone()
+            for heard in ordinary {
+                let is_same_sound = heard.first_token_seconds <= word.last_sound_seconds && heard.last_sound_seconds >= word.first_token_seconds
+                if is_same_sound && differ_by_an_ending(heard.text, word.text, endings) { words[at + index].text = heard.text.clone() }
+            }
+        }
+    }
+}

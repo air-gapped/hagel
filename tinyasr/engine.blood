@@ -213,6 +213,13 @@ pub fn cut_after_sentence_or_gap(words: [tinyasr.text.Word], lang: tinyasr.langs
     (words_before_cut, ((times[times.len() - 1].1 + words[words_before_cut].first_token_seconds) / (2.0 * FRAME_SECONDS) + 0.5).to_u64(), replay_frames)
 }
 
+priv fn has_a_keyword(words: [tinyasr.text.Word], keywords: [Vec<str>]) -> bool {
+    if keywords.len() == 0 { return false }
+    let texts = [word.text.clone() for word in words]
+    for at in 0..texts.len() { if tinyasr.text.longest_keyword_at(texts, at, keywords).len() > 0 { return true } }
+    false
+}
+
 priv fn decode_words(model: tinyasr.model.Model, weights: [u8], fbank: tinyasr.fbank.Fbank, sound: [f32], speech: [bool], language: u64, beam_width: u64, should_stop: () -> bool, keywords: tinyasr.model.KeywordGraph) -> Vec<tinyasr.text.Word> needs { std.tasks.Tasks } {
     let frames = (sound.len() + FRAME_SAMPLES - 1) / FRAME_SAMPLES
     let found: Vec<tinyasr.text.Word> = []
@@ -221,6 +228,7 @@ priv fn decode_words(model: tinyasr.model.Model, weights: [u8], fbank: tinyasr.f
     let pause_search_from = 0u64
     let starts_sentence = false
     let lang = model.langs[language]
+    let endings = tinyasr.text.plain_endings(short_language_code(lang.code))
     while first_frame < frames {
         let speech_ahead = speech[std.num.min(first_frame, speech.len())..std.num.min(frames, speech.len())]
         let (frames_to_piece_end, ends_in_quiet) = piece_end(speech_ahead, frames - first_frame)
@@ -243,6 +251,12 @@ priv fn decode_words(model: tinyasr.model.Model, weights: [u8], fbank: tinyasr.f
         if should_stop() { return Vec.new() }
         for index in 0..tokens.len() { tokens[index].frame = start_frame + frames_to_read[std.num.min(tokens[index].frame, frames_to_read.len() - 1)] }
         let words = tinyasr.text.join_pieces_into_words(model.pieces, tokens, 0.0)
+        if !endings.is_empty() && has_a_keyword(words, keywords.used_keywords) {
+            let ordinary = model.beam_search(weights, should_stop, encoded, encoded_frames, language, beam_width, tinyasr.model.KeywordGraph {})
+            if should_stop() { return Vec.new() }
+            for index in 0..ordinary.len() { ordinary[index].frame = start_frame + frames_to_read[std.num.min(ordinary[index].frame, frames_to_read.len() - 1)] }
+            tinyasr.text.keep_ordinary_forms(mut words, tinyasr.text.join_pieces_into_words(model.pieces, ordinary, 0.0), keywords.used_keywords, endings)
+        }
         for index in 0..words.len() { words[index].text = tinyasr.text.without_apostrophe_after_sentence(words[index].text, lang) }
         let repeated = 0u64
         while repeated < words.len() && words[repeated].first_token_seconds < first_frame.to_f64() * FRAME_SECONDS - FRAME_SECONDS / 2.0 { repeated += 1 }

@@ -11,7 +11,7 @@ fn bonus_of_text(graph: KeywordGraph, ids: [u32]) -> f32 {
 }
 
 test "only a whole keyword keeps its bonus" {
-    let graph = KeywordGraph { nodes: [KeywordNode {}] }
+    let graph = KeywordGraph { nodes: [KeywordNode {}], output_goes_on_word: Vec.filled<bool>(10, false) }
     for ids in [[1u32, 2, 3], [5, 2, 4], [6, 7, 7]] { graph.add([KeywordEdge { id, output: id.to_u64(), node: 0 } for id in ids]) }
     graph.add([KeywordEdge { id, output: id.to_u64(), node: 0 } for id in [2u32, 4]])
     graph.set_bonuses_and_fallbacks()
@@ -19,4 +19,16 @@ test "only a whole keyword keeps its bonus" {
         assert bonus_of_text(graph, text) == whole_pieces * BONUS_PER_PIECE
     }
     assert graph.logits_with_bonus(graph.advance(0, 1), Vec.filled<f32>(10, 0.0), 0)[0] == 0.0
+}
+
+test "a keyword keeps its bonus only where the word ends" {
+    let first_piece_inside_words = 6u64
+    let graph = KeywordGraph { nodes: [KeywordNode {}], output_goes_on_word: [piece >= first_piece_inside_words for piece in 0..10u64] }
+    for ids in [[1u32, 6], [1, 2], [3, 7]] { graph.add([KeywordEdge { id, output: id.to_u64(), node: 0 } for id in ids]) }
+    graph.add([KeywordEdge { id, output: id.to_u64(), node: 0 } for id in [1u32, 6, 8, 9]])
+    graph.add([KeywordEdge { id, output: id.to_u64(), node: 0 } for id in [2u32, 7]])
+    graph.set_bonuses_and_fallbacks()
+    for (text, pieces_kept) in [([1u32, 6, 3, 4], 2.0f32), ([1, 6, 7, 4], 0.0), ([1, 6, 8, 9], 4.0), ([1, 6, 8, 3], 0.0), ([5, 4, 3, 7], 2.0), ([1, 2, 7, 4], 2.0), ([1, 2, 6, 4], 0.0), ([1, 6, 3, 7], 4.0), ([1, 6, 1, 6], 4.0)] {
+        assert bonus_of_text(graph, text) == pieces_kept * BONUS_PER_PIECE
+    }
 }

@@ -12,11 +12,12 @@ priv struct KeywordNode {
     edges: Vec<KeywordEdge> = [],
     ends_keyword: bool = false,
     fallback: u64 = 0,
-    unfinished_bonus: f32 = 0.0,
-    finished_bonus: f32 = 0.0,
+    path_bonus: f32 = 0.0,
+    kept_if_word_ends: f32 = 0.0,
+    kept_if_word_goes_on: f32 = 0.0,
 }
 
-pub struct KeywordGraph { nodes: Vec<KeywordNode> = [], pub unused_keywords: u64 = 0 }
+pub struct KeywordGraph { nodes: Vec<KeywordNode> = [], output_goes_on_word: Vec<bool> = [], pub used_keywords: Vec<Vec<str>> = [], pub unused_keywords: u64 = 0 }
 
 priv fn KeywordNode.edge(node: KeywordNode, id: u32) -> Option<KeywordEdge> {
     for edge in node.edges { if edge.id == id { return .Some(edge) } }
@@ -34,18 +35,20 @@ pub fn KeywordGraph.advance(graph: KeywordGraph, from: u64, id: u32) -> u64 {
     0
 }
 
-pub fn KeywordGraph.unfinished_bonus(graph: KeywordGraph, at: u64) -> f32 { if graph.nodes.is_empty() { 0.0 } else { graph.nodes[at].unfinished_bonus } }
+pub fn KeywordGraph.unfinished_bonus(graph: KeywordGraph, at: u64) -> f32 { if graph.nodes.is_empty() { 0.0 } else { graph.nodes[at].path_bonus - graph.nodes[at].kept_if_word_ends } }
+
+priv fn KeywordGraph.kept_bonus(graph: KeywordGraph, at: u64, next_output: u64) -> f32 { if graph.output_goes_on_word[next_output] { graph.nodes[at].kept_if_word_goes_on } else { graph.nodes[at].kept_if_word_ends } }
 
 pub fn KeywordGraph.logits_with_bonus(graph: KeywordGraph, at: u64, logits: [f32], blank: u64) -> Vec<f32> {
-    let given_back = graph.nodes[at].unfinished_bonus
+    let path_bonus = graph.nodes[at].path_bonus
     let raised = logits.to_vec()
-    if given_back != 0.0 { for output in 0..raised.len() { if output != blank { raised[output] -= given_back } } }
+    if path_bonus != 0.0 { for output in 0..raised.len() { if output != blank { raised[output] += graph.kept_bonus(at, output) - path_bonus } } }
     let from_longest = [at].to_vec()
     while from_longest[from_longest.len() - 1] != 0 { from_longest.push(graph.nodes[from_longest[from_longest.len() - 1]].fallback) }
     for back in 1..from_longest.len() + 1 {
-        for edge in graph.nodes[from_longest[from_longest.len() - back]].edges {
-            let next = graph.nodes[edge.node]
-            raised[edge.output] = logits[edge.output] + next.unfinished_bonus + next.finished_bonus - given_back
+        let from = from_longest[from_longest.len() - back]
+        for edge in graph.nodes[from].edges {
+            raised[edge.output] = logits[edge.output] + graph.nodes[edge.node].path_bonus - path_bonus + graph.kept_bonus(at, edge.output) - graph.kept_bonus(from, edge.output)
         }
     }
     raised
@@ -105,6 +108,7 @@ pub fn Model.keyword_graph(model: Model, language: u64, keywords: [str]) -> Keyw
     let graph = KeywordGraph {}
     if keywords.len() == 0 { return graph }
     graph.nodes.push(KeywordNode {})
+    for id in model.outputs[language].ids { graph.output_goes_on_word.push(id >= 3 && id != tinyasr.text.END_OF_SPEECH && tinyasr.text.goes_on_word(model.pieces[id.to_u64()], model.langs[language])) }
     for keyword in keywords {
         let is_used = false
         let small = std.text.lower(keyword)
@@ -114,7 +118,7 @@ pub fn Model.keyword_graph(model: Model, language: u64, keywords: [str]) -> Keyw
             is_used = true
             graph.add(pieces)
         }
-        if !is_used { graph.unused_keywords += 1 }
+        if is_used { graph.used_keywords.push([word.clone() for word in std.text.split(keyword, " ") if word != ""]) } else { graph.unused_keywords += 1 }
     }
     graph.set_bonuses_and_fallbacks()
     graph
@@ -139,9 +143,13 @@ pub fn KeywordGraph.set_bonuses_and_fallbacks(mut graph: KeywordGraph) {
         let parent = waiting[next]
         next += 1
         for edge in graph.nodes[parent].edges.clone() {
-            let sum = graph.nodes[parent].unfinished_bonus + BONUS_PER_PIECE
-            if graph.nodes[edge.node].ends_keyword { graph.nodes[edge.node].finished_bonus = sum } else { graph.nodes[edge.node].unfinished_bonus = sum }
-            graph.nodes[edge.node].fallback = if parent == 0 { 0 } else { graph.advance(graph.nodes[parent].fallback, edge.id) }
+            let path_bonus = graph.nodes[parent].path_bonus + BONUS_PER_PIECE
+            let fallback = if parent == 0 { 0 } else { graph.advance(graph.nodes[parent].fallback, edge.id) }
+            let kept_if_word_goes_on = graph.kept_bonus(parent, edge.output).max(graph.nodes[fallback].kept_if_word_goes_on)
+            graph.nodes[edge.node].fallback = fallback
+            graph.nodes[edge.node].path_bonus = path_bonus
+            graph.nodes[edge.node].kept_if_word_goes_on = kept_if_word_goes_on
+            graph.nodes[edge.node].kept_if_word_ends = if graph.nodes[edge.node].ends_keyword { path_bonus } else { kept_if_word_goes_on.max(graph.nodes[fallback].kept_if_word_ends) }
             waiting.push(edge.node)
         }
     }
