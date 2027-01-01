@@ -1,5 +1,5 @@
 #!/bin/sh
-# Publishes the images that scripts/release.sh has tried, then the git tag and the release page: scripts/push.sh
+# Publishes the images that scripts/release.sh has tried, then the programs in them as files on a release page, and the git tag: scripts/push.sh
 # Needs HAGEL_VERSION, what scripts/may-release.sh needs, skopeo and jq. Log in with podman login first.
 # If it breaks, start the whole release again: that makes a new version and moves every tag to it.
 set -eu
@@ -42,4 +42,34 @@ for program in $published_programs; do
     echo "$digest  $registry/$program" >>dist/published
     echo "| $program | \`$registry/$program:$HAGEL_VERSION\` | \`sha256:$digest\` |" >>dist/release-page.md
 done
-gh release create "v$HAGEL_VERSION" --repo "$GITHUB_REPOSITORY" --target "$commit" --title "$HAGEL_VERSION" --notes-file dist/release-page.md
+
+# The page is a draft until every file is there. The git tag comes when it is opened.
+made_by_a_broken_run=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+    --jq ".[] | select(.draft and .author.login == \"github-actions[bot]\" and .target_commitish == \"$commit\") | .id")
+for draft in $made_by_a_broken_run; do gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$draft"; done
+gh release create "v$HAGEL_VERSION" --repo "$GITHUB_REPOSITORY" --draft --target "$commit" --title "$HAGEL_VERSION" --notes-file dist/release-page.md
+
+files=dist/release-files
+rm -rf "$files"
+mkdir -p "$files/licenses"
+upload_and_delete() {
+    (cd "$files" && sha256sum "$1") >>dist/uploaded
+    gh release upload "v$HAGEL_VERSION" "$files/$1" --repo "$GITHUB_REPOSITORY"
+    rm "$files/$1"
+}
+: >dist/uploaded
+for program in $published_programs; do
+    container=$(podman create "$(cat "dist/tried/$program")")
+    podman cp "$container:/licenses" "$files/licenses/$program"
+    podman cp "$container:/hagel" "$files/$program-linux-x86_64"
+    podman rm "$container" >/dev/null
+    upload_and_delete "$program-linux-x86_64"
+done
+tar -czf "$files/licenses.tar.gz" -C "$files" licenses
+upload_and_delete licenses.tar.gz
+cp dist/uploaded "$files/SHA256SUMS"
+cat dist/uploaded >>dist/published
+upload_and_delete SHA256SUMS
+gh release view "v$HAGEL_VERSION" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[] | "\(.digest | ltrimstr("sha256:"))  \(.name)"' | sort >dist/on-the-page
+sort dist/uploaded | cmp - dist/on-the-page || stop "a file on the release page is not the one that was sent"
+gh release edit "v$HAGEL_VERSION" --repo "$GITHUB_REPOSITORY" --draft=false

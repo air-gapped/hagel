@@ -1,38 +1,44 @@
-# Check where an image came from
+# Check where an image or a program came from
 
-GitHub signs each published image: which repository, commit and workflow made it. You can check the signature in a closed network too. You need [gh](https://cli.github.com) and [skopeo](https://github.com/containers/skopeo).
+GitHub signs each published image and each file on a release page: which repository, commit and workflow made it. You can check the signature in a closed network too. You need [gh](https://cli.github.com), and for an image [skopeo](https://github.com/containers/skopeo).
 
 ## With the internet
 
-Get the image's manifest, its signature, and the keys to check with. `gh` must be logged in. Take the version from the release page.
+1. Fetch what you want to carry in. For a program, download its file from the release page. For an image, get its manifest, with the version from the release page:
 
-```sh
-skopeo inspect --raw docker://ghcr.io/air-gapped/hagel/tinyasr:VERSION >manifest.json
-```
+   ```sh
+   skopeo inspect --raw docker://ghcr.io/air-gapped/hagel/tinyasr:VERSION >manifest.json
+   ```
 
-```sh
-gh attestation download manifest.json --repo air-gapped/hagel
-```
+2. Get its signature. `gh` must be logged in. FILE is the program or `manifest.json`:
 
-```sh
-gh attestation trusted-root >trusted_root.jsonl
-```
+   ```sh
+   gh attestation download FILE --repo air-gapped/hagel
+   ```
 
-The second command names the file it wrote: `sha256:`, the image's digest and `.jsonl`. Carry it in with the other two and the image.
+   It names the file it wrote: `sha256:`, the checksum and `.jsonl`.
+
+3. Get the keys to check with:
+
+   ```sh
+   gh attestation trusted-root >trusted_root.jsonl
+   ```
+
+Carry in all three files, and the image if you want one.
 
 ## In the closed network
 
-1. Check the signature. It passes if the command ends with 0:
+Check the signature. It is right if the command ends with 0:
 
-   ```sh
-   gh attestation verify manifest.json --repo air-gapped/hagel --bundle sha256:DIGEST.jsonl --custom-trusted-root trusted_root.jsonl
-   ```
+```sh
+gh attestation verify FILE --repo air-gapped/hagel --bundle sha256:CHECKSUM.jsonl --custom-trusted-root trusted_root.jsonl
+```
 
-2. Look that your registry has that very image. Both lines must show the same sum:
+For an image, also look that your registry has that very image. Both lines must show the same sum:
 
-   ```sh
-   sha256sum manifest.json
-   skopeo inspect --raw docker://YOUR-REGISTRY/tinyasr:VERSION | sha256sum
-   ```
+```sh
+sha256sum manifest.json
+skopeo inspect --raw docker://YOUR-REGISTRY/tinyasr:VERSION | sha256sum
+```
 
 Copy the image with `skopeo copy --preserve-digests`. Other ways can pack it anew, and then the sums differ.

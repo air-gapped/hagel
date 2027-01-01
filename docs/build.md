@@ -106,13 +106,15 @@ A release has one version: `0.1`, then the date and the time in UTC as one numbe
 
 Do not push to `main` while it runs. GitHub lets no workflow tag a commit if a workflow file has changed on `main` since.
 
-Nothing is sent before all images have been built and tried. Then each image is sent under its version, `0.1` and `latest` are moved to it, and last come the git tag and the release page. If it breaks on the way, `0.1` or `latest` can be new for some programs and old for others. Start step 4 again: it makes a new version, and moves every tag to it.
+Nothing is sent before all images have been built and tried. Then each image is sent under its version, and `0.1` and `latest` are moved to it. Last, the programs are taken out of those images and put on a release page as files, with their licences and checksums. The page is a draft until all of them are there. The git tag comes when it is opened.
+
+If it breaks on the way, `0.1` or `latest` can be new for some programs and old for others. Start step 4 again: it makes a new version, moves every tag to it, and deletes the draft that was left.
 
 [The first step](../scripts/may-release.sh) refuses, and says why, if the commit is not on `main`, its run is not green, it is not newer than the last release, or `CHANGELOG.md` says nothing new.
 
 Of EmbeddingGemma 2 only the image with media is published, never the text-only one.
 
-GitHub then signs where the images came from. [Anybody can check that](check-origin.md), also without the internet.
+GitHub then signs where the images and the files came from. [Anybody can check that](check-origin.md), also without the internet.
 
 ## Before you commit
 
