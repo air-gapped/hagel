@@ -73,6 +73,13 @@ priv fn take_the_last_place_and_leave(port: u16) -> Vec<str> needs { std.sys.Net
     failures
 }
 
+priv fn wait_until_talks_are(traffic_lock: std.sync.Mutex<Traffic>, count: u64) needs { std.sys.Clock } {
+    for _ in 0..500 {
+        if traffic_lock.with({ mut traffic => traffic.talks.len() }) == count { return }
+        queue_test_pause()
+    }
+}
+
 priv fn talk_in_every_way(handle: http.ServerHandle, traffic_lock: std.sync.Mutex<Traffic>, gate: std.sync.Channel<u8>, ended: std.sync.Channel<u8>) -> Vec<str> needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
     defer handle.shutdown()
     defer gate.close()
@@ -99,10 +106,12 @@ priv fn talk_in_every_way(handle: http.ServerHandle, traffic_lock: std.sync.Mute
         say(caller, words) ?? ()
         if !hears(caller, mut received, answer) { failures.push("the error is not told: $answer") }
         let _ = ended.recv() ?? 0
+        wait_until_talks_are(traffic_lock, 1)
     }
 
     failures.append_move(take_the_last_place_and_leave(handle.port())?)
     if (ended.recv() ?? 0) != 1 { failures.push("the program is not told of a hang-up") }
+    wait_until_talks_are(traffic_lock, 1)
 
     received.clear()
     let slow = send_head(handle.port(), talk_head())?
@@ -110,6 +119,7 @@ priv fn talk_in_every_way(handle: http.ServerHandle, traffic_lock: std.sync.Mute
     if !hears(slow, mut received, TALK_IS_OPEN) { failures.push("no place after a hang-up") }
     say(slow, "flood")?
     if (ended.recv() ?? 0) != 1 { failures.push("a caller who reads nothing fills the memory") }
+    wait_until_talks_are(traffic_lock, 1)
 
     say(first, "wait")?
     let sound = "b".repeat(100_000)
