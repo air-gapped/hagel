@@ -30,7 +30,7 @@ test "whatever the words and the pieces, the sentences sent make up the ordinary
 test "a sentence is sent when it ends, and the last word waits where there are no full stops" {
     let lang = tinyasr.langs.Lang.new("sv")
     let feed = SentenceFeed {}
-    assert feed.take_finished_sentences(spoken_words(["ett", "två.", "Tre", "fyra.", "Fem"]), lang) == ["Ett två.", " Tre fyra."]
+    assert feed.take_finished_sentences(spoken_words(["ett", "två.", "Tre", "fyra.", "Fem"]), lang) == ["ett två.", " Tre fyra."]
     assert feed.take_finished_sentences(spoken_words(["ett", "två.", "Tre", "fyra.", "Fem", "sex"]), lang) == [" Fem"]
 }
 
@@ -41,7 +41,7 @@ test "a quote that never closes holds the text back for a minute at most" {
     assert feed.take_finished_sentences(spoken_words(texts), lang) == []
     while texts.len() < 70 { texts.push("ord") }
     let sent = feed.take_finished_sentences(spoken_words(texts), lang)
-    assert sent.len() == 1 && sent[0].starts_with("Hej där. ord")
+    assert sent.len() == 1 && sent[0].starts_with("hej där. ord")
 }
 
 test "the events have the form of OpenAI's" {

@@ -314,7 +314,7 @@ test "a sentence continues in the next cue and a late full stop makes a cut" {
     let srt = transcription_answer(words, Options { format: "srt", language_code: "en" }, 14.0, tinyasr.langs.Lang.new("en"))?.body
     let vtt = transcription_answer(words, Options { format: "vtt", language_code: "en" }, 14.0, tinyasr.langs.Lang.new("en"))?.body
     assert vtt.starts_with("WEBVTT\n\n00:00:00.000 --> 00:00:06.000\n")
-    assert srt == "1\n00:00:00,000 --> 00:00:06,000\nWord word word word word word\n\n2\n00:00:06,000 --> 00:00:11,000\nword word word word end.\n\n3\n00:00:11,000 --> 00:00:14,000\nword word word.\n\n"
+    assert srt == "1\n00:00:00,000 --> 00:00:06,000\nword word word word word word\n\n2\n00:00:06,000 --> 00:00:11,000\nword word word word end.\n\n3\n00:00:11,000 --> 00:00:14,000\nword word word.\n\n"
 }
 
 test "an answer larger than there is room for is refused" {

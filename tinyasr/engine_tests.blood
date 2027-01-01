@@ -2,9 +2,26 @@ namespace tinyasr
 
 fn word(text: str) -> Word { Word { text: text.clone(), start_seconds: 0.0, end_seconds: 0.4, joins_previous: false } }
 
-test "capitals, joins and the last comma" {
+test "joins and the last comma" {
     let joined = Word { text: "san,", start_seconds: 0.4, end_seconds: 0.8, joins_previous: true }
-    assert finished_text([word("hej"), joined], tinyasr.langs.Lang.new("sv")).0 == "Hejsan."
+    assert finished_text([word("hej"), joined], tinyasr.langs.Lang.new("sv")).0 == "hejsan."
+}
+
+test "a sentence begins with a capital, and with a keyword as the caller wrote it" {
+    let swedish = tinyasr.langs.Lang.new("sv")
+    let keywords = [["iPhone"].to_vec(), ["regissör"].to_vec(), ["eBay", "Motors"].to_vec()]
+    for (first, second, begun) in [("iphone", "är", "iPhone"), ("regissör", "är", "Regissör"), ("ebay", "motors", "eBay"), ("ebay", "är", "Ebay"), ("det", "är", "Det")] {
+        let words = [word("slut."), word(first), word(second)].to_vec()
+        begin_sentence(mut words, 1, keywords, swedish)
+        assert words[1].text == begun && words[0].text == "slut." && words[2].text == second
+        let sentence = words[1..].to_vec()
+        for format in ["json", "verbose_json", "text", "srt", "vtt"] { assert transcription_answer(sentence, Options { format: format.clone(), language_code: "sv" }, 1.0, swedish)?.body.contains("$begun $second") }
+        let feed = SentenceFeed {}
+        assert feed.take_rest(sentence, swedish) == "$begun $second."
+    }
+    let silence: Vec<Word> = []
+    begin_sentence(mut silence, 0, keywords, swedish)
+    assert silence.is_empty()
 }
 
 test "the archive checks a short header" {
@@ -20,7 +37,7 @@ test "the model lists each language once and stops between layers" {
         defer hagel.close_maps(move maps)
         let model = maps[0].view_of()
         let engine = open_engine(model)?
-        assert finished_text([word("»ahoj"), word("světe«")], writing_rules(engine, "cs")).0 == "„Ahoj světe“."
+        assert finished_text([word("»ahoj"), word("světe«")], writing_rules(engine, "cs")).0 == "„ahoj světe“."
         assert finished_text([word("你好，")], writing_rules(engine, "zh")).0 == "你好。"
         assert finished_text([word("終わり。")], writing_rules(engine, "ja")).0 == "終わり。"
         let codes = languages(engine)

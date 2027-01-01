@@ -122,7 +122,6 @@ pub fn finished_text(words: [Word], lang: tinyasr.langs.Lang, place: TextPlace =
     let offsets: Vec<u64> = [0]
     if words.len() == 0 { return ("", offsets) }
     let quoted = words.to_vec()
-    if place.is_start { quoted[0].text = tinyasr.text.capitalized(quoted[0].text, lang) }
     let last = quoted.len() - 1
     if place.is_end { quoted[last].text = tinyasr.text.with_sentence_closed(quoted[last].text, lang) }
     let text = ""

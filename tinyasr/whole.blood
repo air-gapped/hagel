@@ -201,20 +201,21 @@ priv fn hear_with_retries(engine: Engine, model: [u8], vad: tinyasr.vad.Vad, sam
     all
 }
 
-pub fn starts_with_a_keyword(words: [Word], keywords: [Vec<str>]) -> bool {
-    if keywords.len() == 0 { return false }
-    tinyasr.text.longest_keyword_at([word.text.clone() for word in words], 0, keywords).len() > 0
+pub fn begin_sentence(mut words: Vec<Word>, at: u64, keywords: [Vec<str>], lang: tinyasr.langs.Lang) {
+    if at >= words.len() { return }
+    let keyword = if keywords.len() == 0 { Vec.new() } else { tinyasr.text.longest_keyword_at([word.text.clone() for word in words[at..]], 0, keywords) }
+    words[at].text = if keyword.is_empty() { tinyasr.text.capitalized(words[at].text, lang) } else { tinyasr.text.written_as_listed(words[at].text, keyword[0], true, lang) }
 }
 
-priv fn write_keywords_as_listed(mut words: Vec<Word>, starts_sentence: bool, keywords: [Vec<str>], lang: tinyasr.langs.Lang) {
+priv fn write_keywords_as_listed(mut words: Vec<Word>, keywords: [Vec<str>], lang: tinyasr.langs.Lang) {
     if keywords.len() == 0 { return }
     let texts = [word.text.clone() for word in words]
     let at = 0u64
     while at < texts.len() {
         let keyword = tinyasr.text.longest_keyword_at(texts, at, keywords)
         for index in 0..keyword.len() {
-            let is_first_of_sentence = index == 0 && (if at == 0 { starts_sentence } else { words[at - 1].ends_sentence(lang) })
-            words[at + index].text = tinyasr.text.written_as_listed(texts[at + index], keyword[index], is_first_of_sentence, lang)
+            let starts_sentence = index == 0 && at > 0 && words[at - 1].ends_sentence(lang)
+            words[at + index].text = tinyasr.text.written_as_listed(texts[at + index], keyword[index], starts_sentence, lang)
         }
         at += std.num.max(1, keyword.len())
     }
@@ -225,7 +226,6 @@ pub fn transcribe_pieces(engine: Engine, model: [u8], vad: tinyasr.vad.Vad, samp
     let speech = speech_by_frame(chances, voice_on, voice_off, samples.len())
     let pieces = cut_at_pauses(speech, 0, speech.len())
     let lang = writing_rules(engine, code)
-    let starts_sentence = true
     let next = 0u64
     while next < pieces.len() {
         if call.should_stop() { return speech }
@@ -233,8 +233,7 @@ pub fn transcribe_pieces(engine: Engine, model: [u8], vad: tinyasr.vad.Vad, samp
         let batch = std.tasks.par_map_dynamic(pieces[next..batch_end], 1) { piece => hear_with_retries(engine, model, vad, samples, speech, code, piece, call, keywords) }
         for words in batch {
             let spelled = words.clone()
-            write_keywords_as_listed(mut spelled, starts_sentence, keywords.used_keywords, lang)
-            if spelled.len() > 0 { starts_sentence = spelled[spelled.len() - 1].ends_sentence(lang) }
+            write_keywords_as_listed(mut spelled, keywords.used_keywords, lang)
             on_piece_heard(pieces[next].0, pieces[next].1, spelled)
             next += 1
         }

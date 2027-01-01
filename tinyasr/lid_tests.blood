@@ -85,7 +85,7 @@ test "of two calls at once only the one with keywords hears them" {
         let guesser = LanguageGuesser.new(engine, "sv", std.sys.Fs.read("models/tinylid.bin")?)?
         let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: program_config("", 1, codes).limits })
         defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
-        let uploads = [upload(SWEDISH)?, upload(SWEDISH, "", [("keywords[]", "LjudRedigering"), ("keywords[]", "Ελλάδα"), ("keywords[]", "Kostymdesign"), ("keywords[]", "filmen"), ("keywords[]", "nomineringarnas")])?]
+        let uploads = [upload(SWEDISH)?, upload(SWEDISH, "", [("keywords[]", "dE andra"), ("keywords[]", "LjudRedigering"), ("keywords[]", "Ελλάδα"), ("keywords[]", "Kostymdesign"), ("keywords[]", "filmen"), ("keywords[]", "nomineringarnas")])?]
         let results = std.tasks.par_map_dynamic([0u64, 1], 1) { index =>
             let call = hagel.Call.new(traffic_lock, http.ConnId { slot: 1, gen: 1 }, index)
             let notes = hagel.CallNotes {}
@@ -97,8 +97,8 @@ test "of two calls at once only the one with keywords hears them" {
         }
         for index in 0..2u64 {
             let (text, logged) = results[index]
-            assert text.contains("De andra nomineringarna") && text.contains("LjudRedigering") == (index == 1) && text.contains("Kostymdesign") == (index == 1) && text.contains("bästa film,")
-            assert logged.contains(",\"keywords\":5,\"keywords_unused\":1") == (index == 1)
+            assert text.contains(if index == 1 { "\"text\":\"dE andra nomineringarna" } else { "\"text\":\"De andra nomineringarna" }) && text.contains("LjudRedigering") == (index == 1) && text.contains("Kostymdesign") == (index == 1) && text.contains("bästa film,")
+            assert logged.contains(",\"keywords\":6,\"keywords_unused\":1") == (index == 1)
             assert !logged.contains("Redigering")
         }
     }

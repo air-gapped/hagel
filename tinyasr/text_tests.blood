@@ -10,7 +10,7 @@ test "a sentence ends once, with the mark of its own script" {
         for (code, heard, finished) in [
             ("hy", "Խմբերով։", "Խմբերով։"), ("hy", "Խմբերով", "Խմբերով։"), ("hy", "Խմբերով:", "Խմբերով։"),
             ("th", "นี้", "นี้"), ("th", "นี้.", "นี้."), ("th", "นี้,", "นี้,"), ("lo", "ນີ້", "ນີ້"),
-            ("ta", "தொடரும்.", "தொடரும்."), ("te", "ఉంది", "ఉంది."), ("sv", "hus'", "Hus'."), ("ja", "終わり", "終わり。"),
+            ("ta", "தொடரும்.", "தொடரும்."), ("te", "ఉంది", "ఉంది."), ("sv", "hus'", "hus'."), ("ja", "終わり", "終わり。"),
         ] { assert finished_text([word(heard)], writing_rules(engine, code)).0 == finished }
         for code in ["ta", "te", "kn", "ml"] {
             let lang = writing_rules(engine, code)
