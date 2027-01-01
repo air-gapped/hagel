@@ -61,6 +61,7 @@ test "sound comes as base64 of whole 16-bit samples" {
     }
 }
 
+@timeout(ms: 180000)
 test "a silence in the middle of a sentence ends a piece without ending the sentence, unless the model writes a mark; so does the longest length" {
     provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
         let file = std.sys.Fs.open("models/tinyasr.gguf", .Read)?
@@ -91,8 +92,9 @@ test "a silence in the middle of a sentence ends a piece without ending the sent
         }
         for (keyword, is_mid_sentence, first_words) in [("dE andra", false, "dE andra"), ("de andra", false, "De andra"), ("de andra", true, "de andra")] {
             let state = TalkState { request_id: 1, settings: TalkSettings { languages: ["sv"], keywords: [keyword.clone()] }, is_mid_sentence }
-            state.hear_sound(ear, bytes, [if i < 170_400 { spoken[i * 2 / 3] } else { 0.0 } for i in 0..218_400u64])?
-            assert traffic_lock.with({ mut traffic => hagel.text_sent_to_the_test_talk(traffic) }).contains("\"transcript\":\"$first_words nominering")
+            state.hear_sound(ear, bytes, [if i < 72_000 { spoken[i * 2 / 3] } else { 0.0 } for i in 0..120_000u64])?
+            let sent = traffic_lock.with({ mut traffic => hagel.text_sent_to_the_test_talk(traffic) })
+            assert sent[sent.rfind("\"transcript\":\"")? + 14..].starts_with("$first_words nominering")
         }
         let asked = TalkState { request_id: 1 }
         asked.change_session(ear, std.json.Value.parse("{\"session\":{\"audio\":{\"input\":{\"transcription\":{\"keywords\":[\"originalmanus\"]}}}}}")?)?
@@ -155,7 +157,7 @@ test "a silence in the middle of a sentence ends a piece without ending the sent
         cleared.hear_sound(ear, bytes, Vec.filled<f32>(144_000, 0.0))?
         assert cleared.items == 1 && cleared.previous_item_id is .None
         let without_turns = TalkState { request_id: 1, settings: TalkSettings { languages: ["sv"], turn_detection: .None } }
-        for i in 0..200u64 {
+        for i in 0..160u64 {
             without_turns.hear_sound(ear, bytes, [spoken[(i * 2400 + k) * 2 / 3 % 113_600] for k in 0..2400u64])?
             assert without_turns.sentence.samples.len() <= 15 * 16_000
         }

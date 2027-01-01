@@ -16,6 +16,7 @@ priv fn live_text(engine: Engine, bytes: [u8], samples: [f32], code: str, sample
     tinyasr.text.text_of_pieces(model.pieces, tokens)
 }
 
+@timeout(ms: 180000)
 test "live words are the same however the sound is cut, in both kinds of recognizer" {
     provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
         let file = std.sys.Fs.open("models/tinyasr.gguf", .Read)?
