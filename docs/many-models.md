@@ -80,4 +80,6 @@ Start it and make its calls. `/v1/models` must name the model, and `/health` mus
 
 A later change must not make a program slower. Run old and new in turn, ten times each: a short call on one core, a long one on eight, and eight short ones together. If the middle pair is more than 2% slower, the change stops.
 
-If the machine is not quiet enough for that, count instructions with `blood profile --compare`.
+If the machine is not quiet enough for that, count clock cycles on one fast core, with `perf stat -e cycles:u` on the running server. A change for speed stays only if the cycles or the time fall.
+
+The number of instructions, as from `blood profile --compare`, only helps you find the place. Fewer instructions can take longer: on 2027-01-01 a change did TinyASR's work with half of them and was 17 to 33% slower, since it read much more from memory.
