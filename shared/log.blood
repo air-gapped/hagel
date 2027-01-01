@@ -53,7 +53,7 @@ pub fn read_setting(name: str, mut settings_for_start_log: Vec<Setting>, default
 
 priv fn log_server_start(settings: [Setting], threads: u64, config: ProgramConfig, max_calls_and_long_calls: (u64, u64), memory_limit_bytes: Option<u64>) needs { std.sys.Clock, std.sys.Stdio } {
     let log_line = start_log_line("info", "start")
-    log_line.add_text("version", config.program_version)
+    log_line.add_text("version", PROGRAM_VERSION)
     log_line.add_text("model", config.model_name)
     log_line.add_text("model_origin", config.model_origin)
     log_line.add_text("model_file", config.model_file_name)

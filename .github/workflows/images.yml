@@ -1,24 +1,31 @@
-# Everything it does is in scripts/ci.sh and scripts/push.sh, which run on any machine.
+# Everything it does is in scripts/, and runs on any machine.
+# A push to main or a pull request runs the tests and builds. Nothing is published.
+# A release is started by hand, and is a dry run unless it is told to publish. It builds and tries all programs, and then publishes them.
 name: Images
 on:
   push:
     branches: [main]
-    tags: ["v*"]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Publish. Without it, everything but that is done.
+        type: boolean
+        default: false
 permissions: {}
 env:
   HAGEL_THROWAWAY_MACHINE: "yes" # Models and builds are deleted as soon as the next step has them, to save disk.
 concurrency: # One release at a time. Every other run is a group of its own.
-  group: ${{ startsWith(github.ref, 'refs/tags/') && 'release' || github.run_id }}
+  group: ${{ inputs.release && 'release' || github.run_id }}
   cancel-in-progress: false
 jobs:
   build:
-    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+    if: ${{ github.event_name != 'workflow_dispatch' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
       contents: read
-    strategy: &programs
+    strategy:
       fail-fast: false
       matrix:
         program: [embeddinggemma-2, lupe-multilingual-reranker-small, tinyasr]
@@ -27,24 +34,60 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - &make
-        run: scripts/ci.sh "$PROGRAM"
+      - run: scripts/ci.sh "$PROGRAM"
         env:
           PROGRAM: ${{ matrix.program }}
+  dry-run:
+    if: ${{ github.event_name == 'workflow_dispatch' && !inputs.release }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions: # None for packages, so that it cannot make one.
+      actions: read
+      contents: read
+    steps:
+      - *checkout
+      - &may-release
+        run: |
+          version=$(scripts/may-release.sh)
+          echo "HAGEL_VERSION=$version" >>"$GITHUB_ENV"
+          cat dist/release-page.md
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - &build-all
+        run: scripts/release.sh
   release:
-    if: ${{ startsWith(github.ref, 'refs/tags/') }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.release }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
-      contents: read
+      actions: read
+      contents: write
       packages: write
-    strategy: *programs
+    outputs:
+      published: ${{ steps.push.outputs.published }}
     steps:
       - *checkout
-      - *make
-      - run: |
-          printf %s "$TOKEN" | podman login ghcr.io -u "$ACTOR" --password-stdin
-          scripts/push.sh "$GITHUB_REF_NAME"
+      - *may-release
+      - *build-all
+      - id: push
+        run: |
+          printf %s "$GH_TOKEN" | podman login ghcr.io -u "$ACTOR" --password-stdin
+          scripts/push.sh
+          { echo 'published<<END'; cat dist/published; echo END; } >>"$GITHUB_OUTPUT"
         env:
-          TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
           ACTOR: ${{ github.actor }}
+  attest: # GitHub signs where the images came from. It does that for public repositories.
+    needs: release
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-24.04
+    permissions:
+      attestations: write
+      id-token: write
+    steps:
+      - run: printf '%s\n' "$PUBLISHED" >published
+        env:
+          PUBLISHED: ${{ needs.release.outputs.published }}
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: published

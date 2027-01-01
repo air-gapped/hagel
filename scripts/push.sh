@@ -1,14 +1,45 @@
 #!/bin/sh
-# Pushes the images named below, and no other, that image.sh made here from the commit now checked out: scripts/push.sh TAG
-# TAG is the tag of the release, v and the version in package.blood: v0.1.0. Log in with podman login first.
+# Publishes the images that scripts/release.sh has tried, then the git tag and the release page: scripts/push.sh
+# Needs HAGEL_VERSION, what scripts/may-release.sh needs, skopeo and jq. Log in with podman login first.
+# If it breaks, start the whole release again: that makes a new version and moves every tag to it.
 set -eu
 cd "$(dirname "$0")/.."
-for program in embeddinggemma-2 lupe-multilingual-reranker-small tinyasr; do
-    version=$(sed -n 's/^ *version: "\(.*\)".*/\1/p' "$program/package.blood")
-    [ "${1:-}" = "v$version" ] || { echo "push.sh: the tag '${1:-}' is not v$version, the version in $program/package.blood" >&2; exit 1; }
+. ./scripts/program.sh
+stop() { echo "push.sh: $*" >&2; exit 1; }
+: "${HAGEL_VERSION:?the version that scripts/release.sh built}"
+registry=ghcr.io/air-gapped/hagel
+scripts/may-release.sh >/dev/null
+commit=$(git rev-parse HEAD)
+for program in $published_programs; do
+    [ -s "dist/tried/$program" ] || stop "no image of $program has been tried"
+    image_id=$(cat "dist/tried/$program")
+    labels=$(podman image inspect --format '{{index .Labels "org.opencontainers.image.version"}} {{index .Labels "org.opencontainers.image.revision"}}' "$image_id")
+    [ "$labels" = "$HAGEL_VERSION $commit" ] || stop "the image of $program is of $labels, not of $HAGEL_VERSION $commit"
+    scripts/holds-no-ffmpeg.sh "$image_id"
 done
-images=$(podman images --filter "label=org.opencontainers.image.revision=$(git rev-parse HEAD)" --format '{{.Repository}}:{{.Tag}}' |
-    grep -E '^ghcr\.io/air-gapped/hagel/(embeddinggemma-2|lupe-multilingual-reranker-small|tinyasr):[0-9a-z]') ||
-    { echo "push.sh: no image to send from this commit" >&2; exit 1; }
-for image in $images; do scripts/holds-no-ffmpeg.sh "$image"; done
-for image in $images; do podman push "$image"; done
+
+for program in $published_programs; do
+    podman push "$(cat "dist/tried/$program")" "docker://$registry/$program:$HAGEL_VERSION"
+done
+# Copied inside the registry, so that the three tags have one digest.
+moving_tags="${HAGEL_VERSION%.*} latest"
+for tag in $moving_tags; do
+    for program in $published_programs; do
+        skopeo copy --preserve-digests "docker://$registry/$program:$HAGEL_VERSION" "docker://$registry/$program:$tag"
+    done
+done
+
+: >dist/published
+printf '\n| Program | Image | Digest |\n|---|---|---|\n' >>dist/release-page.md
+for program in $published_programs; do
+    digest=
+    for tag in $HAGEL_VERSION $moving_tags; do
+        skopeo inspect --raw "docker://$registry/$program:$tag" >dist/manifest.json
+        [ "$(jq -r .config.digest dist/manifest.json)" = "$(cat "dist/tried/$program")" ] || stop "$program:$tag in the registry is not the image that was tried"
+        digest_of_tag=$(sha256sum <dist/manifest.json | cut -d ' ' -f 1)
+        [ "$digest_of_tag" = "${digest:=$digest_of_tag}" ] || stop "$program:$tag has another digest than $program:$HAGEL_VERSION"
+    done
+    echo "$digest  $registry/$program" >>dist/published
+    echo "| $program | \`$registry/$program:$HAGEL_VERSION\` | \`sha256:$digest\` |" >>dist/release-page.md
+done
+gh release create "v$HAGEL_VERSION" --repo "$GITHUB_REPOSITORY" --target "$commit" --title "$HAGEL_VERSION" --notes-file dist/release-page.md

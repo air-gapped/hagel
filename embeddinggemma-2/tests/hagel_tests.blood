@@ -504,10 +504,6 @@ test "another model's name is refused, and no name is fine" {
     }
 }
 
-test "the version in the log is the package's" {
-    provide { std.sys.Host } { assert std.sys.Fs.read_text("embeddinggemma-2/package.blood")?.contains("version: \"$PROGRAM_VERSION\"") }
-}
-
 test "the metrics show the queue under hagel's names and llm-d's" {
     let meters = hagel.Meters.new(2, program_config(false, LIMITS))?
     defer hagel.Meters.close(move meters)

@@ -49,7 +49,7 @@ pub fn memory_at_all_ceilings() -> hagel.MemoryNeeds {
 pub fn program_config() -> hagel.ProgramConfig {
     hagel.ProgramConfig {
         model_name: NAME, model_origin: "syntriq/lupe-multilingual-reranker-small", model_owner: "syntriq", model_file_name: MODEL_FILE,
-        model_sha256: MODEL_SHA256, model_format: "GGUF Q8_0", model_license: "Apache-2.0", program_version: "0.1.0",
+        model_sha256: MODEL_SHA256, model_format: "GGUF Q8_0", model_license: "Apache-2.0",
         accepted_input: "query and documents (text)", call_paths: ["/v1/rerank", "/rerank", "/v2/rerank"],
         refusal_param: "documents", queue_counts_only_waiting: true,
         body_too_large_json_halves: .Some(("{\"error\":{\"message\":\"a call may hold 20 MB (20,000,000 bytes). Send less in one call. Received ", " bytes\",\"type\":\"invalid_request_error\",\"param\":\"documents\",\"code\":null}}")),

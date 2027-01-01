@@ -1,5 +1,6 @@
 #!/bin/sh
 # Builds a program and its image, and pushes nothing: image.sh PROGRAM [media] [REGISTRY]
+# The program and its image say the version in HAGEL_VERSION. Without it the version is made from package.blood and the time.
 set -eu
 cd "$(dirname "$0")"
 stop() { echo "image.sh: $*" >&2; exit 1; }
@@ -30,7 +31,7 @@ esac
 manifest=$program/deploy.yaml
 package=$program/package.blood
 image=$(sed -n 's/^ *image: *\(.*\):[^:/]*$/\1/p' "$manifest")
-short_version=$(sed -n 's/^ *version: "\([0-9]*\.[0-9]*\)\..*/\1/p' "$package")
+short_version=$(short_version_of "$program")
 [ -n "$image" ] && [ -n "$short_version" ] || stop "no name in $manifest or no version in $package"
 case $image in *[!A-Za-z0-9._:/-]*) stop "the image: line of $manifest must be plain NAME:TAG, no quotes and no digest" ;; esac
 [ -z "${1:-}" ] || image=${1%/}/${image#"${image%/*/*}"/}
@@ -43,7 +44,9 @@ if [ "$mode" = media ]; then
 elif [ -n "$media_binary" ]; then
     image=$image-text
 fi
-long_version=$short_version.$(date -u +%Y%m%d%H%M)
+long_version=${HAGEL_VERSION:-$short_version.$(date -u +%Y%m%d%H%M)}
+[ "${long_version#"$short_version".}" != "$long_version" ] || stop "version $long_version does not begin with $short_version, as $package does"
+export HAGEL_VERSION="$long_version"
 tags="$long_version $short_version latest"
 
 uncommitted=$(git status --porcelain --untracked-files=no)

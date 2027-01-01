@@ -96,7 +96,7 @@ priv const MAX_LONG_CALL_WAIT_NS: u64 = 120_000_000_000
 pub fn program_config(model_sha256: str, codes: Vec<str>, threads: u64 = 1) -> hagel.ProgramConfig {
     hagel.ProgramConfig {
         model_name: MODEL_NAME, model_origin: "TelegramMessenger/TinyASR", model_owner: "TelegramMessenger", model_file_name: MODEL_FILE,
-        model_sha256: model_sha256.clone(), model_format: "GGUF", model_license: "Apache-2.0", program_version: "0.1.0",
+        model_sha256: model_sha256.clone(), model_format: "GGUF", model_license: "Apache-2.0",
         accepted_input: "WAV or FLAC", call_paths: ["/v1/audio/transcriptions"],
         refusal_param: "file", queue_counts_only_waiting: true, max_workers: MAX_WORKERS, short_calls_first: true, max_talks: MAX_TALKS,
         body_too_large_json_halves: .Some(("{\"error\":{\"message\":\"a call may hold 25 MB (25,000,000 bytes). Received ", " bytes\",\"type\":\"invalid_request_error\",\"param\":\"file\",\"code\":null}}")),

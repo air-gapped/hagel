@@ -54,7 +54,7 @@ Write a `build.sh` in the folder. The scripts in the root read these from it:
 
 `build_program` calls `build_bare`, and adds the model files in the order `main` expects them. The [build of EmbeddingGemma 2](../embeddinggemma-2/build.sh) shows a media build, and [Lupe's](../lupe-multilingual-reranker-small/build.sh) a model that must be converted.
 
-Then add the program to the list in [the workflow](../.github/workflows/images.yml).
+Then add the program to the list in [the workflow](../.github/workflows/images.yml), and to `published_programs` in [program.sh](../scripts/program.sh) if a release shall publish it.
 
 ## 6. Put the rest beside it
 

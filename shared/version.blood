@@ -1,0 +1,4 @@
+namespace hagel
+
+// A release gets its own text here, of the same length, in a copy of the source: see build_bare in build.sh.
+pub const PROGRAM_VERSION: str = "0.1.not-released"

@@ -30,7 +30,6 @@ pub struct ProgramConfig {
     pub model_format: str
     pub model_sha256: str
     pub model_license: str
-    pub program_version: str
     pub accepted_input: str
     pub call_paths: Vec<str>
     pub body_too_large_json_halves: Option<(str, str)> = .None

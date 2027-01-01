@@ -1,90 +1,239 @@
 namespace hagel
 
-fn images_sent_from(images_here: Vec<str>, tag: str, image_with_ffmpeg: str = "", file_with_ffmpeg: str = "", contents: str = "") -> (std.sys.Exit, Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
-    let temp = std.r#test.TempDir.with_prefix("hagel-push")?
-    defer std.r#test.TempDir.close_quiet(move temp)
-    std.sys.write_text(temp.join("images")?, std.text.join(images_here, "\n"))?
-    std.sys.write_text(temp.join("asked")?, "")?
-    std.sys.write_text(temp.join("with-ffmpeg")?, image_with_ffmpeg)?
-    for folder in ["program", "other-layer", "layer-to-stop"] { std.sys.Fs.make_dir_all(temp.join(folder)?)? }
-    std.sys.write_text(temp.join("program/hagel")?, "HAGEL_FFMPEG ffmpeg version")?
-    if file_with_ffmpeg != "" { std.sys.write_text(temp.join("layer-to-stop/$file_with_ffmpeg")?, contents)? }
-    std.sys.write_text(temp.join("stand-in")?, r#"#!/bin/sh
-folder=$(dirname "$0")
-echo "$*" >>"$folder/asked"
-case $1 in
-images) cat "$folder/images" ;;
-image) for image; do :; done; echo "$folder/program:$folder/$(grep -qxF "$image" "$folder/with-ffmpeg" && echo layer-to-stop || echo other-layer)" ;;
-unshare) shift; exec "$@" ;;
+const PUBLISHED_PROGRAMS: [str; 3] = ["tinyasr", "lupe-multilingual-reranker-small", "embeddinggemma-2"]
+const FIRST_VERSION: str = "0.1.202701010000"
+const SECOND_VERSION: str = "0.1.202701010100"
+
+fn run_script(script: str, arguments: [str]) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+    let command = std.sys.command("sh")
+    for argument in ["-c", script.clone(), "sh"] { std.sys.arg(mut command, argument) }
+    for argument in arguments { std.sys.arg(mut command, argument) }
+    std.sys.Process.run_status(command)?
+}
+
+fn lay_out_repository_and_stand_ins(folder: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    std.sys.write_text(std.path.join(folder, "stand-in"), r#"#!/bin/sh
+folder=$(dirname "$0")/..
+commit=$(git -C "$folder/repository" rev-parse HEAD)
+publish() {
+    echo "$*" >>"$folder/published"
+    [ "$(wc -l <"$folder/published")" != "$BREAK_AT" ]
+}
+file_of() { echo "$folder/registry/$(echo "$1" | tr '/:' '__')"; }
+answer() {
+    reply=$1
+    while [ "$#" -gt 1 ] && [ "$1" != --jq ]; do shift; done
+    printf '%s' "$reply" | sed "s/COMMIT/$commit/" | jq -r "${2:-.}"
+}
+case "${0##*/} $1 $2" in
+"podman image inspect")
+    case $4 in
+    *Labels*) echo "${LABELS:-$HAGEL_VERSION $commit}" ;;
+    *) echo "$folder/program:$folder/$([ "$5" = "$IMAGE_WITH_FFMPEG" ] && echo layer-to-stop || echo other-layer)" ;;
+    esac ;;
+"podman push "*) publish "$@" && echo "$2" >"$(file_of "$3")" ;;
+"podman unshare "*) shift; exec "$@" ;;
+"skopeo copy "*) publish "$@" && cp "$(file_of "$3")" "$(file_of "$4")" ;;
+"skopeo inspect "*)
+    [ "${3##*:}" != "$WRONG_TAG" ] || { echo '{"config":{"digest":"another"}}'; exit; }
+    printf '{"config":{"digest":"%s"}}' "$(cat "$(file_of "$3")")" ;;
+"gh release list") answer "$RELEASES" "$@" ;;
+"gh release create") publish "$1 $2 $3 $6 $7" && while [ "$1" != --notes-file ]; do shift; done && cp "$2" "$folder/page" ;;
+"gh api "*/runs*) answer "$RUNS" "$@" ;;
+"gh api "*/matching-refs/*) answer "$TAGS" "$@" ;;
+"gh api "*/compare/*) answer "{\"status\":\"$COMPARED\"}" "$@" ;;
+"gh api "*/contents/.github*) answer "[{\"name\":\"workflows\",\"sha\":\"${WORKFLOWS:-$(git -C "$folder/repository" rev-parse HEAD:.github/workflows)}\"}]" "$@" ;;
+"gh api "*/contents/CHANGELOG*) echo "$RELEASED_CHANGES" ;;
+*) echo "the stand-in does not know: $0 $*" >&2; exit 9 ;;
 esac
 "#)?
-    let push_with_stand_in = std.sys.command("sh")
-    for argument in ["-c", r#"
-        PATH=$1:$PATH
-        install -m 755 "$1/stand-in" "$1/podman"
-        [ "$(command -v podman)" = "$1/podman" ] || { echo "the real podman would run"; exit 9; }
-        exec scripts/push.sh "$2""#, "sh", temp.path(), tag.clone()] { std.sys.arg(mut push_with_stand_in, argument) }
-    let run = std.sys.Process.run_status(push_with_stand_in)?
-    let asked = std.sys.Fs.read_text(temp.join("asked")?)?.lines()
-    assert asked.is_empty() || asked[0].starts_with("images --filter label=org.opencontainers.image.revision=")
-    (run.status, [request["push ".len()..].clone() for request in asked if request.starts_with("push ")])
+    let laid_out = run_script(r#"
+        set -eu
+        mkdir -p "$1/bin" "$1/registry" "$1/program" "$1/other-layer" "$1/layer-to-stop" "$1/repository/.github/workflows" "$1/repository/dist/tried"
+        touch "$1/program/hagel" "$1/layer-to-stop/ffmpeg" "$1/published"
+        for name in podman skopeo gh; do install -m 755 "$1/stand-in" "$1/bin/$name"; done
+        cp -R scripts "$1/repository/"
+        for program in tinyasr lupe-multilingual-reranker-small embeddinggemma-2; do
+            mkdir "$1/repository/$program"
+            cp "$program/package.blood" "$1/repository/$program/"
+            echo "sha256:first-$program" >"$1/repository/dist/tried/$program"
+        done
+        cd "$1/repository"
+        echo jobs >.github/workflows/images.yml
+        printf '# New\n\n## Next release\n\nIt sings.\n\n## 0.1.202601010000\n\nIt hums.\n' >CHANGELOG.md
+        git init -q
+        git add scripts .github CHANGELOG.md
+        git -c user.name=test -c user.email=test@localhost -c commit.gpgsign=false -c core.hooksPath=/dev/null commit -qm test
+    "#, [folder.clone()])?
+    assert laid_out.status is .Code { code: 0 }
 }
 
-fn version_of(program: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, NotFound } {
-    let package = std.sys.Fs.read_text("$program/package.blood")?
-    let version_from = package.find("version: \"")? + "version: \"".len()
-    package[version_from..package.find_from("\"", version_from)?].clone()
+fn run_release_script(folder: str, script: str, settings_that_override: [str]) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+    let arguments: Vec<str> = [folder.clone(), script.clone(), "BREAK_AT=0", "GITHUB_REF=refs/heads/main", "GITHUB_REPOSITORY=owner/name", "HAGEL_VERSION=$FIRST_VERSION",
+        "RELEASES=[]", "TAGS=[]", "COMPARED=ahead", "RELEASED_CHANGES=## Next release", "IMAGE_WITH_FFMPEG=", "LABELS=", "WRONG_TAG=", "WORKFLOWS=",
+        r#"RUNS={"workflow_runs":[{"head_sha":"COMMIT","status":"completed","conclusion":"success"}]}"#]
+    for setting in settings_that_override { arguments.push(setting.clone()) }
+    run_script(r#"
+        folder=$1 script=$2
+        shift 2
+        export PATH="$folder/bin:$PATH"
+        for name in podman skopeo gh; do [ "$(command -v "$name")" = "$folder/bin/$name" ] || { echo "the real $name would run"; exit 9; }; done
+        exec env "$@" "$folder/repository/scripts/$script"
+    "#, arguments)?
 }
 
-fn with_three_tags(image: str) -> Vec<str> { ["$image:0.1.202701010000", "$image:0.1", "$image:latest"] }
+fn lines_of(folder: str, name: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } { std.sys.Fs.read_text(std.path.join(folder, name))?.lines() }
 
-test "a release sends the three named images with their tags, and no other" {
+fn published_in_order(version: str) -> Vec<str> {
+    let image = "docker://ghcr.io/air-gapped/hagel"
+    let calls = ["push sha256:first-$program $image/$program:$version" for program in PUBLISHED_PROGRAMS]
+    for tag in ["0.1", "latest"] {
+        for program in PUBLISHED_PROGRAMS { calls.push("copy --preserve-digests $image/$program:$version $image/$program:$tag") }
+    }
+    calls
+}
+
+test "a release sends the tried images, then moves the tags, and makes the page last" {
     provide { std.sys.Host } {
-        let tag = "v${version_of("tinyasr")?}"
-        let named_images: Vec<str> = []
-        for program in ["embeddinggemma-2", "lupe-multilingual-reranker-small", "tinyasr"] {
-            let image = with_three_tags("ghcr.io/air-gapped/hagel/$program")
-            let (status, sent) = images_sent_from(image, tag)?
-            assert status is .Code { code: 0 }
-            assert sent == image
-            named_images.append_move(move image)
-        }
-        let other_images: Vec<str> = ["<none>:<none>", "ghcr.io/air-gapped/hagel/tinyasr:<none>"]
-        for name in ["ghcr.io/air-gapped/hagel/embeddinggemma-2-text", "ghcr.io/air-gapped/hagel/another", "ghcr.io/air-gapped/hagel/tinyasr/another", "localhost/hagel/tinyasr", "registry.example/ghcr.io/air-gapped/hagel/tinyasr"] {
-            other_images.append_move(with_three_tags(name))
-        }
-        let images_here = other_images.clone()
-        images_here.append_move(named_images.clone())
-        let (status, sent) = images_sent_from(images_here, tag)?
-        assert status is .Code { code: 0 }
-        assert sent == named_images
-        for images_not_to_send in [with_three_tags("ghcr.io/air-gapped/hagel/embeddinggemma-2-text"), other_images, []] {
-            let (status, sent) = images_sent_from(images_not_to_send, tag)?
-            assert status is .Code { code: 1 }
-            assert sent.is_empty()
+        let temp = std.r#test.TempDir.with_prefix("hagel-release")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        lay_out_repository_and_stand_ins(temp.path())?
+        let run = run_release_script(temp.path(), "push.sh", [])?
+        assert run.status is .Code { code: 0 }
+        let calls = lines_of(temp.path(), "published")?
+        assert calls[..calls.len() - 1] == published_in_order(FIRST_VERSION)
+        assert calls[calls.len() - 1].starts_with("release create v$FIRST_VERSION --target ")
+        let page = std.sys.Fs.read_text(temp.join("page")?)?
+        assert page.contains("It sings.") && !page.contains("It hums.")
+        for published in lines_of(temp.path(), "repository/dist/published")? {
+            let digest_and_image = published.split("  ")
+            assert page.contains("`${digest_and_image[1]}:$FIRST_VERSION` | `sha256:${digest_and_image[0]}`")
         }
     }
 }
 
-test "a release whose tag is not v and the version of the programs sends nothing" {
+fn run_of(commit: str, status: str, conclusion: str) -> str { "RUNS={\"workflow_runs\":[{\"head_sha\":\"$commit\",\"status\":\"$status\",\"conclusion\":$conclusion}]}" }
+
+test "a commit that may not be released is refused with the reason, and nothing is sent" {
     provide { std.sys.Host } {
-        let version = version_of("tinyasr")?
-        for tag in ["v9.9.9", version, "v$version-rc1", "v$version.1", "v", ""] {
-            let (status, sent) = images_sent_from(with_three_tags("ghcr.io/air-gapped/hagel/tinyasr"), tag)?
-            assert status is .Code { code: 1 }
-            assert sent.is_empty()
+        let temp = std.r#test.TempDir.with_prefix("hagel-release")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        lay_out_repository_and_stand_ins(temp.path())?
+        let earlier_release = r#"RELEASES=[{"tagName":"v0.1.202612010000"}]"#
+        let refusals: Vec<(Vec<str>, str)> = [
+            (["GITHUB_REF=refs/heads/other"], "only main")
+            (["HAGEL_VERSION=0.2.202701010000"], "does not begin with 0.1")
+            ([r#"RUNS={"workflow_runs":[]}"#], "has not started")
+            ([run_of("another", "completed", "\"success\"")], "has not started")
+            ([run_of("COMMIT", "in_progress", "null")], "have not ended")
+            ([run_of("COMMIT", "completed", "\"failure\"")], "did not pass: failure")
+            (["WORKFLOWS=another"], "other workflow files")
+            ([r#"TAGS=[{"ref":"refs/tags/v"}]"#], "is there already")
+            ([earlier_release.clone(), "COMPARED=behind"], "not newer")
+            ([earlier_release.clone(), "COMPARED=identical"], "not newer")
+            ([earlier_release.clone(), "RELEASED_CHANGES=## Next release\n\nIt sings.\n"], "says the same")
+        ]
+        for (settings, reason) in refusals {
+            for script in ["may-release.sh", "push.sh"] {
+                let run = run_release_script(temp.path(), script, settings)?
+                assert run.status is .Code { code: 1 }
+                assert run.stderr.contains(reason)
+                assert run.stdout.is_empty()
+            }
+        }
+        let run = run_release_script(temp.path(), "may-release.sh", [earlier_release, "HAGEL_VERSION="])?
+        assert run.status is .Code { code: 0 }
+        let version = run.stdout.trim()
+        assert version.starts_with("0.1.20") && version.len() == PROGRAM_VERSION.len()
+        for (file, text, reason) in [("tinyasr/package.blood", "    version: \"0.2.0\"\n", "the same version"), ("CHANGELOG.md", "## Next release\n\n## 0.1.1\n\nIt hums.\n", "says something"), ("CHANGELOG.md", "## 0.1.1\n\nIt hums.\n\n## Next release\n\nIt sings.\n", "says something")] {
+            let path = temp.join("repository/$file")?
+            let text_before = std.sys.Fs.read_text(path)?
+            std.sys.write_text(path, text)?
+            let run = run_release_script(temp.path(), "push.sh", [])?
+            assert run.status is .Code { code: 1 }
+            assert run.stderr.contains(reason)
+            std.sys.write_text(path, text_before)?
+        }
+        assert lines_of(temp.path(), "published")?.is_empty()
+    }
+}
+
+test "one image that was not tried, is of another build or holds FFmpeg stops the whole release" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("hagel-release")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        lay_out_repository_and_stand_ins(temp.path())?
+        for (setting, reason) in [("LABELS=$SECOND_VERSION COMMIT", "is of"), ("IMAGE_WITH_FFMPEG=sha256:first-embeddinggemma-2", "holds FFmpeg")] {
+            let run = run_release_script(temp.path(), "push.sh", [setting.clone()])?
+            assert run.status is .Code { code: 1 }
+            assert run.stderr.contains(reason)
+        }
+        std.sys.write_text(temp.join("repository/dist/tried/embeddinggemma-2")?, "")?
+        let run = run_release_script(temp.path(), "push.sh", [])?
+        assert run.status is .Code { code: 1 }
+        assert run.stderr.contains("no image of embeddinggemma-2 has been tried")
+        assert lines_of(temp.path(), "published")?.is_empty()
+    }
+}
+
+test "a registry that holds another image than the tried one gets no tag and no page" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("hagel-release")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        lay_out_repository_and_stand_ins(temp.path())?
+        let run = run_release_script(temp.path(), "push.sh", ["WRONG_TAG=latest"])?
+        assert run.status is .Code { code: 1 }
+        assert lines_of(temp.path(), "published")? == published_in_order(FIRST_VERSION)
+    }
+}
+
+test "after a break at any step of publishing, a second release makes everything whole" {
+    provide { std.sys.Host } {
+        for step in 1..=10u64 {
+            let temp = std.r#test.TempDir.with_prefix("hagel-release")?
+            defer std.r#test.TempDir.close_quiet(move temp)
+            lay_out_repository_and_stand_ins(temp.path())?
+            let broken_run = run_release_script(temp.path(), "push.sh", ["BREAK_AT=$step"])?
+            assert !(broken_run.status is .Code { code: 0 })
+            assert lines_of(temp.path(), "published")?.len() == step
+            assert !std.sys.Fs.exists(temp.join("page")?)?
+            for program in PUBLISHED_PROGRAMS { std.sys.write_text(temp.join("repository/dist/tried/$program")?, "sha256:second-$program\n")? }
+            let second_run = run_release_script(temp.path(), "push.sh", ["HAGEL_VERSION=$SECOND_VERSION"])?
+            assert second_run.status is .Code { code: 0 }
+            for program in PUBLISHED_PROGRAMS {
+                for tag in [SECOND_VERSION, "0.1", "latest"] {
+                    assert lines_of(temp.path(), "registry/docker___ghcr.io_air-gapped_hagel_${program}_$tag")? == ["sha256:second-$program"]
+                }
+            }
+            assert std.sys.Fs.read_text(temp.join("page")?)?.contains(SECOND_VERSION)
         }
     }
 }
 
-test "a release with FFmpeg in one image, by name or inside a program, sends nothing at all" {
+test "a build takes its version only into the one text made for it" {
     provide { std.sys.Host } {
-        let tag = "v${version_of("tinyasr")?}"
-        let images = with_three_tags("ghcr.io/air-gapped/hagel/tinyasr")
-        for (file, contents, expected_code) in [("ffmpeg", "", 1u8), ("FFprobe.txt", "", 1), ("hagel", "\0\0libavcodec.so\0", 1), ("licence", "libswresample", 1), ("hagel", "HAGEL_FFMPEG ffmpeg version", 0)] {
-            let (status, sent) = images_sent_from(images, tag, images[2], file, contents)?
-            assert status is .Code { code: code } && code == expected_code
-            assert sent.len() == if expected_code == 0 { 3 } else { 0 }
+        let temp = std.r#test.TempDir.with_prefix("hagel-version")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        std.sys.Fs.make_dir_all(temp.join("shared")?)?
+        let path = temp.join("shared/version.blood")?
+        let text_in_git = std.sys.Fs.read_text("shared/version.blood")?
+        for (text, version, expected_code) in [
+            (text_in_git.clone(), FIRST_VERSION, 0u8), (text_in_git.replace("not-released", "202601010000"), FIRST_VERSION, 1), ("", FIRST_VERSION, 1),
+            ("$text_in_git$text_in_git", FIRST_VERSION, 1), (text_in_git.clone(), "0.1.2027", 1), (text_in_git.clone(), "0.1.not-a-number", 1)
+        ] {
+            std.sys.write_text(path, text)?
+            let run = run_script(". scripts/program.sh && write_version \"$1\" \"$2\"", [temp.path(), version.clone()])?
+            assert run.status is .Code { code: code } && code == expected_code
+            assert std.sys.Fs.read_text(path)? == if expected_code == 0 { text.replace(PROGRAM_VERSION, version) } else { text }
+        }
+    }
+}
+
+test "a program is tried only as the version it says in its metrics and its log" {
+    provide { std.sys.Host } {
+        for (in_metrics, in_log, expected_code) in [(FIRST_VERSION, FIRST_VERSION, 0u8), (PROGRAM_VERSION, FIRST_VERSION, 1), (FIRST_VERSION, PROGRAM_VERSION, 1)] {
+            let run = run_script(". scripts/program.sh && says_version \"$1\" \"$2\" \"$3\"", [FIRST_VERSION, "# HELP hagel_info\nhagel_info{model=\"a\",version=\"$in_metrics\"} 1\n", "{\"msg\":\"start\",\"version\":\"$in_log\"}\n{\"msg\":\"request\"}\n"])?
+            assert run.status is .Code { code: code } && code == expected_code
         }
     }
 }

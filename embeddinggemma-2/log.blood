@@ -1,7 +1,5 @@
 namespace embeddinggemma_2
 
-pub const PROGRAM_VERSION: str = "0.1.0" // the same as in embeddinggemma-2/package.blood
-
 pub const EMBEDDINGS_PATH: str = "/v1/embeddings"
 
 pub fn program_config(takes_media: bool, limits: hagel.Limits, ffmpeg: str = "") -> hagel.ProgramConfig {
@@ -14,7 +12,7 @@ pub fn program_config(takes_media: bool, limits: hagel.Limits, ffmpeg: str = "")
     }
     hagel.ProgramConfig {
         model_name: NAME, model_origin: MODEL_ORIGIN, model_owner: "google", model_file_name: MODEL_FILE, model_format: MODEL_FORMAT,
-        model_sha256: MODEL_SHA256, model_license: MODEL_LICENSE, program_version: PROGRAM_VERSION, call_paths: [EMBEDDINGS_PATH],
+        model_sha256: MODEL_SHA256, model_license: MODEL_LICENSE, call_paths: [EMBEDDINGS_PATH],
         accepted_input: if takes_media { "text, pictures, sound and video" } else { "text" },
         comma_led_start_log_json: move start_log_line.json, comma_led_limits_log_json: ",\"pictures\":$max_pictures", limits: limits.clone(),
         memory_needs: .Some(memory_needs(takes_media, limits, if ffmpeg.len() > 0 { hagel.CHILD_MEMORY_BYTES } else { 0 })), drain_ms: 20_000, max_answer_bytes: 64_000_000,

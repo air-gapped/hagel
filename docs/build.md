@@ -8,7 +8,7 @@ You need Ubuntu 24.04 or newer with git, curl, make, gcc, clang, lld and Podman.
 scripts/ci.sh embeddinggemma-2
 ```
 
-The name is that of the program's folder. [GitHub runs the same](../.github/workflows/images.yml), and on a tag that is `v` and the version in `package.blood`, such as `v0.1.0`, it pushes one image of each program: of EmbeddingGemma 2 the one with media, never the text-only one.
+The name is that of the program's folder. [GitHub runs the same](../.github/workflows/images.yml) on each push to `main`.
 
 ## Build it step by step
 
@@ -81,6 +81,38 @@ scripts/ffmpeg.sh
 ```sh
 scripts/films.sh make dist/films
 ```
+
+## Make a release
+
+A release has one version: `0.1`, then the date and the time in UTC as one number, such as `0.1.202701312359`. It is made once for all programs. They say it themselves in their start log and in `hagel_info`, and it is the tag of the images, the git tag after a `v`, and the title of the release page. What you build by hand says `0.1.not-released`; an image always has a version.
+
+1. Write what a user notices under `## Next release` at the top of `CHANGELOG.md`. It becomes the text of the release page.
+
+2. Push to `main`, and wait until the run of that commit is green.
+
+3. Try it. This builds all images and asks each of them something, and publishes nothing:
+
+   ```sh
+   gh workflow run images.yml
+   ```
+
+4. Publish. This does the same again, and then sends the images:
+
+   ```sh
+   gh workflow run images.yml -f release=true
+   ```
+
+5. In `CHANGELOG.md`, change `Next release` to the version, and commit.
+
+Do not push to `main` while it runs. GitHub lets no workflow tag a commit if a workflow file has changed on `main` since.
+
+Nothing is sent before all images have been built and tried. Then each image is sent under its version, `0.1` and `latest` are moved to it, and last come the git tag and the release page. If it breaks on the way, `0.1` or `latest` can be new for some programs and old for others. Start step 4 again: it makes a new version, and moves every tag to it.
+
+[The first step](../scripts/may-release.sh) refuses, and says why, if the commit is not on `main`, its run is not green, it is not newer than the last release, or `CHANGELOG.md` says nothing new.
+
+Of EmbeddingGemma 2 only the image with media is published, never the text-only one.
+
+GitHub then signs where the images came from. [Anybody can check that](check-origin.md), also without the internet.
 
 ## Before you commit
 

@@ -48,7 +48,7 @@ priv fn queue_test_client(handle: http.ServerHandle, traffic_lock: std.sync.Mute
 priv fn queue_test_config(limits: Limits) -> ProgramConfig {
     ProgramConfig {
         model_name: "test", model_owner: "", model_origin: "", model_file_name: "", model_format: "", model_sha256: "", model_license: "",
-        program_version: "", accepted_input: "", call_paths: ["/call"], refusal_param: "documents", limits: limits.clone(), drain_ms: 250, max_answer_bytes: 4096
+        accepted_input: "", call_paths: ["/call"], refusal_param: "documents", limits: limits.clone(), drain_ms: 250, max_answer_bytes: 4096
     }
 }
 
