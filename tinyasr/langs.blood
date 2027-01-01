@@ -54,7 +54,7 @@ priv fn lang_from_file(tensors: tinyasr.tensors.Tensors, index: u64) -> Lang fai
     lang.sentence_ends = rule_text(tensors, "lang.$index.ends")
     lang.trailing_marks = rule_text(tensors, "lang.$index.trim")
     if full_stop.len() > 0 { lang.full_stop = full_stop } else {
-        if code == "ja" || code == "yue" { lang.full_stop = "。"; lang.sentence_ends = "。？！"; lang.trailing_marks = "，、；：" }
+        if code == "ja" || code == "ja-Hira" || code == "ja-Kana" || code == "yue" { lang.full_stop = "。"; lang.sentence_ends = "。？！"; lang.trailing_marks = "，、；：" }
         if code == "am" { lang.full_stop = "።"; lang.sentence_ends = "።፧"; lang.trailing_marks = "፣፤" }
         if code == "my" { lang.full_stop = "။"; lang.sentence_ends = "။"; lang.trailing_marks = "၊" }
         if code == "hy" { lang.full_stop = "։"; lang.sentence_ends = "։" }

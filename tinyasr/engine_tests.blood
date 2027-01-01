@@ -40,6 +40,8 @@ test "the model lists each language once and stops between layers" {
         assert finished_text([word("»ahoj"), word("světe«")], writing_rules(engine, "cs")).0 == "„ahoj světe“."
         assert finished_text([word("你好，")], writing_rules(engine, "zh")).0 == "你好。"
         assert finished_text([word("終わり。")], writing_rules(engine, "ja")).0 == "終わり。"
+        assert finished_text([word("オワリ")], writing_rules(engine, "ja-Kana")).0 == "オワリ。"
+        assert finished_text([word("おわり")], writing_rules(engine, "ja-Hira")).0 == "おわり。"
         let codes = languages(engine)
         assert codes.len() == 75
         for route in engine.routes {
