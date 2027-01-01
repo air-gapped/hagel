@@ -123,7 +123,7 @@ With two threads or more, a long call is refused only when that many long calls 
 
 ### Put a proxy in front of strangers
 
-A handful of callers who send large calls slowly can fill hagel, so that others get 503. If you do not know your callers, put a proxy in front that limits each one. Let it close idle connections after less than 30 seconds, since hagel closes its own then.
+A handful of callers who send large calls slowly can fill hagel, so that others get 503. So can many tiny calls that take long: 30 seconds of silence fit in 146 bytes of FLAC. If you do not know your callers, put a proxy in front that limits each one. Let it close idle connections after less than 30 seconds, since hagel closes its own then.
 
 ## Log
 
