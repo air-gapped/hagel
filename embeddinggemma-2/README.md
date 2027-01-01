@@ -86,15 +86,15 @@ A call can hold many texts, and each gets its own embedding. A text that is too 
 | | At most |
 |---|---|
 | One text | 8,192 tokens, about 6,000 words of English |
-| One call | 2,048 texts, together 300,000 tokens and 20 MB |
+| One call | 2,048 texts, together 300,000 tokens and 20 MB (8 MB in the text build) |
 
 A message with pictures, sound or video must be alone in its call.
 
 | | At most |
 |---|---|
-| Pictures | 8, of 25 million pixels each |
+| Pictures | 8, of 25 million pixels each, or 12.5 million with 16 bits per colour |
 | Sound | one, of 30 seconds |
-| Video | 32 frames; a longer list is thinned out evenly |
+| Video | 32 frames each; a longer list is thinned out evenly |
 
 Its parts share 8,192 tokens: a picture takes up to 282, a frame up to 142, and a second of sound 25. Base64 makes files a third larger, so 20 MB holds just under 15 MB of them.
 

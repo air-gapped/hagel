@@ -117,7 +117,9 @@ How much each program holds:
 | Longest wait, short call | 30 s | 30 s | 30 s |
 | Longest wait, long call | 120 s | 120 s | 120 s |
 
-A call is short up to 1 KB of text for EmbeddingGemma 2, up to eight short documents for Lupe, and up to five seconds of sound for TinyASR. A call with pictures, sound or video may wait 300 seconds in EmbeddingGemma 2.
+A call is short up to 1 KB of text for EmbeddingGemma 2, up to eight short documents for Lupe, and up to five seconds of WAV or FLAC for TinyASR. A call with pictures, sound or video may wait 300 seconds in EmbeddingGemma 2.
+
+With two threads or more, a long call is refused only when that many long calls wait, however many short ones there are. So more can wait in all than the two rows together: up to 80 in Lupe.
 
 ### Put a proxy in front of strangers
 

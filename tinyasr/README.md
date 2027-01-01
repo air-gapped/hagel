@@ -68,7 +68,7 @@ curl -N http://127.0.0.1:8080/v1/audio/transcriptions \
   -F file=@speech.wav -F stream=true
 ```
 
-The answer is OpenAI's events, one for each sentence and one at the end with the whole text:
+The answer is OpenAI's events, one or more for each sentence and one at the end with the whole text:
 
 ```text
 data: {"type":"transcript.text.delta","delta":"First sentence."}
@@ -111,7 +111,7 @@ Every answer, in any format, has the sum of them in seconds in the `X-Unheard-Se
 
 A recording can be 30 minutes long, and a call 25 MB. That is about 13 minutes of WAV at 16 kHz mono, so send longer recordings as FLAC in that form.
 
-TinyASR works on two calls at once, of which one can be longer than five seconds. With a single CPU it works on one. Short calls go first, but a long one never stands back for more than five seconds.
+TinyASR works on two calls at once, of which one can be longer than five seconds. With a single CPU it works on one. Short calls go first, but a long one never stands back for more than five seconds. Only WAV and FLAC can count as short.
 
 `prompt` and a temperature other than 0 get status 400.
 

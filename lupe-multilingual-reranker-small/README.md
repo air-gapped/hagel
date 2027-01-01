@@ -25,7 +25,7 @@ Each result has its `index` in your list, counted from zero, and a `relevance_sc
 
 | Field | What it does |
 |---|---|
-| `top_n` | how many results you want; all if left out |
+| `top_n` | how many results you want; all if left out or 0 |
 | `return_documents` | `true` gives the texts back |
 | `max_tokens_per_doc` | cuts each document, which saves time |
 
