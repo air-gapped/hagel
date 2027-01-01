@@ -1,0 +1,22 @@
+namespace tinyasr.model
+
+fn bonus_of_text(graph: KeywordGraph, ids: [u32]) -> f32 {
+    let bonus = 0.0f32
+    let at = 0u64
+    for id in ids {
+        bonus += graph.logits_with_bonus(at, Vec.filled<f32>(10, 0.0), 0)[id.to_u64()]
+        at = graph.advance(at, id)
+    }
+    bonus - graph.unfinished_bonus(at)
+}
+
+test "only a whole keyword keeps its bonus" {
+    let graph = KeywordGraph { nodes: [KeywordNode {}] }
+    for ids in [[1u32, 2, 3], [5, 2, 4], [6, 7, 7]] { graph.add([KeywordEdge { id, output: id.to_u64(), node: 0 } for id in ids]) }
+    graph.add([KeywordEdge { id, output: id.to_u64(), node: 0 } for id in [2u32, 4]])
+    graph.set_bonuses_and_fallbacks()
+    for (text, whole_pieces) in [([1u32, 2, 3, 9], 3.0f32), ([9, 2, 4, 9], 2.0), ([1, 2, 9, 9], 0.0), ([1, 2, 1, 2], 0.0), ([1, 2, 4, 9], 2.0), ([1, 1, 2, 3], 3.0), ([2, 4, 2, 4], 4.0), ([6, 7, 6, 7], 0.0)] {
+        assert bonus_of_text(graph, text) == whole_pieces * BONUS_PER_PIECE
+    }
+    assert graph.logits_with_bonus(graph.advance(0, 1), Vec.filled<f32>(10, 0.0), 0)[0] == 0.0
+}

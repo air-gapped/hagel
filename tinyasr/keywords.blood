@@ -1,0 +1,148 @@
+// Adapted from TinyASR src/context.rs, which follows icefall's ContextGraph (both Apache-2.0).
+namespace tinyasr.model
+
+priv const BONUS_PER_PIECE: f32 = 2.5
+priv const MIN_PIECES: u64 = 2
+priv const MAX_PIECES: u64 = 12
+
+@derive(Copy)
+priv struct KeywordEdge { id: u32, output: u64, node: u64 }
+
+priv struct KeywordNode {
+    edges: Vec<KeywordEdge> = [],
+    ends_keyword: bool = false,
+    fallback: u64 = 0,
+    unfinished_bonus: f32 = 0.0,
+    finished_bonus: f32 = 0.0,
+}
+
+pub struct KeywordGraph { nodes: Vec<KeywordNode> = [], pub unused_keywords: u64 = 0 }
+
+priv fn KeywordNode.edge(node: KeywordNode, id: u32) -> Option<KeywordEdge> {
+    for edge in node.edges { if edge.id == id { return .Some(edge) } }
+    .None
+}
+
+pub fn KeywordGraph.advance(graph: KeywordGraph, from: u64, id: u32) -> u64 {
+    if graph.nodes.is_empty() { return 0 }
+    let at = from
+    while true {
+        if graph.nodes[at].edge(id) is .Some(edge) { return edge.node }
+        if at == 0 { return 0 }
+        at = graph.nodes[at].fallback
+    }
+    0
+}
+
+pub fn KeywordGraph.unfinished_bonus(graph: KeywordGraph, at: u64) -> f32 { if graph.nodes.is_empty() { 0.0 } else { graph.nodes[at].unfinished_bonus } }
+
+pub fn KeywordGraph.logits_with_bonus(graph: KeywordGraph, at: u64, logits: [f32], blank: u64) -> Vec<f32> {
+    let given_back = graph.nodes[at].unfinished_bonus
+    let raised = logits.to_vec()
+    if given_back != 0.0 { for output in 0..raised.len() { if output != blank { raised[output] -= given_back } } }
+    let from_longest = [at].to_vec()
+    while from_longest[from_longest.len() - 1] != 0 { from_longest.push(graph.nodes[from_longest[from_longest.len() - 1]].fallback) }
+    for back in 1..from_longest.len() + 1 {
+        for edge in graph.nodes[from_longest[from_longest.len() - back]].edges {
+            let next = graph.nodes[edge.node]
+            raised[edge.output] = logits[edge.output] + next.unfinished_bonus + next.finished_bonus - given_back
+        }
+    }
+    raised
+}
+
+priv fn matches_at(text: str, at: u64, piece: str) -> bool {
+    if piece.len() == 0 || at + piece.len() > text.len() { return false }
+    for i in 0..piece.len() { if text.byte(at + i) != piece.byte(i) { return false } }
+    true
+}
+
+priv fn Model.fewest_pieces(model: Model, language: u64, word: str) -> Option<Vec<KeywordEdge>> {
+    let text = "▁$word"
+    let unreached = std.u64.MAX
+    let counts = Vec.filled<u64>(text.len() + 1, unreached)
+    let id_sums = Vec.filled<u64>(text.len() + 1, 0)
+    let last_edges = Vec.filled<KeywordEdge>(text.len() + 1, KeywordEdge { id: 0, output: 0, node: 0 })
+    counts[0] = 0
+    let ids = model.outputs[language].ids
+    for at in 0..text.len() {
+        if counts[at] == unreached { continue }
+        for output in 0..ids.len() {
+            let id = ids[output]
+            if id < 3 || id == tinyasr.text.END_OF_SPEECH || !matches_at(text, at, model.pieces[id.to_u64()]) { continue }
+            let end = at + model.pieces[id.to_u64()].len()
+            let count = counts[at] + 1
+            let id_sum = id_sums[at] + id.to_u64()
+            if count < counts[end] || (count == counts[end] && id_sum < id_sums[end]) {
+                counts[end] = count
+                id_sums[end] = id_sum
+                last_edges[end] = KeywordEdge { id, output, node: at }
+            }
+        }
+    }
+    if counts[text.len()] == unreached { return .None }
+    let pieces: Vec<KeywordEdge> = []
+    let end = text.len()
+    while end > 0 {
+        pieces.push(last_edges[end])
+        end = last_edges[end].node
+    }
+    pieces.reverse()
+    .Some(pieces)
+}
+
+priv fn Model.pieces_of_keyword(model: Model, language: u64, keyword: str) -> Vec<KeywordEdge> {
+    let all: Vec<KeywordEdge> = []
+    for word in std.text.split(keyword, " ") {
+        if word.len() == 0 { continue }
+        let .Some(pieces) = model.fewest_pieces(language, word) else { return [] }
+        for piece in pieces { all.push(piece) }
+    }
+    all
+}
+
+pub fn Model.keyword_graph(model: Model, language: u64, keywords: [str]) -> KeywordGraph {
+    let graph = KeywordGraph {}
+    if keywords.len() == 0 { return graph }
+    graph.nodes.push(KeywordNode {})
+    for keyword in keywords {
+        let is_used = false
+        let small = std.text.lower(keyword)
+        for written in [keyword.clone(), small.clone(), tinyasr.text.capitalized(small, model.langs[language])] {
+            let pieces = model.pieces_of_keyword(language, written)
+            if pieces.len() < MIN_PIECES || pieces.len() > MAX_PIECES { continue }
+            is_used = true
+            graph.add(pieces)
+        }
+        if !is_used { graph.unused_keywords += 1 }
+    }
+    graph.set_bonuses_and_fallbacks()
+    graph
+}
+
+pub fn KeywordGraph.add(mut graph: KeywordGraph, pieces: [KeywordEdge]) {
+    let at = 0u64
+    for piece in pieces {
+        if graph.nodes[at].edge(piece.id) is .Some(edge) { at = edge.node; continue }
+        let node = graph.nodes.len()
+        graph.nodes[at].edges.push(KeywordEdge { id: piece.id, output: piece.output, node })
+        graph.nodes.push(KeywordNode {})
+        at = node
+    }
+    graph.nodes[at].ends_keyword = true
+}
+
+pub fn KeywordGraph.set_bonuses_and_fallbacks(mut graph: KeywordGraph) {
+    let waiting = [0u64].to_vec()
+    let next = 0u64
+    while next < waiting.len() {
+        let parent = waiting[next]
+        next += 1
+        for edge in graph.nodes[parent].edges.clone() {
+            let sum = graph.nodes[parent].unfinished_bonus + BONUS_PER_PIECE
+            if graph.nodes[edge.node].ends_keyword { graph.nodes[edge.node].finished_bonus = sum } else { graph.nodes[edge.node].unfinished_bonus = sum }
+            graph.nodes[edge.node].fallback = if parent == 0 { 0 } else { graph.advance(graph.nodes[parent].fallback, edge.id) }
+            waiting.push(edge.node)
+        }
+    }
+}

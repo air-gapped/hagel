@@ -62,14 +62,46 @@ test "two simultaneous guesses agree with TinyLID on one second and whole speech
     }
 }
 
-fn upload(path: str, language: str = "", listed_languages: Vec<str> = []) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+fn upload(path: str, language: str = "", fields: Vec<(str, str)> = []) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     let form: Vec<u8> = []
     form.push_bytes(b"--a\r\nContent-Disposition: form-data; name=file\r\n\r\n")
     form.push_bytes(clip(path)?)
     if language != "" { form.push_bytes(std.bytes.of_str("\r\n--a\r\nContent-Disposition: form-data; name=language\r\n\r\n$language")) }
-    for listed in listed_languages { form.push_bytes(std.bytes.of_str("\r\n--a\r\nContent-Disposition: form-data; name=\"languages[]\"\r\n\r\n$listed")) }
+    for (name, value) in fields { form.push_bytes(std.bytes.of_str("\r\n--a\r\nContent-Disposition: form-data; name=\"$name\"\r\n\r\n$value")) }
     form.push_bytes(b"\r\n--a\r\nContent-Disposition: form-data; name=response_format\r\n\r\nverbose_json\r\n--a--")
     form
+}
+
+test "of two calls at once only the one with keywords hears them" {
+    provide { hagel.DecoderHost, hagel.Decoder.Ffmpeg, std.sys.Host, std.tasks.PoolTasks } {
+        let file = std.sys.Fs.open("models/$MODEL_FILE", .Read)?
+        defer std.sys.close_quiet(move file)
+        let map = std.sys.Fs.mmap_ro_fd(file)?
+        defer std.ReadMap.close(move map) ?? ()
+        let model = map.view_of()
+        let engine = open_engine(model)?
+        let codes = languages(engine, true)
+        let vad = tinyasr.vad.Vad.from_onnx(std.sys.Fs.read("models/silero_vad.onnx")?)?
+        let guesser = LanguageGuesser.new(engine, "sv", std.sys.Fs.read("models/tinylid.bin")?)?
+        let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: program_config("", 1, codes).limits })
+        defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
+        let uploads = [upload(SWEDISH)?, upload(SWEDISH, "", [("keywords[]", "ljudredigering"), ("keywords[]", "Ελλάδα")])?]
+        let results = std.tasks.par_map_dynamic([0u64, 1], 1) { index =>
+            let call = hagel.Call.new(traffic_lock, http.ConnId { slot: 1, gen: 1 }, index)
+            let notes = hagel.CallNotes {}
+            let text = match move (try transcribe_call(engine, model, vad, codes, 1, call, "multipart/form-data; boundary=a", uploads[index], guesser, mut notes)) {
+                .Ok(done) => done.body
+                .Err(refusal) => refusal.message
+            }
+            (text, notes.comma_led_log_json)
+        }
+        for index in 0..2u64 {
+            let (text, logged) = results[index]
+            assert text.contains("De andra nomineringarna") && text.contains("ljudredigering") == (index == 1)
+            assert logged.contains(",\"keywords\":2,\"keywords_unused\":1") == (index == 1)
+            assert !logged.contains("ljudredigering")
+        }
+    }
 }
 
 test "two callers get their own language and silence has a default" {
@@ -116,7 +148,7 @@ test "two callers get their own language and silence has a default" {
         for (sound_path, listed, expected, source) in [(SWEDISH, "en sv", "sv", "guessed"), (ENGLISH, "sv en", "en", "guessed"), (SWEDISH, "de", "de", "named"), (path, "en sv", "en", "fallback")] {
             traffic_lock.with({ mut traffic => traffic.answers.clear() })
             let notes = hagel.CallNotes {}
-            let done = transcribe_call(engine, model, vad, codes, 1, call, kind, upload(sound_path, "", std.text.split(listed, " "))?, only_danish, mut notes)?
+            let done = transcribe_call(engine, model, vad, codes, 1, call, kind, upload(sound_path, "", [("languages[]", listed_language.clone()) for listed_language in std.text.split(listed, " ")])?, only_danish, mut notes)?
             assert done.headers[0] == ("Content-Language", expected.clone())
             assert notes.comma_led_log_json.contains("\"language_source\":\"$source\"")
         }

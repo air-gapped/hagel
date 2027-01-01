@@ -80,11 +80,11 @@ pub fn voice_thresholds(engine: Engine, code: str) -> (f32, f32) {
 /// a second squared, never both at once.
 pub fn work_bytes(seconds: u64) -> u64 { (FIXED_WORK_MIB + std.num.min(seconds, MAX_PIECE_SECONDS) * WORK_MIB_PER_SECOND) << 20 }
 
-pub fn hear(engine: Engine, file: [u8], sound: [f32], speech: [bool], code: str, should_stop: () -> bool) -> Vec<Word> needs { std.tasks.Tasks } {
-    recognize(engine, file, sound, speech, code, should_stop, BEAM_WIDTH)
+pub fn hear(engine: Engine, file: [u8], sound: [f32], speech: [bool], code: str, should_stop: () -> bool, keywords: tinyasr.model.KeywordGraph = tinyasr.model.KeywordGraph {}) -> Vec<Word> needs { std.tasks.Tasks } {
+    recognize(engine, file, sound, speech, code, should_stop, BEAM_WIDTH, keywords)
 }
 
-priv fn recognize(engine: Engine, file: [u8], sound: [f32], speech: [bool], code: str, should_stop: () -> bool, beam_width: u64) -> Vec<Word> needs { std.tasks.Tasks } {
+priv fn recognize(engine: Engine, file: [u8], sound: [f32], speech: [bool], code: str, should_stop: () -> bool, beam_width: u64, keywords: tinyasr.model.KeywordGraph) -> Vec<Word> needs { std.tasks.Tasks } {
     let words: Vec<Word> = []
     for route in engine.routes {
         if route.code != code { continue }
@@ -94,7 +94,7 @@ priv fn recognize(engine: Engine, file: [u8], sound: [f32], speech: [bool], code
         let language = route.language
         let weights = file[route.weights_at..]
         let rules = model.langs[language]
-        let heard = tinyasr.text.split_into_units(decode_words(model, weights, engine.fbank, sound, speech, language, beam_width, should_stop), rules.units)
+        let heard = tinyasr.text.split_into_units(decode_words(model, weights, engine.fbank, sound, speech, language, beam_width, should_stop, keywords), rules.units)
         let spans = tinyasr.text.spoken_spans_in_seconds(heard, 0.0, { i => if i >= 0 && i.to_u64() < speech.len() { .Some(speech[i.to_u64()]) } else { .None } })
         let sound_seconds = sound.len().to_f64() / SAMPLES_PER_SECOND.to_f64()
         for i in 0..heard.len() {
@@ -103,6 +103,11 @@ priv fn recognize(engine: Engine, file: [u8], sound: [f32], speech: [bool], code
         break
     }
     words
+}
+
+pub fn keyword_graph(engine: Engine, code: str, keywords: [str]) -> tinyasr.model.KeywordGraph {
+    for route in engine.routes { if code == route.code { return engine.models[route.model].keyword_graph(route.language, keywords) } }
+    tinyasr.model.KeywordGraph {}
 }
 
 pub fn writing_rules(engine: Engine, code: str) -> tinyasr.langs.Lang {
@@ -208,7 +213,7 @@ pub fn cut_after_sentence_or_gap(words: [tinyasr.text.Word], lang: tinyasr.langs
     (words_before_cut, ((times[times.len() - 1].1 + words[words_before_cut].first_token_seconds) / (2.0 * FRAME_SECONDS) + 0.5).to_u64(), replay_frames)
 }
 
-priv fn decode_words(model: tinyasr.model.Model, weights: [u8], fbank: tinyasr.fbank.Fbank, sound: [f32], speech: [bool], language: u64, beam_width: u64, should_stop: () -> bool) -> Vec<tinyasr.text.Word> needs { std.tasks.Tasks } {
+priv fn decode_words(model: tinyasr.model.Model, weights: [u8], fbank: tinyasr.fbank.Fbank, sound: [f32], speech: [bool], language: u64, beam_width: u64, should_stop: () -> bool, keywords: tinyasr.model.KeywordGraph) -> Vec<tinyasr.text.Word> needs { std.tasks.Tasks } {
     let frames = (sound.len() + FRAME_SAMPLES - 1) / FRAME_SAMPLES
     let found: Vec<tinyasr.text.Word> = []
     let first_frame = 0u64
@@ -234,7 +239,7 @@ priv fn decode_words(model: tinyasr.model.Model, weights: [u8], fbank: tinyasr.f
             pause_search_from = frames_to_pause
             continue
         }
-        let tokens = model.beam_search(weights, should_stop, encoded, encoded_frames, language, beam_width)
+        let tokens = model.beam_search(weights, should_stop, encoded, encoded_frames, language, beam_width, keywords)
         if should_stop() { return Vec.new() }
         for index in 0..tokens.len() { tokens[index].frame = start_frame + frames_to_read[std.num.min(tokens[index].frame, frames_to_read.len() - 1)] }
         let words = tinyasr.text.join_pieces_into_words(model.pieces, tokens, 0.0)

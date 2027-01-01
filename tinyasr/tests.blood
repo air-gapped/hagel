@@ -28,6 +28,20 @@ test "a list of languages names one or narrows the guess" {
     }
 }
 
+test "a list of keywords has limits and a refusal does not repeat the word" {
+    let many = [("keywords[]", "ord $number") for number in 0..10u64]
+    many.push(("languages[]", "sv"))
+    assert parse_options(many, ["sv"])?.keywords.len() == 10
+    many.push(("keywords", "ett till"))
+    let .Err(too_many) = try parse_options(many, ["sv"]) else { assert false; return }
+    assert too_many.message.contains("at most 10 keywords")
+    assert parse_options([("keywords", std.text.repeat("å", 100))], ["sv"])?.keywords.len() == 1
+    for word in [std.text.repeat("å", 101), "", " ", "hemlig<", "hemlig>", "hemlig\nt", "hemlig\rt"] {
+        let .Err(wrong) = try parse_options([("keywords[]", word.clone())], ["sv"]) else { assert false; return }
+        assert wrong.status == 400 && wrong.param == "keywords" && !wrong.message.contains("hemlig") && !wrong.message.contains("å")
+    }
+}
+
 test "transcription options name the field that would change the answer" {
     for (key, value) in [("prompt","hint"), ("temperature","0.1"), ("stream","perhaps"), ("response_format","xml")] {
         let .Err(wrong) = try parse_options([("model","tinyasr"),("language","en"),(key.clone(),value.clone())], ["en"]) else { assert false; return }
@@ -87,7 +101,7 @@ test "a quiet gap after a change of speaker still gets its words" {
             let samples = hagel.read_sound(clip("tinyasr/speech/$lang.flac")?, 30, 30)?
             let words: Vec<Word> = []
             let part = samples[start * FRAME_SAMPLES..end * FRAME_SAMPLES]
-            transcribe_pieces(engine, model, vad, part, voice_chances(vad, part, call), lang, 1, call) { _start, _end, heard => for word in heard { words.push(word.clone()) } }
+            transcribe_pieces(engine, model, vad, part, voice_chances(vad, part, call), lang, 1, call, tinyasr.model.KeywordGraph {}) { _start, _end, heard => for word in heard { words.push(word.clone()) } }
             let text = finished_text(words, writing_rules(engine, lang)).0
             assert std.text.split(text, phrase).len() == 2
         }

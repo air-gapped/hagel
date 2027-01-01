@@ -2,7 +2,10 @@ namespace tinyasr
 
 priv const MODEL_NAME: str = "tinyasr"
 
-pub struct Options { language_code: str = "", possible_languages: Vec<str> = [], format: str = "json", word_times: bool = false, is_streamed: bool = false, unknown_fields: Vec<str> = [] }
+priv const MAX_KEYWORDS: u64 = 10
+priv const MAX_KEYWORD_CHARACTERS: u64 = 100
+
+pub struct Options { language_code: str = "", possible_languages: Vec<str> = [], keywords: Vec<str> = [], format: str = "json", word_times: bool = false, is_streamed: bool = false, unknown_fields: Vec<str> = [] }
 
 pub fn supported_language_code(asked: str, codes: Vec<str>) -> str fails { hagel.Refusal } {
     for known in codes { if known.eq_ignore_ascii_case(asked) { return short_language_code(known) } }
@@ -10,6 +13,14 @@ pub fn supported_language_code(asked: str, codes: Vec<str>) -> str fails { hagel
     let code = std.text.ascii_lower_str(parts[0])
     if codes.any({ known => known == code }) { return code }
     fail hagel.Refusal.new("unknown language. Choose one of ${std.text.join(codes, ", ")}", "language")
+}
+
+priv fn refuse_strange_keyword(keyword: str) fails { hagel.Refusal } {
+    if keyword.trim() == "" { fail hagel.Refusal.new("a keyword may not be empty", "keywords") }
+    if ["<", ">", "\r", "\n"].any({ forbidden => keyword.contains(forbidden) }) { fail hagel.Refusal.new("a keyword may not hold <, > or a line break", "keywords") }
+    let characters = 0u64
+    for _ in keyword.chars() { characters += 1 }
+    if characters > MAX_KEYWORD_CHARACTERS { fail hagel.Refusal.new("a keyword may hold at most $MAX_KEYWORD_CHARACTERS characters", "keywords") }
 }
 
 pub fn parse_options(fields: [(str, str)], codes: Vec<str>) -> Options fails { hagel.Refusal } {
@@ -22,6 +33,11 @@ pub fn parse_options(fields: [(str, str)], codes: Vec<str>) -> Options fails { h
             "languages[]" | "languages" => {
                 let code = supported_language_code(value, codes) catch { refusal => fail hagel.Refusal.new(refusal.message, "languages") }
                 if !options.possible_languages.contains(code) { options.possible_languages.push(code) }
+            }
+            "keywords[]" | "keywords" => {
+                refuse_strange_keyword(value)?
+                if options.keywords.len() == MAX_KEYWORDS { fail hagel.Refusal.new("send at most $MAX_KEYWORDS keywords", "keywords") }
+                options.keywords.push(value.clone())
             }
             "prompt" => if value != "" { fail hagel.Refusal.new("prompt is not supported", name) }
             "temperature" => if (std.num.parse_f64(value) ?? -1.0) != 0.0 { fail hagel.Refusal.new("only temperature 0 is supported", name) }
@@ -147,7 +163,8 @@ pub fn transcribe_call(engine: Engine, model: [u8], vad: tinyasr.vad.Vad, codes:
     let language_rules = writing_rules(engine, options.language_code)
     let feed = SentenceFeed {}
     let headers = [("Content-Language", options.language_code.clone())]
-    let speech = transcribe_pieces(engine, model, vad, samples, chances, options.language_code, pieces_at_once, call) { _start, _end, heard =>
+    let keywords = keyword_graph(engine, options.language_code, options.keywords)
+    let speech = transcribe_pieces(engine, model, vad, samples, chances, options.language_code, pieces_at_once, call, keywords) { _start, _end, heard =>
         let count = words.len()
         for word in heard { words.push(word.clone()) }
         if heard.len() > 0 && (count == 0 || words[count - 1].ends_sentence(language_rules)) { words[count].text = tinyasr.text.capitalized(words[count].text, language_rules) }
@@ -165,6 +182,7 @@ pub fn transcribe_call(engine: Engine, model: [u8], vad: tinyasr.vad.Vad, codes:
     let comma_led_log_json = ",\"seconds\":$seconds,\"language\":\"${options.language_code}\",\"language_source\":\"$language_source\""
     let unheard_seconds = total_seconds(unheard_spans)
     if unheard_seconds > 0.0 { comma_led_log_json.push(",\"unheard_seconds\":${round_to_milliseconds(unheard_seconds)}") }
+    if options.keywords.len() > 0 { comma_led_log_json.push(",\"keywords\":${options.keywords.len()},\"keywords_unused\":${keywords.unused_keywords}") }
     if options.unknown_fields.len() > 0 { comma_led_log_json.push(",\"unknown_fields\":${std.json.encode(options.unknown_fields.clone())}") }
     notes = hagel.CallNotes { counter_increments: [1, (samples.len() + SAMPLES_PER_SECOND - 1) / SAMPLES_PER_SECOND], comma_led_log_json }
     answer

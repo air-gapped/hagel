@@ -143,10 +143,10 @@ priv fn has_enough_voice(speech: [bool]) -> bool {
     frames >= MIN_UNHEARD_FRAMES
 }
 
-priv fn hear_owned_words(engine: Engine, model: [u8], samples: [f32], speech: [bool], code: str, owned_from: u64, owned_to: u64, heard_from: u64, heard_to: u64, call: hagel.Call) -> Vec<Word> needs { std.tasks.Tasks } {
+priv fn hear_owned_words(engine: Engine, model: [u8], samples: [f32], speech: [bool], code: str, owned_from: u64, owned_to: u64, heard_from: u64, heard_to: u64, call: hagel.Call, keywords: tinyasr.model.KeywordGraph) -> Vec<Word> needs { std.tasks.Tasks } {
     if call.should_stop() { return [] }
     let sound = samples[heard_from * FRAME_SAMPLES..std.num.min(heard_to * FRAME_SAMPLES, samples.len())]
-    let words = hear(engine, model, sound, speech[heard_from..heard_to], code, { => call.should_stop() })
+    let words = hear(engine, model, sound, speech[heard_from..heard_to], code, { => call.should_stop() }, keywords)
     let offset_seconds = heard_from.to_f64() / FRAMES_PER_SECOND
     for i in 0..words.len() {
         words[i].start_seconds += offset_seconds
@@ -159,21 +159,24 @@ priv fn hear_owned_words(engine: Engine, model: [u8], samples: [f32], speech: [b
     words
 }
 
-priv fn hear_with_retries(engine: Engine, model: [u8], vad: tinyasr.vad.Vad, samples: [f32], speech: [bool], code: str, owned_frames: (u64, u64), call: hagel.Call, pass: u64 = FIRST_PASS, frames_already_heard: u64 = 0, next_word_text: str = "") -> Vec<Word> needs { std.tasks.Tasks } {
+priv struct Attempt { pass: u64 = FIRST_PASS, frames_already_heard: u64 = 0, next_word_text: str = "" }
+
+priv fn hear_with_retries(engine: Engine, model: [u8], vad: tinyasr.vad.Vad, samples: [f32], speech: [bool], code: str, owned_frames: (u64, u64), call: hagel.Call, keywords: tinyasr.model.KeywordGraph, attempt: Attempt = Attempt {}) -> Vec<Word> needs { std.tasks.Tasks } {
     let (owned_from, owned_to) = owned_frames
-    let (heard_from, heard_to) = frames_to_hear(speech, owned_from, owned_to, pass, next_word_text != "")
+    let pass = attempt.pass
+    let (heard_from, heard_to) = frames_to_hear(speech, owned_from, owned_to, pass, attempt.next_word_text != "")
     if pass == LAST_RETRY {
-        heard_to = std.num.min(heard_to, heard_from + frames_already_heard - 1)
-        let words = hear_owned_words(engine, model, samples, speech, code, owned_from, owned_to, heard_from, heard_to, call)
+        heard_to = std.num.min(heard_to, heard_from + attempt.frames_already_heard - 1)
+        let words = hear_owned_words(engine, model, samples, speech, code, owned_from, owned_to, heard_from, heard_to, call, keywords)
         // The next word can move a few frames earlier on replay.
         let count = words.len()
-        if heard_to > owned_to && count > 0 && words[count - 1].text == next_word_text && words[count - 1].end_seconds * FRAMES_PER_SECOND + OVERLAP_FRAMES.to_f64() >= owned_to.to_f64() {
+        if heard_to > owned_to && count > 0 && words[count - 1].text == attempt.next_word_text && words[count - 1].end_seconds * FRAMES_PER_SECOND + OVERLAP_FRAMES.to_f64() >= owned_to.to_f64() {
             words.truncate(count - 1)
         }
         return words
     }
-    let same_window_again = pass == RETRY && heard_to - heard_from >= frames_already_heard
-    let first_heard = if same_window_again { [] } else { hear_owned_words(engine, model, samples, speech, code, owned_from, owned_to, heard_from, heard_to, call) }
+    let same_window_again = pass == RETRY && heard_to - heard_from >= attempt.frames_already_heard
+    let first_heard = if same_window_again { [] } else { hear_owned_words(engine, model, samples, speech, code, owned_from, owned_to, heard_from, heard_to, call, keywords) }
     let gaps = unheard_gaps(first_heard, speech, owned_from, owned_to, pass)
     if gaps.len() == 0 { return first_heard }
     let all: Vec<Word> = []
@@ -190,14 +193,15 @@ priv fn hear_with_retries(engine: Engine, model: [u8], vad: tinyasr.vad.Vad, sam
         }
         let speech_now = if speech_read_again.len() > 0 { speech_read_again[..] } else { speech }
         while copied < words_before_gap { all.push(first_heard[copied].clone()); copied += 1 }
-        let text_after_gap = if words_before_gap < first_heard.len() { first_heard[words_before_gap].text } else if gap_to == owned_to { next_word_text } else { "" }
-        for word in hear_with_retries(engine, model, vad, samples, speech_now, code, (gap_from, gap_to), call, pass + 1, heard_to - heard_from, text_after_gap) { all.push(word.clone()) }
+        let text_after_gap = if words_before_gap < first_heard.len() { first_heard[words_before_gap].text } else if gap_to == owned_to { attempt.next_word_text } else { "" }
+        let next_attempt = Attempt { pass: pass + 1, frames_already_heard: heard_to - heard_from, next_word_text: text_after_gap.clone() }
+        for word in hear_with_retries(engine, model, vad, samples, speech_now, code, (gap_from, gap_to), call, keywords, next_attempt) { all.push(word.clone()) }
     }
     while copied < first_heard.len() { all.push(first_heard[copied].clone()); copied += 1 }
     all
 }
 
-pub fn transcribe_pieces(engine: Engine, model: [u8], vad: tinyasr.vad.Vad, samples: [f32], chances: [f32], code: str, pieces_at_once: u64, call: hagel.Call, on_piece_heard: (u64, u64, [Word]) -> ()) -> Vec<bool> needs { std.tasks.Tasks } {
+pub fn transcribe_pieces(engine: Engine, model: [u8], vad: tinyasr.vad.Vad, samples: [f32], chances: [f32], code: str, pieces_at_once: u64, call: hagel.Call, keywords: tinyasr.model.KeywordGraph, on_piece_heard: (u64, u64, [Word]) -> ()) -> Vec<bool> needs { std.tasks.Tasks } {
     let (voice_on, voice_off) = voice_thresholds(engine, code)
     let speech = speech_by_frame(chances, voice_on, voice_off, samples.len())
     let pieces = cut_at_pauses(speech, 0, speech.len())
@@ -205,7 +209,7 @@ pub fn transcribe_pieces(engine: Engine, model: [u8], vad: tinyasr.vad.Vad, samp
     while next < pieces.len() {
         if call.should_stop() { return speech }
         let batch_end = std.num.min(next + pieces_at_once, pieces.len())
-        let batch = std.tasks.par_map_dynamic(pieces[next..batch_end], 1) { piece => hear_with_retries(engine, model, vad, samples, speech, code, piece, call) }
+        let batch = std.tasks.par_map_dynamic(pieces[next..batch_end], 1) { piece => hear_with_retries(engine, model, vad, samples, speech, code, piece, call, keywords) }
         for words in batch {
             on_piece_heard(pieces[next].0, pieces[next].1, words)
             next += 1

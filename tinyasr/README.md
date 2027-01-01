@@ -43,6 +43,20 @@ The `Content-Language` header of the answer says which language it was.
 
 If your recordings are only in a few languages, start TinyASR with `-e HAGEL_LANGUAGES=sv,en,no`. It then guesses among those. When it hears no speech it takes the first, or `en` if you have not set this. A caller can still name or list any language.
 
+## Name words to listen for
+
+Names of people, products and places are often heard as other words. List those you expect:
+
+```sh
+curl http://127.0.0.1:8080/v1/audio/transcriptions \
+  -F file=@tinyasr/speech/sv.wav -F language=sv \
+  -F 'keywords[]=ljudredigering' -F 'keywords[]=originalmanus'
+```
+
+Each is a word or a phrase, and a hint, not a promise: it can still be missed, or be written in place of a word that sounds like it. So list only what you expect to hear, in the form that is spoken: with `American` in the list, a spoken `America` can come out as `American`.
+
+A call takes at most 10 keywords of at most 100 characters each, on one line and without `<` and `>`. Common words and letters the language does not use change nothing. `prompt` is not supported.
+
 ## Get the text while it works
 
 With `stream=true` each sentence comes as soon as it is heard, so you need not wait for the end of a long recording.

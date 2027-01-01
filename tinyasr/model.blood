@@ -243,6 +243,7 @@ priv struct Hypothesis {
     log_probability: f32,
     tokens: Vec<Token>,
     has_waiting_token: bool,
+    keyword_at: u64 = 0,
 }
 
 priv fn joiner_inputs(encoded: [f32], hypotheses: [Hypothesis]) -> Vec<f32> {
@@ -328,9 +329,10 @@ priv fn same_tokens(a: [Token], b: [Token]) -> bool {
     true
 }
 
-priv fn Hypothesis.extended(hypothesis: Hypothesis, choice: Choice, id: u32, frame: u64) -> Hypothesis {
-    let next = Hypothesis { memory: hypothesis.memory.clone(), log_probability: choice.score, tokens: hypothesis.tokens.clone(), has_waiting_token: hypothesis.has_waiting_token }
+priv fn Hypothesis.extended(hypothesis: Hypothesis, choice: Choice, id: u32, frame: u64, keywords: KeywordGraph) -> Hypothesis {
+    let next = Hypothesis { memory: hypothesis.memory.clone(), log_probability: choice.score, tokens: hypothesis.tokens.clone(), has_waiting_token: hypothesis.has_waiting_token, keyword_at: hypothesis.keyword_at }
     if id != 0 {
+        next.keyword_at = keywords.advance(hypothesis.keyword_at, id)
         next.tokens.push(Token { id, frame })
         next.has_waiting_token = true
     }
@@ -356,7 +358,9 @@ priv fn blank_output(ids: [u32]) -> u64 {
     0
 }
 
-priv fn insert_outputs_among_best(mut best: Vec<Choice>, logits: [f32], log_sum: f32, log_probability: f32, hypothesis: u64, max_kept: u64) {
+priv fn insert_outputs_among_best(mut best: Vec<Choice>, unraised_logits: [f32], log_sum: f32, log_probability: f32, hypothesis: u64, max_kept: u64, keywords: KeywordGraph, keyword_at: u64, blank: u64) {
+    let raised = if keywords.nodes.is_empty() { [] } else { keywords.logits_with_bonus(keyword_at, unraised_logits, blank) }
+    let logits = if raised.is_empty() { unraised_logits } else { raised[..] }
     let start: u64 = 0
     while start < logits.len() {
         let end = std.num.min(start + OUTPUTS_AT_ONCE, logits.len())
@@ -369,7 +373,7 @@ priv fn insert_outputs_among_best(mut best: Vec<Choice>, logits: [f32], log_sum:
     }
 }
 
-priv fn Model.beam_search_by_frame(model: Model, weights: [u8], should_stop: () -> bool, encoded: [f32], frames: u64, language: u64, beam_width: u64) -> Vec<Token> needs { std.tasks.Tasks } {
+priv fn Model.beam_search_by_frame(model: Model, weights: [u8], should_stop: () -> bool, encoded: [f32], frames: u64, language: u64, beam_width: u64, keywords: KeywordGraph) -> Vec<Token> needs { std.tasks.Tasks } {
     let projected = model.joiner_encoder.apply_parallel(weights, encoded, frames)
     let width = model.joiner_encoder.outputs()
     let hypotheses = Vec.new<Hypothesis>()
@@ -394,19 +398,23 @@ priv fn Model.beam_search_by_frame(model: Model, weights: [u8], should_stop: () 
             continue
         }
         let best = Vec.new<Choice>()
-        for index in 0..count { insert_outputs_among_best(mut best, logits[index * outputs..(index + 1) * outputs], log_sums[index], hypotheses[index].log_probability, index, beam_width) }
+        for index in 0..count { insert_outputs_among_best(mut best, logits[index * outputs..(index + 1) * outputs], log_sums[index], hypotheses[index].log_probability, index, beam_width, keywords, hypotheses[index].keyword_at, blank) }
         let next = Vec.new<Hypothesis>()
-        for choice in best { if choice.score >= best[0].score - GIVE_UP_MARGIN { merge_or_push(mut next, hypotheses[choice.hypothesis].extended(choice, model.outputs[language].ids[choice.output], frame)) } }
+        for choice in best { if choice.score >= best[0].score - GIVE_UP_MARGIN { merge_or_push(mut next, hypotheses[choice.hypothesis].extended(choice, model.outputs[language].ids[choice.output], frame, keywords)) } }
         model.add_waiting_tokens(weights, mut next, mut products)
         hypotheses = next
     }
-    likeliest_tokens(hypotheses)
+    likeliest_tokens(hypotheses, keywords)
 }
 
-priv fn likeliest_tokens(hypotheses: [Hypothesis]) -> Vec<Token> {
+priv fn likeliest_tokens(hypotheses: [Hypothesis], keywords: KeywordGraph) -> Vec<Token> {
     if hypotheses.len() == 0 { return Vec.new() }
     let best: u64 = 0
-    for i in 1..hypotheses.len() { if hypotheses[i].log_probability >= hypotheses[best].log_probability { best = i } }
+    let best_score = -std.f32.MAX
+    for i in 0..hypotheses.len() {
+        let score = hypotheses[i].log_probability - keywords.unfinished_bonus(hypotheses[i].keyword_at)
+        if score >= best_score { best = i; best_score = score }
+    }
     hypotheses[best].tokens.clone()
 }
 
@@ -417,11 +425,12 @@ priv fn log_softmax(logits: [f32]) -> Vec<f32> {
     log_probabilities
 }
 
-priv fn Model.beam_search_by_duration(model: Model, weights: [u8], should_stop: () -> bool, duration_head: tinyasr.linear.Linear, encoded: [f32], frames: u64, language: u64, beam_width: u64) -> Vec<Token> needs { std.tasks.Tasks } {
+priv fn Model.beam_search_by_duration(model: Model, weights: [u8], should_stop: () -> bool, duration_head: tinyasr.linear.Linear, encoded: [f32], frames: u64, language: u64, beam_width: u64, keywords: KeywordGraph) -> Vec<Token> needs { std.tasks.Tasks } {
     if frames == 0 { return Vec.new() }
     let projected = model.joiner_encoder.apply_parallel(weights, encoded, frames)
     let width = model.joiner_encoder.outputs()
     let products = TokenProducts { ids: Vec.new(), rows: Vec.new() }
+    let blank = blank_output(model.outputs[language].ids)
     let waiting_by_frame = Vec.new<Vec<Hypothesis>>()
     for _ in 0..frames { waiting_by_frame.push(Vec.new<Hypothesis>()) }
     let finished = Vec.new<Hypothesis>()
@@ -451,7 +460,7 @@ priv fn Model.beam_search_by_duration(model: Model, weights: [u8], should_stop: 
                 let own_logits = logits[index * outputs..(index + 1) * outputs]
                 let duration_log_probabilities = log_softmax(duration_logits[index * durations..(index + 1) * durations])
                 let best_outputs = Vec.new<Choice>()
-                insert_outputs_among_best(mut best_outputs, own_logits, tinyasr.num.log_sum_exp(own_logits, tinyasr.num.largest(own_logits)), 0.0, index, beam_width)
+                insert_outputs_among_best(mut best_outputs, own_logits, tinyasr.num.log_sum_exp(own_logits, tinyasr.num.largest(own_logits)), 0.0, index, beam_width, keywords, current[index].keyword_at, blank)
                 let best = Vec.new<Choice>()
                 for choice in best_outputs {
                     for duration_frames in 0..durations {
@@ -460,7 +469,7 @@ priv fn Model.beam_search_by_duration(model: Model, weights: [u8], should_stop: 
                     }
                 }
                 for choice in best {
-                    let next = current[index].extended(choice, model.outputs[language].ids[choice.output], frame)
+                    let next = current[index].extended(choice, model.outputs[language].ids[choice.output], frame, keywords)
                     if choice.duration_frames == 0 {
                         merge_or_push(mut same_frame, next)
                     } else if frame + choice.duration_frames >= frames {
@@ -476,7 +485,7 @@ priv fn Model.beam_search_by_duration(model: Model, weights: [u8], should_stop: 
         model.add_waiting_tokens(weights, mut current, mut products)
         for next in current { if frame + 1 >= frames { merge_or_push(mut finished, next.clone()) } else { merge_or_push(mut waiting_by_frame[frame + 1], next.clone()) } }
     }
-    likeliest_tokens(finished)
+    likeliest_tokens(finished, keywords)
 }
 
 pub fn Model.encode(model: Model, weights: [u8], fbank: tinyasr.fbank.Fbank, should_stop: () -> bool, audio: [f32], language: u64) -> Option<(Vec<f32>, u64)> needs { std.tasks.Tasks } {
@@ -503,9 +512,9 @@ pub fn add_to_each_row(mut rows: [f32], vector: [f32]) {
     for i in 0..rows.len() / width { hagel.add_to(mut rows[i * width..(i + 1) * width], vector) }
 }
 
-pub fn Model.beam_search(model: Model, weights: [u8], should_stop: () -> bool, encoded: [f32], frames: u64, language: u64, beam_width: u64) -> Vec<Token> needs { std.tasks.Tasks } {
-    if model.duration is .Some(duration) { return model.beam_search_by_duration(weights, should_stop, duration, encoded, frames, language, beam_width) }
-    model.beam_search_by_frame(weights, should_stop, encoded, frames, language, beam_width)
+pub fn Model.beam_search(model: Model, weights: [u8], should_stop: () -> bool, encoded: [f32], frames: u64, language: u64, beam_width: u64, keywords: KeywordGraph) -> Vec<Token> needs { std.tasks.Tasks } {
+    if model.duration is .Some(duration) { return model.beam_search_by_duration(weights, should_stop, duration, encoded, frames, language, beam_width, keywords) }
+    model.beam_search_by_frame(weights, should_stop, encoded, frames, language, beam_width, keywords)
 }
 
 priv fn Lstm.load(tensors: tinyasr.tensors.Tensors, width: u64) -> Option<Lstm> fails { tinyasr.tensors.Error } {
