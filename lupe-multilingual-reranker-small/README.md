@@ -8,7 +8,7 @@ Puts documents in order for a query, the best first. Let your search engine find
 podman run --rm -p 127.0.0.1:8080:8080 ghcr.io/air-gapped/hagel/lupe-multilingual-reranker-small:0.1
 ```
 
-To keep it running, see [Run it for real](../docs/run.md).
+For Kubernetes, memory and settings, see [Run it for real](../docs/run.md).
 
 ## Put documents in order
 

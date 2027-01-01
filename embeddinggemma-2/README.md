@@ -8,7 +8,7 @@ Turns text, pictures, sound and video into embeddings: lists of numbers that lie
 podman run --rm -p 127.0.0.1:8080:8080 ghcr.io/air-gapped/hagel/embeddinggemma-2:0.1
 ```
 
-To keep it running, see [Run it for real](../docs/run.md).
+For Kubernetes, memory and settings, see [Run it for real](../docs/run.md).
 
 ## Embed text
 

@@ -8,7 +8,7 @@ Turns speech into text in 75 languages, with subtitles and the time of each word
 podman run --rm -p 127.0.0.1:8080:8080 ghcr.io/air-gapped/hagel/tinyasr:0.1
 ```
 
-To keep it running, see [Run it for real](../docs/run.md).
+For Kubernetes, memory and settings, see [Run it for real](../docs/run.md).
 
 ## Turn a recording into text
 

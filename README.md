@@ -44,7 +44,7 @@ curl http://127.0.0.1:8080/v1/rerank \
 
 ### Speech to text
 
-`speech.wav` is a recording of your own, in WAV or FLAC, or [this one in Swedish](tinyasr/speech/sv.wav). MP3 and M4A need [an image with FFmpeg](docs/ffmpeg.md).
+`speech.wav` is a recording of your own, in WAV or FLAC. MP3 and M4A need [an image with FFmpeg](docs/ffmpeg.md).
 
 ```sh
 podman run --rm -p 127.0.0.1:8080:8080 ghcr.io/air-gapped/hagel/tinyasr:0.1
@@ -59,9 +59,10 @@ There is no login: whoever reaches the port can use the model. The commands abov
 
 ## Read more
 
-- [Run it for real](docs/run.md): keep it running, Kubernetes, memory, settings, limits, log and metrics
+- [Run it for real](docs/run.md): Kubernetes, memory, settings, limits, log and metrics
 - [Whole films, MP3 and other formats](docs/ffmpeg.md): build an image with FFmpeg
 - [Let it fetch media by address](docs/media.md): HTTPS, S3 and folders
+- [Check where an image or a program came from](docs/check-origin.md)
 - [Build and change it](docs/build.md): from source, tests, and how to add a program
 
 ## What it will never do
