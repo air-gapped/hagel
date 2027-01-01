@@ -373,3 +373,38 @@ priv fn check_queue_hangups(traffic_lock: std.sync.Mutex<Traffic>, meters: Meter
         assert metrics_text.contains("hagel_request_seconds_count 2\n")
     }
 }
+
+test "a refusal by a full worker pool is logged and counted once" {
+    provide { std.sys.Clock.Test, std.sys.Stdio.Capture, http.WorkerLane.None, EveryCallIsShort } {
+        let config = queue_test_config(Limits {
+            max_body_bytes: 1, max_all_calls_bytes: 64_000, small_call_extra_bytes: 0, max_all_answers_bytes: 4096,
+            call_stall_timeout_ms: 1, call_arrival_timeout_ms: 1, answer_read_timeout_ns: 1, answer_stall_timeout_ns: 1,
+            max_short_call_wait_ns: 1, max_long_call_wait_ns: 1, max_media_call_wait_ns: 1,
+            queue_places: 1, short_call_extra_places: 0, max_connections: 1, refused_caller_keep_open_ns: 1
+        })
+        let meters = Meters.new(1, config)?
+        defer Meters.close(move meters)
+        let traffic_lock = std.sync.Mutex.new(Traffic { limits: config.limits.clone() })
+        defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
+        check_pool_refusal(traffic_lock, meters, config)?
+    }
+}
+
+priv fn check_pool_refusal(traffic_lock: std.sync.Mutex<Traffic>, meters: Meters, config: ProgramConfig) needs { std.sys.Clock, std.sys.Stdio, std.sys.Stdio.CaptureControl, http.WorkerLane, CallClassifier, std.test.Asserts } fails { http.Rejected, std.Malformed } {
+    let conn = http.ConnId { slot: 1, gen: 1 }
+    let meta = http.RequestMeta { conn_id: conn, request_id: 7, route_id: FIRST_CALL_ROUTE }
+    let head = "POST /call HTTP/1.1\r\nHost: local\r\n\r\n"
+    let received = std.bytes.Bytes.new()
+    received.push_str(head)
+    let request = http.Request { head: http.parse_head(received.view_of(), head.len())?, body_span: std.bytes.Span { off: head.len().to_u32(), len: 0 }, rx: move received }
+    let replies: Vec<http.OffloadResult<http.Outcome>> = []
+    provide { CallQueue(traffic_lock, 1, meters, config.call_paths) } {
+        assert http.WorkerLane.try_submit(1, conn, meta, move request, .Buffered).is_ok()
+        assert http.WorkerLane.drain_into(1, mut replies) == 1
+    }
+    assert replies[0].value is .Reply(reply) && reply.status == 503
+    provide { Routes(config), AnswerWithoutWorker(meters, 1, traffic_lock, config.call_paths) } { http.Exchange.on_send(meta, mut http.ResponseHead.new(503)) }
+    assert std.sys.Stdio.Capture.stdout_text()?.lines().filter({ line => line.contains("\"status\":503") }).len() == 1
+    assert meters.prometheus_text(0).contains("hagel_requests_total{path=\"/call\",status=\"503\"} 1\n")
+    assert traffic_lock.with({ mut traffic => traffic.already_logged_refusals.is_empty() })
+}
