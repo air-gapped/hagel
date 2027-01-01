@@ -2,6 +2,7 @@
 # Sourced from the workspace root with program set to this folder's name.
 binary=embeddinggemma-2
 media_binary=$binary-media
+tests_need_ffmpeg=yes
 library=dist/awslc-musl
 
 take_program_texts() { take_texts aws-lc "$library/licenses/NOTICE.aws-lc" "$library/licenses/LICENSE.aws-lc"; }

@@ -2,7 +2,7 @@
 
 ## Build a program
 
-You need Ubuntu 24.04 or newer with git, curl, make, gcc, clang, lld and Podman. This fetches the tools and the model, runs the tests and makes the image. It pushes nothing.
+You need Ubuntu 24.04 or newer with git, curl, make, gcc, clang, lld and Podman. This fetches the tools and the model, runs the tests and makes the image. It pushes nothing. FFmpeg is built for the tests only, where they use it: [a check](../scripts/holds-no-ffmpeg.sh) stops an image that holds it.
 
 ```sh
 scripts/ci.sh embeddinggemma-2

@@ -6,6 +6,8 @@ on:
     tags: ["v*"]
   pull_request:
 permissions: {}
+env:
+  HAGEL_THROWAWAY_MACHINE: "yes" # Models and builds are deleted as soon as the next step has them, to save disk.
 concurrency: # One release at a time. Every other run is a group of its own.
   group: ${{ startsWith(github.ref, 'refs/tags/') && 'release' || github.run_id }}
   cancel-in-progress: false

@@ -75,6 +75,7 @@ take_texts musl "$musl_licence"
 
 ./build.sh "$program" ${mode:+"$mode"}
 take_program_texts
+[ "$binary" != "${media_binary:-$binary}" ] || drop_on_throwaway_machine models # This was the last build that reads them.
 set --
 for tag in $tags; do set -- "$@" -t "$image:$tag"; done
 podman build "$@" --iidfile "$PWD/dist/image-id" \
@@ -83,4 +84,5 @@ podman build "$@" --iidfile "$PWD/dist/image-id" \
     --label "org.opencontainers.image.source=https://github.com/air-gapped/hagel" \
     --label "org.opencontainers.image.version=$long_version" \
     --label "org.opencontainers.image.revision=$revision" .
+drop_on_throwaway_machine "dist/$binary"
 for tag in $tags; do echo "$image:$tag"; done

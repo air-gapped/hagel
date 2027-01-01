@@ -1,4 +1,5 @@
 #!/bin/sh
+# Makes FFmpeg for the tests only: no image that we publish holds it. See scripts/holds-no-ffmpeg.sh.
 # Remove dist/ffmpeg-small and dist/ffmpeg-all to make them again after a change of Containerfile.ffmpeg.
 set -eu
 cd "$(dirname "$0")/.."

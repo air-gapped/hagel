@@ -1,5 +1,6 @@
 # shellcheck shell=sh
 binary=tinyasr
+tests_need_ffmpeg=yes
 # shellcheck source=shared/build-model.sh
 . ./shared/build-model.sh
 test_model=models/$(read_blood_constant MODEL_FILE serve.blood)

@@ -1,14 +1,22 @@
 namespace hagel
 
-fn images_sent_from(images_here: Vec<str>, tag: str) -> (std.sys.Exit, Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+fn images_sent_from(images_here: Vec<str>, tag: str, image_with_ffmpeg: str = "", file_with_ffmpeg: str = "", contents: str = "") -> (std.sys.Exit, Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
     let temp = std.r#test.TempDir.with_prefix("hagel-push")?
     defer std.r#test.TempDir.close_quiet(move temp)
     std.sys.write_text(temp.join("images")?, std.text.join(images_here, "\n"))?
     std.sys.write_text(temp.join("asked")?, "")?
+    std.sys.write_text(temp.join("with-ffmpeg")?, image_with_ffmpeg)?
+    for folder in ["program", "other-layer", "layer-to-stop"] { std.sys.Fs.make_dir_all(temp.join(folder)?)? }
+    std.sys.write_text(temp.join("program/hagel")?, "HAGEL_FFMPEG ffmpeg version")?
+    if file_with_ffmpeg != "" { std.sys.write_text(temp.join("layer-to-stop/$file_with_ffmpeg")?, contents)? }
     std.sys.write_text(temp.join("stand-in")?, r#"#!/bin/sh
 folder=$(dirname "$0")
 echo "$*" >>"$folder/asked"
-[ "$1" != images ] || cat "$folder/images"
+case $1 in
+images) cat "$folder/images" ;;
+image) for image; do :; done; echo "$folder/program:$folder/$(grep -qxF "$image" "$folder/with-ffmpeg" && echo layer-to-stop || echo other-layer)" ;;
+unshare) shift; exec "$@" ;;
+esac
 "#)?
     let push_with_stand_in = std.sys.command("sh")
     for argument in ["-c", r#"
@@ -65,6 +73,18 @@ test "a release whose tag is not v and the version of the programs sends nothing
             let (status, sent) = images_sent_from(with_three_tags("ghcr.io/air-gapped/hagel/tinyasr"), tag)?
             assert status is .Code { code: 1 }
             assert sent.is_empty()
+        }
+    }
+}
+
+test "a release with FFmpeg in one image, by name or inside a program, sends nothing at all" {
+    provide { std.sys.Host } {
+        let tag = "v${version_of("tinyasr")?}"
+        let images = with_three_tags("ghcr.io/air-gapped/hagel/tinyasr")
+        for (file, contents, expected_code) in [("ffmpeg", "", 1u8), ("FFprobe.txt", "", 1), ("hagel", "\0\0libavcodec.so\0", 1), ("licence", "libswresample", 1), ("hagel", "HAGEL_FFMPEG ffmpeg version", 0)] {
+            let (status, sent) = images_sent_from(images, tag, images[2], file, contents)?
+            assert status is .Code { code: code } && code == expected_code
+            assert sent.len() == if expected_code == 0 { 3 } else { 0 }
         }
     }
 }

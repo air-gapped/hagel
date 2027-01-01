@@ -45,6 +45,7 @@ Write a `build.sh` in the folder. The scripts in the root read these from it:
 | `binary` | the file's name in `dist/` |
 | `media_binary` | the same for a media build, if there is one |
 | `test_model` | the model file the tests need, if any |
+| `tests_need_ffmpeg` | `yes` if the tests use FFmpeg |
 | `model_sources` | prints checksum, file and address of each model file |
 | `convert_model` | converts them, if needed |
 | `build_program` | checks the files, builds, and adds the model |

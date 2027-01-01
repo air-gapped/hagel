@@ -6,6 +6,9 @@ program_folders() {
     done
 }
 
+# Only the workflow file says that its machine is thrown away. Everywhere else the files stay.
+drop_on_throwaway_machine() { [ "${HAGEL_THROWAWAY_MACHINE:-}" != yes ] || rm -rf "$@"; }
+
 download() {
     downloaded_file=$1
     shift
