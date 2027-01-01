@@ -53,7 +53,7 @@ curl http://127.0.0.1:8080/v1/audio/transcriptions \
   -F 'keywords[]=ljudredigering' -F 'keywords[]=originalmanus'
 ```
 
-Each is a word or a phrase, and a hint, not a promise: it can still be missed, or be written in place of a word that sounds like it. So list only what you expect to hear, in the form that is spoken: `Moldavien` does not help with `Moldaviens`. It is written with the capitals you give it.
+Each is a word or a phrase, and a hint, not a promise: it can still be missed, or be written in place of a word that sounds like it. So list only what you expect to hear, in the form that is spoken: `Auckland` seldom helps with `Aucklands`. It is written with the capitals you give it.
 
 In Swedish and English a form with a plain ending is left as it was heard: with `American` in the list, a spoken `America` stays `America`.
 
