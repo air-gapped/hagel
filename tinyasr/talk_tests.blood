@@ -1,0 +1,171 @@
+namespace tinyasr
+
+priv fn session_with(input: str) -> std.json.Value fails { std.json.Bad } { std.json.Value.parse("{\"type\":\"transcription\",\"audio\":{\"input\":{$input}}}")? }
+
+test "a talk takes what it can keep and refuses the rest with the name of the field" {
+    let codes: Vec<str> = ["sv", "en"]
+    let taken = TalkSettings {}.with_changes(session_with("\"transcription\":{\"model\":\"tinyasr\",\"language\":\"sv\"},\"turn_detection\":{\"type\":\"server_vad\",\"silence_duration_ms\":500}")?, codes)?
+    assert taken.languages == ["sv"]
+    assert (taken.turn_detection ?? { assert false; return }).silence_ms == 1600
+    assert TalkSettings {}.with_changes(session_with("\"transcription\":{\"languages\":[\"sv\",\"en\",\"sv\"]}")?, codes)?.languages == ["sv", "en"]
+    let with_keywords = taken.with_changes(session_with("\"transcription\":{\"keywords\":[\"ljudredigering\",\"originalmanus\"]}")?, codes)?
+    assert with_keywords.keywords == ["ljudredigering", "originalmanus"]
+    for (transcription, languages) in [("\"keywords\":[\"manus\"]", ["sv"].to_vec()), ("\"model\":\"tinyasr\"", ["sv"].to_vec()), ("\"language\":\"en\"", ["en"].to_vec()), ("\"language\":null", []), ("\"languages\":[]", []), ("\"languages\":null", [])] {
+        assert taken.with_changes(session_with("\"transcription\":{$transcription}")?, codes)?.languages == languages
+    }
+    for (transcription, keywords) in [("\"language\":\"sv\"", ["ljudredigering", "originalmanus"].to_vec()), ("\"keywords\":[\"manus\"]", ["manus"].to_vec()), ("\"keywords\":[]", []), ("\"keywords\":null", [])] {
+        assert with_keywords.with_changes(session_with("\"transcription\":{$transcription}")?, codes)?.keywords == keywords
+    }
+    let without_turns = taken.with_changes(session_with("\"turn_detection\":null")?, codes)?
+    assert without_turns.turn_detection is .None && without_turns.languages == ["sv"]
+    for (input, param) in [
+        ("\"format\":{\"type\":\"audio/pcmu\"}", "session.audio.input.format"),
+        ("\"format\":{\"type\":\"audio/pcm\",\"rate\":16000}", "session.audio.input.format"),
+        ("\"noise_reduction\":{\"type\":\"near_field\"}", "session.audio.input.noise_reduction"),
+        ("\"transcription\":{\"prompt\":\"names\"}", "session.audio.input.transcription.prompt"),
+        ("\"transcription\":{\"model\":\"other\"}", "model"),
+        ("\"transcription\":{\"language\":\"xx\"}", "language"),
+        ("\"transcription\":{\"languages\":[\"xx\"]}", "languages"),
+        ("\"transcription\":{\"language\":\"sv\",\"languages\":[\"en\"]}", "languages"),
+        ("\"transcription\":{\"keywords\":\"manus\"}", "keywords"),
+        ("\"transcription\":{\"keywords\":[7]}", "keywords"),
+        ("\"transcription\":{\"keywords\":[\"<hemlig>\"]}", "keywords"),
+        ("\"transcription\":{\"keywords\":${std.json.encode(["ord $number" for number in 0..11u64])}}", "keywords"),
+        ("\"turn_detection\":{\"type\":\"semantic_vad\"}", "session.audio.input.turn_detection.type"),
+        ("\"turn_detection\":{\"type\":\"server_vad\",\"silence_duration_ms\":15001}", "session.audio.input.turn_detection.silence_duration_ms"),
+        ("\"turn_detection\":{\"type\":\"server_vad\",\"silence_duration_ms\":2000000000000000000}", "session.audio.input.turn_detection.silence_duration_ms")
+    ] {
+        let session = session_with(input)?
+        let outcome = try TalkSettings {}.with_changes(session, codes)
+        let .Err(refusal) = outcome else { assert false; return }
+        assert refusal.param == param && !refusal.message.contains("hemlig")
+    }
+}
+
+test "sound comes as base64 of whole 16-bit samples" {
+    assert sound_of_message(std.json.Value.parse("{\"audio\":\"AAAAQADA\"}")?)? == [0.0f32, 0.5, -0.5]
+    for audio in ["AAA", "AAAA", "?"] {
+        let message = std.json.Value.parse("{\"audio\":\"$audio\"}")?
+        let outcome = try sound_of_message(message)
+        assert outcome is .Err(_)
+    }
+}
+
+test "a silence in the middle of a sentence ends a piece without ending the sentence, unless the model writes a mark; so does the longest length" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let file = std.sys.Fs.open("models/tinyasr.gguf", .Read)?
+        defer std.sys.close_quiet(move file)
+        let maps = hagel.open_map_for_each_worker(file, 1)?
+        defer hagel.close_maps(move maps)
+        let bytes = maps[0].view_of()
+        let engine = open_engine(bytes)?
+        let vad = tinyasr.vad.Vad.from_onnx(std.sys.Fs.read("models/silero_vad.onnx")?)?
+        let codes = languages(engine)
+        let guesser = LanguageGuesser.new(engine, "sv,en", std.sys.Fs.read("models/tinylid.bin")?)?
+        let traffic_lock = std.sync.Mutex.new(hagel.traffic_with_a_test_talk(program_config("", codes).limits))
+        defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
+        let ear = TalkEar { engine, vad, guesser, codes, call: hagel.Call.new(traffic_lock, http.ConnId { slot: 1, gen: 1 }, 1) }
+        let spoken = hagel.read_sound(std.sys.Fs.read("tinyasr/speech/sv.wav")?, 60, 60)?
+        for (tenths, is_mid_sentence, keywords) in [(71u64, true, Vec.new<str>()), (126, false, []), (126, false, ["ljudredigering", "originalmanus"].to_vec())] {
+            let state = TalkState { request_id: 1, settings: TalkSettings { languages: ["sv"], keywords: keywords.clone() } }
+            let at_24_khz: Vec<f32> = []
+            for i in 0..tenths * 2400 { at_24_khz.push(spoken[i * 2 / 3]) }
+            at_24_khz.append_copy(Vec.filled<f32>(48_000, 0.0))
+            state.hear_sound(ear, bytes, at_24_khz)?
+            assert state.previous_item_id is .Some(_) && state.heard_again_until > 0
+            assert state.is_mid_sentence == is_mid_sentence
+            let sent = traffic_lock.with({ mut traffic => hagel.text_sent_to_the_test_talk(traffic) })
+            let transcript = sent[sent.rfind("\"transcript\":\"")? + 14..]
+            assert transcript[..transcript.find("\",\"languages\"")?].ends_with(".") != is_mid_sentence
+            assert transcript.contains("ljudredigering, ljudmixning originalmanus") == !keywords.is_empty()
+        }
+        for (keyword, is_mid_sentence, first_words) in [("dE andra", false, "dE andra"), ("de andra", false, "De andra"), ("de andra", true, "de andra")] {
+            let state = TalkState { request_id: 1, settings: TalkSettings { languages: ["sv"], keywords: [keyword.clone()] }, is_mid_sentence }
+            state.hear_sound(ear, bytes, [if i < 170_400 { spoken[i * 2 / 3] } else { 0.0 } for i in 0..218_400u64])?
+            assert traffic_lock.with({ mut traffic => hagel.text_sent_to_the_test_talk(traffic) }).contains("\"transcript\":\"$first_words nominering")
+        }
+        let asked = TalkState { request_id: 1 }
+        asked.change_session(ear, std.json.Value.parse("{\"session\":{\"audio\":{\"input\":{\"transcription\":{\"keywords\":[\"originalmanus\"]}}}}}")?)?
+        assert traffic_lock.with({ mut traffic => hagel.text_sent_to_the_test_talk(traffic) }).contains("\"keywords\":[\"originalmanus\"]")
+        let english = hagel.read_sound(std.sys.Fs.read("tinyasr/speech/en.wav")?, 60, 60)?
+        for (sound, languages_named, tenths, language_found) in [(english.view_of(), ["sv", "en"].to_vec(), 70u64, "en"), (english.view_of(), ["sv", "en"].to_vec(), 18, "sv"), (english.view_of(), Vec.new<str>(), 70, "sv"), (spoken.view_of(), ["sv", "en"].to_vec(), 70, "sv")] {
+            let state = TalkState { request_id: 1, settings: TalkSettings { languages: languages_named.clone() }, language_code: "sv" }
+            let at_24_khz = [sound[i * 2 / 3] for i in 0..std.num.min(tenths * 2400, sound.len() * 3 / 2)]
+            at_24_khz.append_copy(Vec.filled<f32>(48_000, 0.0))
+            state.hear_sound(ear, bytes, at_24_khz)?
+            assert state.previous_item_id is .Some(_) && state.language_code == language_found
+        }
+        let sentence_that_goes_on = TalkState { request_id: 1, settings: TalkSettings { languages: ["sv", "en"] }, language_code: "sv" }
+        sentence_that_goes_on.hear_sound(ear, bytes, [english[i * 2 / 3] for i in 0..100_000])?
+        assert !sentence_that_goes_on.end_sentence(ear, bytes, .Mark) && sentence_that_goes_on.sentence.language_code == "sv"
+        sentence_that_goes_on.hear_sound(ear, bytes, [english[i * 2 / 3] for i in 100_000..150_000])?
+        let voice_under_a_lower_threshold = TalkState { request_id: 1, settings: TalkSettings { languages: ["sv"] }, sentence: Sentence { first_sample: 16_000, item_id: "item_1_1", samples: spoken[..12 * 16_000].to_vec(), chances: Vec.filled<f32>(375, 0.9) } }
+        assert voice_under_a_lower_threshold.end_sentence(ear, bytes, .Length)
+        assert voice_under_a_lower_threshold.sentence.item_id != "" && voice_under_a_lower_threshold.last_voice_end > voice_under_a_lower_threshold.sentence.first_sample
+        let short_voice_then_quiet = [if i < 9_600 { spoken[(i + 24_000) * 2 / 3] } else { 0.0 } for i in 0..60_000u64]
+        let english_then_quiet = [if i < 168_000 { english[i * 2 / 3] } else { 0.0 } for i in 0..216_000u64]
+        let begins_with_a_short_sound = TalkState { request_id: 1 }
+        begins_with_a_short_sound.hear_sound(ear, bytes, short_voice_then_quiet)?
+        assert begins_with_a_short_sound.previous_item_id is .Some(_) && begins_with_a_short_sound.language_code == ""
+        begins_with_a_short_sound.hear_sound(ear, bytes, english_then_quiet)?
+        assert begins_with_a_short_sound.language_code == "en"
+        begins_with_a_short_sound.hear_sound(ear, bytes, short_voice_then_quiet)?
+        assert begins_with_a_short_sound.language_code == "en"
+        let speaks_in_short_sentences = TalkState { request_id: 1 }
+        for (sentence, is_settled) in [(0u64, false), (1, false), (2, true)] {
+            speaks_in_short_sentences.hear_sound(ear, bytes, [if i < 19_200 { spoken[(i + 24_000 * (sentence + 1)) * 2 / 3] } else { 0.0 } for i in 0..72_000u64])?
+            assert speaks_in_short_sentences.items == sentence + 1 && (speaks_in_short_sentences.language_code == "sv") == is_settled
+            assert speaks_in_short_sentences.open_voice.chances.is_empty() == is_settled
+        }
+        let after_short_english = TalkState { request_id: 1, settings: TalkSettings { languages: ["en", "sv"] }, open_voice: Sentence { samples: english[16_000..16_000 + 61 * 512].to_vec(), chances: Vec.filled<f32>(61, 0.9) } }
+        after_short_english.hear_sound(ear, bytes, [spoken[(i + 24_000) * 2 / 3] for i in 0..72_000u64])?
+        assert after_short_english.sentence.language_code == "sv"
+        after_short_english.change_session(ear, std.json.Value.parse("{\"session\":{\"audio\":{\"input\":{\"transcription\":{\"languages\":[\"sv\",\"de\"]}}}}}")?)?
+        assert after_short_english.open_voice.chances.is_empty()
+        let after_swedish = TalkState {
+            request_id: 1, settings: TalkSettings { languages: ["en", "sv"] }
+            open_voice: Sentence { samples: spoken[16_000..16_000 + 60 * 512].to_vec(), chances: Vec.filled<f32>(60, 0.9) }
+            sentence: Sentence { item_id: "item_1_1", samples: english[32_000..32_000 + 8 * 512].to_vec(), chances: Vec.filled<f32>(8, 0.9) }
+        }
+        assert after_swedish.end_sentence(ear, bytes, .Commit) && after_swedish.language_code == "sv"
+        let begins_with_silence = TalkState { request_id: 1, settings: TalkSettings { turn_detection: .None } }
+        begins_with_silence.hear_sound(ear, bytes, Vec.filled<f32>(96_000, 0.0))?
+        begins_with_silence.commit_sound(ear, bytes)?
+        assert begins_with_silence.previous_item_id is .Some(_) && begins_with_silence.language_code == ""
+        begins_with_silence.hear_sound(ear, bytes, english_then_quiet)?
+        begins_with_silence.commit_sound(ear, bytes)?
+        assert begins_with_silence.language_code == "en"
+        let cleared = TalkState { request_id: 1, settings: TalkSettings { languages: ["sv"] }, is_mid_sentence: true }
+        cleared.hear_sound(ear, bytes, [spoken[i * 2 / 3] for i in 0..72_100u64])?
+        assert cleared.is_speaking && cleared.items == 1
+        cleared.clear_sound()
+        assert cleared.sentence.first_sample > 47_900 && cleared.sentence.first_sample <= 48_067 && !cleared.is_mid_sentence && !cleared.is_speaking
+        let (never_used, quiet) = (tinyasr.vad.State.new(), Vec.filled<f32>(16_000, 0.0))
+        assert ear.vad.speech_chances(mut cleared.detector, quiet) == ear.vad.speech_chances(mut never_used, quiet)
+        cleared.hear_sound(ear, bytes, Vec.filled<f32>(144_000, 0.0))?
+        assert cleared.items == 1 && cleared.previous_item_id is .None
+        let without_turns = TalkState { request_id: 1, settings: TalkSettings { languages: ["sv"], turn_detection: .None } }
+        for i in 0..200u64 {
+            without_turns.hear_sound(ear, bytes, [spoken[(i * 2400 + k) * 2 / 3 % 113_600] for k in 0..2400u64])?
+            assert without_turns.sentence.samples.len() <= 15 * 16_000
+        }
+        assert without_turns.previous_item_id is .Some(_)
+    }
+}
+
+test "no sound is heard again more than three times" {
+    let state = TalkState { request_id: 1, sentence: Sentence { first_sample: 16_000, samples: Vec.filled<f32>(9 * 16_000, 0.0) } }
+    for (heard_again_seconds, is_enough) in [(0u64, true), (7, true), (8, false), (10, false)] {
+        state.heard_again_until = heard_again_seconds * 16_000
+        assert has_enough_new_sound(state) == is_enough
+    }
+    let rules = tinyasr.langs.Lang.new("sv")
+    for (texts_and_seconds, words_before_cut) in [
+        ([("ja.", 0.2f64, 2.0f64), ("och", 4.0, 6.0), ("så", 6.5, 9.0), ("vidare", 9.1, 14.0)], 2u64),
+        ([("ja.", 0.2, 2.0), ("och", 4.0, 6.0), ("så.", 6.1, 9.0), ("vidare", 9.1, 14.0)], 3),
+        ([("ja.", 0.2, 2.0), ("och", 2.1, 3.0), ("så", 3.5, 4.9), ("vidare", 12.0, 14.0)], 4)
+    ] {
+        let words = [Word { text: text.clone(), start_seconds, end_seconds, joins_previous: false } for (text, start_seconds, end_seconds) in texts_and_seconds]
+        assert words_until_best_cut(words, rules) == words_before_cut
+    }
+}

@@ -38,6 +38,7 @@ pub struct ProgramConfig {
     pub queue_counts_only_waiting: bool = false
     pub max_workers: u64 = std.u64.MAX
     pub short_calls_first: bool = false
+    pub max_talks: u64 = 0
     pub memory_needs: Option<MemoryNeeds> = .None
     pub counter_names_and_help: Vec<(str, str)> = []
     pub comma_led_start_log_json: str = ""
@@ -66,7 +67,7 @@ pub fn Call.new(traffic_lock: std.sync.Mutex<Traffic>, conn: http.ConnId, reques
     Call { traffic_lock: lock, conn, request_id }
 }
 
-pub fn Call.should_stop(call: Call) -> bool { call.traffic_lock.with({ mut traffic => traffic.accepted_calls.any({ accepted => accepted.conn == call.conn && (accepted.hung_up || accepted.past_work_deadline) }) }) }
+pub fn Call.should_stop(call: Call) -> bool { call.traffic_lock.with({ mut traffic => traffic.accepted_calls.any({ accepted => accepted.conn == call.conn && (accepted.hung_up || accepted.past_work_deadline) }) || traffic.talks.any({ talk => talk.conn == call.conn && talk.has_ended() }) }) }
 
 pub fn Call.is_past_work_deadline(call: Call) -> bool { call.traffic_lock.with({ mut traffic => traffic.accepted_calls.any({ accepted => accepted.conn == call.conn && accepted.past_work_deadline }) }) }
 
@@ -91,6 +92,7 @@ priv const FIRST_CALL_ROUTE: u32 = 5
 priv fn path_of_route(call_paths: Vec<str>, route_id: u32) -> str {
     match route_id {
         MODELS_ROUTE => "/v1/models"
+        TALK_ROUTE => TALK_PATH
         HEALTH_ROUTE => "/health"
         METRICS_ROUTE => "/metrics"
         _ => if route_id >= FIRST_CALL_ROUTE && (route_id - FIRST_CALL_ROUTE).to_u64() < call_paths.len() { call_paths[(route_id - FIRST_CALL_ROUTE).to_u64()].clone() } else { "other" }
@@ -134,8 +136,12 @@ priv fn log_refusal(meta: http.RequestMeta, path: str, response: http.Response, 
 
 priv fn is_counted_when_sent(status: u16) -> bool { status == 413 || status == 503 }
 
-pub layer AnswerOnWorker(free_maps: std.sync.Mutex<Vec<std.ReadMap>>, model_start: u64, model_end: u64, call_paths: Vec<str>, meters: Meters, traffic_lock: std.sync.Mutex<Traffic>): http.WorkerHandler needs { CallHandler, std.sys.Clock, std.sys.Stdio } {
+pub layer AnswerOnWorker(free_maps: std.sync.Mutex<Vec<std.ReadMap>>, model_start: u64, model_end: u64, call_paths: Vec<str>, meters: Meters, traffic_lock: std.sync.Mutex<Traffic>): http.WorkerHandler needs { CallHandler, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.sys.Net } {
     fn handle(meta: http.RequestMeta, mut request: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if meta.route_id == TALK_ROUTE {
+            work_for_talk(free_maps, model_start, model_end, traffic_lock, meta, request)
+            return .Abort
+        }
         let work_start_ns = std.sys.Clock.now()
         let request_bytes = request.rx.len()
         let path = path_of_route(call_paths, request.route_id)
@@ -200,9 +206,32 @@ priv layer AnswerWithoutWorker(meters: Meters, max_body_bytes: u64, traffic_lock
 
     fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) { traffic_lock.with({ mut traffic => traffic.remove_stream(meta.conn_id) }) }
 
+    fn on_upgrade(meta: http.RequestMeta, _flight: http.FlightId, move detached: http.DetachedConn) -> Option<http.DetachedConn> {
+        if !traffic_lock.with({ mut traffic => traffic.take_over_socket(meta.conn_id, detached.fd(), detached.buffered_view()) }) { return .Some(move detached) }
+        let _ = http.DetachedConn.into_raw(move detached)
+        .None
+    }
+
     fn handle(meta: http.RequestMeta, mut request: http.Request, _body: http.CompletedBody) -> http.Outcome {
         if request.route_id == METRICS_ROUTE && request.match_status == 200 {
-            return .Reply(http.Response.text(200, meters.prometheus_text(http.WorkerLane.in_flight())).with_content_type(metrics.CONTENT_TYPE_PROMETHEUS))
+            let talks_at_work = traffic_lock.with({ mut traffic => traffic.talks.count({ talk => talk.is_at_work }) })
+            let text = meters.prometheus_text(std.u64.saturating_sub(http.WorkerLane.in_flight(), talks_at_work))
+            let now_ns = std.sys.Clock.now()
+            text.push(traffic_lock.with({ mut traffic => traffic.talks_prometheus_text(now_ns) }))
+            return .Reply(http.Response.text(200, move text).with_content_type(metrics.CONTENT_TYPE_PROMETHEUS))
+        }
+        if request.route_id == TALK_ROUTE && request.match_status == 200 {
+            let now_ns = std.sys.Clock.now()
+            let (answer, limit) = traffic_lock.with({ mut traffic =>
+                let limit = if traffic.talks.len() >= traffic.max_talks { "max_talks" } else { "talk_wait_that_refuses_new_talks_ns" }
+                (traffic.answer_new_talk(meta, request, now_ns), limit)
+            })
+            if answer is .Upgrade { meters.count_response(TALK_PATH, 101) }
+            if answer is .Reply(refusal) {
+                if !is_counted_when_sent(refusal.status) { meters.count_response(TALK_PATH, refusal.status) }
+                log_refusal(meta, TALK_PATH, refusal, if refusal.status == 503 { limit } else { "" }, 0, "GET")
+            }
+            return answer
         }
         let reply = http.App.handle(mut request)
         if request.route_id != HEALTH_ROUTE || reply.status != 200 {
@@ -221,15 +250,21 @@ pub fn run_server(move server: http.BoundServer, signals: std.sys.SignalWatcher,
         traffic.refusal_param = config.refusal_param.clone()
         traffic.queue_counts_only_waiting = config.queue_counts_only_waiting
         traffic.short_calls_first = config.short_calls_first
+        traffic.max_talks = config.max_talks
     })
+    let handle = server.handle()
+    defer handle.release()
     scope {
         let running = fork { provide { AnswerOnWorker(free_maps, model_start, model_end, config.call_paths, meters, traffic_lock) } { pool.run() } }
         defer std.tasks.Task.join_ok<()>(move running)
         defer pool.close()
         provide { Routes(config), http.WorkerLane.FromPool(pool), ConnectionCloser(traffic_lock) } {
-            provide { LimitedNet(traffic_lock, meters, config.call_paths), CallQueue(traffic_lock, workers, meters, config.call_paths) } {
-                provide { AnswerWithoutWorker(meters, config.limits.max_body_bytes, traffic_lock, config.call_paths) } { server.run_on_signals(signals)? }
+            provide { TalkSender(traffic_lock, handle) } {
+                provide { LimitedNet(traffic_lock, meters, config.call_paths), CallQueue(traffic_lock, workers, meters, config.call_paths) } {
+                    provide { AnswerWithoutWorker(meters, config.limits.max_body_bytes, traffic_lock, config.call_paths) } { server.run_on_signals(signals)? }
+                }
             }
+            say_goodbye_to_talks(traffic_lock)
         }
     }
 }
@@ -261,11 +296,14 @@ pub fn serve_from_environment(free_maps: std.sync.Mutex<Vec<std.ReadMap>>, model
     }
     let threads = std.tasks.Tasks.width()
     let limits = config.limits
-    let workers = std.num.min(config.max_workers, std.num.min(threads, http.WorkerPool.max_workers()))
+    let max_workers = std.num.min(threads, http.WorkerPool.max_workers())
+    let workers = std.num.min(config.max_workers, max_workers)
     let memory_limit_bytes = lowest_cgroup_memory_limit_bytes()
     let work_memory_budget = if config.memory_needs is .Some(needs_memory) && memory_limit_bytes is .Some(limit) { needs_memory.work_memory_within(limit, model_end - model_start) } else { WorkMemory {} }
     let max_calls_and_long_calls = work_memory_budget.max_calls_and_long_calls(workers)
     workers = max_calls_and_long_calls.0
+    let max_calls_at_work = workers
+    if config.max_talks > 0 { workers = max_workers }
     let pool = open_worker_pool(workers, config) catch {
         _ => {
             log_error("cannot start the worker")
@@ -285,7 +323,7 @@ pub fn serve_from_environment(free_maps: std.sync.Mutex<Vec<std.ReadMap>>, model
     let (server, handle) = http.BoundServer.bind(http_server_config(limits, ip.bits(), port.to_u16(), config.drain_ms))?
     defer handle.release()
     log_server_start(settings, threads, config, max_calls_and_long_calls, memory_limit_bytes)
-    let traffic_lock = std.sync.Mutex.new(Traffic { limits: limits.clone(), work_memory_budget })
+    let traffic_lock = std.sync.Mutex.new(Traffic { limits: limits.clone(), work_memory_budget, max_calls_at_work })
     defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
     run_server(move server, signals, pool, free_maps, model_start, model_end, config, meters, traffic_lock, workers)?
     let stop_line = start_log_line("info", "stop")
@@ -298,6 +336,7 @@ priv layer Routes(config: ProgramConfig): http.App {
         router.add(.Get, "/health", HEALTH_ROUTE)?
         router.add(.Get, "/metrics", METRICS_ROUTE)?
         router.add(.Get, "/v1/models", MODELS_ROUTE)?
+        if config.max_talks > 0 { router.add(.Get, TALK_PATH, TALK_ROUTE)? }
         for i in 0..config.call_paths.len() { router.add(.Post, config.call_paths[i], FIRST_CALL_ROUTE + i.to_u32(), http.RoutePolicy { body_plan: .Worker })? }
     }
 

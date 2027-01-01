@@ -7,7 +7,7 @@ pub fn main() fails { std.sys.IoError } {
         let program_file = std.sys.Fs.open("/proc/self/exe", .Read)?
         defer std.sys.close_quiet(move program_file)
         let threads = std.tasks.Tasks.width()
-        let program_maps = hagel.open_map_for_each_worker(program_file, std.num.min(threads, MAX_WORKERS))?
+        let program_maps = hagel.open_map_for_each_worker(program_file, threads)?
         let program = program_maps[0].view_of()
         let (model_from, model_to) = hagel.last_model_range(program)
         let (voice_from, voice_to) = hagel.last_model_range(program[..model_from])

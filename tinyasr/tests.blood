@@ -417,7 +417,7 @@ layer DecoderWithoutRoom: hagel.Decoder {
     fn stop(mut _child: hagel.FfmpegChild) {}
 }
 
-fn answer_on_worker(free_maps: std.sync.Mutex<Vec<std.ReadMap>>, model_bytes: u64, meters: hagel.Meters, traffic_lock: std.sync.Mutex<hagel.Traffic>, mut request: http.Request) needs { hagel.CallHandler, std.sys.Clock, std.sys.Stdio } {
+fn answer_on_worker(free_maps: std.sync.Mutex<Vec<std.ReadMap>>, model_bytes: u64, meters: hagel.Meters, traffic_lock: std.sync.Mutex<hagel.Traffic>, mut request: http.Request) needs { hagel.CallHandler, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.sys.Net } {
     provide { hagel.AnswerOnWorker(free_maps, 0, model_bytes, [], meters, traffic_lock) } { let _ = http.WorkerHandler.handle(http.RequestMeta {}, mut request, .Buffered) }
 }
 
@@ -436,7 +436,7 @@ test "a call refused for lack of room is logged with the reason" {
         let meters = hagel.Meters.new(1, config)?
         defer hagel.Meters.close(move meters)
         for max_all_answers_bytes in [0u64, MAX_ANSWER_BYTES] {
-            let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: hagel.Limits { max_all_answers_bytes, ..config.limits }, all_calls_bytes: hagel.PAGE_BYTES })
+            let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: hagel.Limits { max_all_answers_bytes, ..config.limits }, all_calls_bytes: hagel.PAGE_BYTES, calls_at_work: 1 })
             defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
             let body = b"--a\r\nContent-Disposition: form-data; name=file\r\n\r\nID3\r\n--a--"
             let head = "POST / HTTP/1.1\r\nHost: x\r\nContent-Type: multipart/form-data; boundary=a\r\nContent-Length: ${body.len()}\r\n\r\n"
@@ -444,7 +444,7 @@ test "a call refused for lack of room is logged with the reason" {
             received.push_str(head)
             received.push_bytes(body)
             let request = http.Request { head: http.parse_head(received.view_of(), head.len())?, body_span: std.bytes.Span { off: head.len().to_u32(), len: body.len().to_u32() }, rx: move received }
-            provide { DecoderWithoutRoom, Transcriptions(engine, vad, codes, guesser, "/ffmpeg") } { answer_on_worker(free_maps, model_file.len(), meters, traffic_lock, mut request) }
+            provide { std.os.Libc, DecoderWithoutRoom, Transcriptions(engine, vad, codes, guesser, "/ffmpeg") } { answer_on_worker(free_maps, model_file.len(), meters, traffic_lock, mut request) }
         }
         let log = std.sys.Stdio.Capture.stdout_text()?
         assert log.lines().filter({ line => line.contains("\"status\":503,") && line.contains("\"error\":\"hagel has as much to do as it can hold: try again in a second\"") }).len() == 2

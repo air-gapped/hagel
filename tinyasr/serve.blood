@@ -23,6 +23,17 @@ priv fn refuse_strange_keyword(keyword: str) fails { hagel.Refusal } {
     if characters > MAX_KEYWORD_CHARACTERS { fail hagel.Refusal.new("a keyword may hold at most $MAX_KEYWORD_CHARACTERS characters", "keywords") }
 }
 
+priv fn add_keyword(mut keywords: Vec<str>, keyword: str) fails { hagel.Refusal } {
+    refuse_strange_keyword(keyword)?
+    if keywords.len() == MAX_KEYWORDS { fail hagel.Refusal.new("send at most $MAX_KEYWORDS keywords", "keywords") }
+    keywords.push(keyword.clone())
+}
+
+priv fn add_possible_language(mut languages: Vec<str>, asked: str, codes: Vec<str>) fails { hagel.Refusal } {
+    let code = supported_language_code(asked, codes) catch { refusal => fail hagel.Refusal.new(refusal.message, "languages") }
+    if !languages.contains(code) { languages.push(move code) }
+}
+
 pub fn parse_options(fields: [(str, str)], codes: Vec<str>) -> Options fails { hagel.Refusal } {
     let options = Options {}
     let asked_for_times = false
@@ -30,15 +41,8 @@ pub fn parse_options(fields: [(str, str)], codes: Vec<str>) -> Options fails { h
         match name {
             "model" => hagel.require_served_model(MODEL_NAME, value)?
             "language" => options.language_code = value.clone()
-            "languages[]" | "languages" => {
-                let code = supported_language_code(value, codes) catch { refusal => fail hagel.Refusal.new(refusal.message, "languages") }
-                if !options.possible_languages.contains(code) { options.possible_languages.push(code) }
-            }
-            "keywords[]" | "keywords" => {
-                refuse_strange_keyword(value)?
-                if options.keywords.len() == MAX_KEYWORDS { fail hagel.Refusal.new("send at most $MAX_KEYWORDS keywords", "keywords") }
-                options.keywords.push(value.clone())
-            }
+            "languages[]" | "languages" => add_possible_language(mut options.possible_languages, value, codes)?
+            "keywords[]" | "keywords" => add_keyword(mut options.keywords, value)?
             "prompt" => if value != "" { fail hagel.Refusal.new("prompt is not supported", name) }
             "temperature" => if (std.num.parse_f64(value) ?? -1.0) != 0.0 { fail hagel.Refusal.new("only temperature 0 is supported", name) }
             "stream" => {
@@ -84,6 +88,9 @@ priv const MAX_WORK_SECONDS: u64 = 300
 pub const MAX_PIECE_SECONDS: u64 = 30
 pub const SAMPLES_PER_SECOND: u64 = 16_000
 pub const MAX_WORKERS: u64 = 2
+priv const MAX_TALKS: u64 = 8
+priv const MIN_VOICE_SECONDS_TO_CHANGE_LANGUAGE: u64 = 2
+priv const TIMES_LIKELIER_TO_CHANGE_LANGUAGE: f32 = 3.0
 priv const MAX_LONG_CALL_WAIT_NS: u64 = 120_000_000_000
 
 pub fn program_config(model_sha256: str, codes: Vec<str>, threads: u64 = 1) -> hagel.ProgramConfig {
@@ -91,7 +98,7 @@ pub fn program_config(model_sha256: str, codes: Vec<str>, threads: u64 = 1) -> h
         model_name: MODEL_NAME, model_origin: "TelegramMessenger/TinyASR", model_owner: "TelegramMessenger", model_file_name: MODEL_FILE,
         model_sha256: model_sha256.clone(), model_format: "GGUF", model_license: "Apache-2.0", program_version: "0.1.0",
         accepted_input: "WAV or FLAC", call_paths: ["/v1/audio/transcriptions"],
-        refusal_param: "file", queue_counts_only_waiting: true, max_workers: MAX_WORKERS, short_calls_first: true,
+        refusal_param: "file", queue_counts_only_waiting: true, max_workers: MAX_WORKERS, short_calls_first: true, max_talks: MAX_TALKS,
         body_too_large_json_halves: .Some(("{\"error\":{\"message\":\"a call may hold 25 MB (25,000,000 bytes). Received ", " bytes\",\"type\":\"invalid_request_error\",\"param\":\"file\",\"code\":null}}")),
         comma_led_start_log_json: ",\"model_revision\":\"$MODEL_REVISION\",\"languages\":${std.json.encode(codes.clone())}",
         comma_led_limits_log_json: ",\"recording_seconds\":$MAX_RECORDING_SECONDS,\"short_recording_seconds\":$MAX_SHORT_RECORDING_SECONDS,\"flac_expanded_bytes\":$MAX_EXPANDED_FLAC_BYTES,\"workers\":${std.num.min(threads, MAX_WORKERS)},\"sustained_connections\":$SUSTAINED_CONNECTIONS,\"spare_connections\":$SPARE_CONNECTIONS,\"piece_work_bytes\":${work_bytes(MAX_PIECE_SECONDS)},\"short_piece_work_bytes\":${work_bytes(MAX_SHORT_RECORDING_SECONDS)},\"answer_bytes\":$MAX_ANSWER_BYTES",
@@ -125,7 +132,13 @@ pub fn stopped_call_refusal(call: hagel.Call) -> hagel.Refusal {
 }
 
 pub layer Transcriptions(engine: Engine, vad: tinyasr.vad.Vad, codes: Vec<str>, guesser: LanguageGuesser, ffmpeg_path: str): hagel.CallHandler needs { std.tasks.Tasks, hagel.Decoder } {
-    fn answer(model: [u8], _path: str, req: http.Request, call: hagel.Call, mut notes: hagel.CallNotes) -> hagel.CallAnswer fails { hagel.Refusal } {
+    let states_of_talks: std.sync.Mutex<Vec<TalkState>> = std.sync.Mutex.new<Vec<TalkState>>([])
+
+    fn answer(model: [u8], path: str, req: http.Request, call: hagel.Call, mut notes: hagel.CallNotes) -> hagel.CallAnswer fails { hagel.Refusal } {
+        if path == hagel.TALK_PATH {
+            hear_talk(TalkEar { engine, vad, guesser, codes, call }, model, states_of_talks)?
+            return hagel.CallAnswer { body: "" }
+        }
         tinyasr.transcribe_call(engine, model, vad, codes, call, req.header("content-type") ?? "", req.body_bytes(), guesser, mut notes, ffmpeg_path)?
     }
 }
@@ -199,11 +212,20 @@ pub fn LanguageGuesser.new(engine: Engine, setting: str, finder_model: [u8]) -> 
     LanguageGuesser { choices, fallback, finder }
 }
 
-priv fn LanguageGuesser.choose_language_and_source(guesser: LanguageGuesser, samples: [f32], chances: [f32], choices_of_caller: Vec<str> = []) -> (str, str) needs { std.tasks.Tasks } {
+pub fn LanguageGuesser.choose_language_and_source(guesser: LanguageGuesser, samples: [f32], chances: [f32], choices_of_caller: Vec<str> = []) -> (str, str) needs { std.tasks.Tasks } {
     let choices = if choices_of_caller.is_empty() { guesser.choices } else { choices_of_caller }
     let fallback = if choices_of_caller.is_empty() { guesser.fallback } else { choices_of_caller[0] }
     if choices.len() == 1 { return (fallback.clone(), "configured") }
     let clip = clip_of_voice(samples, chances, MAX_PIECE_SECONDS * SAMPLES_PER_SECOND)
     if clip.is_empty() { return (fallback.clone(), "fallback") }
     (guesser.finder.likeliest(guesser.finder.language_chances(clip), choices).0, "guessed")
+}
+
+pub fn LanguageGuesser.find_likelier_language(guesser: LanguageGuesser, samples: [f32], chances: [f32], present: str, choices: Vec<str>) -> Option<str> needs { std.tasks.Tasks } {
+    let clip = clip_of_voice(samples, chances, MAX_PIECE_SECONDS * SAMPLES_PER_SECOND)
+    if clip.len() < MIN_VOICE_SECONDS_TO_CHANGE_LANGUAGE * SAMPLES_PER_SECOND { return .None }
+    let language_chances = guesser.finder.language_chances(clip)
+    let (likeliest, chance) = guesser.finder.likeliest(language_chances, choices)
+    let present_chance = guesser.finder.likeliest(language_chances, [present.clone()]).1
+    if chance > TIMES_LIKELIER_TO_CHANGE_LANGUAGE * present_chance { .Some(likeliest) } else { .None }
 }

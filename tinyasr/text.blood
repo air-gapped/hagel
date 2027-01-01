@@ -64,6 +64,12 @@ pub fn join_pieces_into_words(pieces: [str], tokens: [tinyasr.model.Token], star
     without_empty_words(words)
 }
 
+pub fn text_of_pieces(pieces: [str], tokens: [tinyasr.model.Token]) -> str {
+    let text = ""
+    for token in tokens { if token.id >= FIRST_PIECE_OF_TEXT && token.id != END_OF_SPEECH && token.id.to_u64() < pieces.len() { text.push(pieces[token.id].replace("▁", " ")) } }
+    text
+}
+
 priv fn without_empty_words(words: [Word]) -> Vec<Word> {
     let spoken = Vec.new<Word>()
     for word in words { if word.text.len() > 0 { spoken.push(word.clone()) } }

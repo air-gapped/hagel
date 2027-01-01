@@ -305,7 +305,7 @@ test "a refusal by the worker is logged and counted once, with its reason and it
     } }
 }
 
-priv fn answer_on_worker(free_maps: std.sync.Mutex<Vec<std.ReadMap>>, meters: Meters, traffic_lock: std.sync.Mutex<Traffic>, mut request: http.Request) needs { CallHandler, std.sys.Clock, std.sys.Stdio } {
+priv fn answer_on_worker(free_maps: std.sync.Mutex<Vec<std.ReadMap>>, meters: Meters, traffic_lock: std.sync.Mutex<Traffic>, mut request: http.Request) needs { CallHandler, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.sys.Net } {
     provide { AnswerOnWorker(free_maps, 0, 1, [], meters, traffic_lock) } { let _ = http.WorkerHandler.handle(http.RequestMeta {}, mut request, .Buffered) }
 }
 
@@ -319,7 +319,7 @@ test "a call without a free copy of the model is logged with the reason" {
         })
         let meters = Meters.new(1, config)?
         defer Meters.close(move meters)
-        let traffic_lock = std.sync.Mutex.new(Traffic { limits: config.limits.clone(), all_calls_bytes: PAGE_BYTES })
+        let traffic_lock = std.sync.Mutex.new(Traffic { limits: config.limits.clone(), all_calls_bytes: PAGE_BYTES, calls_at_work: 1 })
         defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
         let no_maps = std.sync.Mutex.new(Vec.new_linear<std.ReadMap>())
         defer close_maps(std.sync.Mutex.into_inner(move no_maps))
@@ -327,7 +327,7 @@ test "a call without a free copy of the model is logged with the reason" {
         let received = std.bytes.Bytes.new()
         received.push_str(head)
         let request = http.Request { head: http.parse_head(received.view_of(), head.len())?, body_span: std.bytes.Span { off: head.len().to_u32(), len: 0 }, rx: move received }
-        provide { RefuseWithReason } { answer_on_worker(no_maps, meters, traffic_lock, mut request) }
+        provide { std.os.Libc, std.sys.Net.Live, RefuseWithReason } { answer_on_worker(no_maps, meters, traffic_lock, mut request) }
         assert std.sys.Stdio.Capture.stdout_text()?.contains("\"error\":\"hagel has as much to do as it can hold: try again in a second\"")
     }
 }

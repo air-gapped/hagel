@@ -1,0 +1,360 @@
+namespace hagel
+
+pub const TALK_PATH: str = "/v1/realtime"
+priv const TALK_ROUTE: u32 = 2
+priv const NO_SOCKET: i32 = -1
+
+priv const MAX_MESSAGE_BYTES: u64 = 1_048_576
+priv const MAX_WAITING_MESSAGE_BYTES: u64 = 655_360
+priv const MAX_BYTES_PER_READ: u64 = 65_536
+priv const MAX_READS_PER_TURN: u64 = 4
+priv const MIN_ROOM_OF_A_MESSAGE: u64 = 64
+priv const MAX_UNSENT_BYTES: u64 = 262_144
+priv const MAX_CLOSE_REASON_BYTES: u64 = 120
+
+priv const SECOND_NS: u64 = 1_000_000_000
+priv const TALK_WAIT_THAT_REFUSES_NEW_TALKS_NS: u64 = SECOND_NS
+priv const MAX_TALK_WAIT_NS: u64 = 10 * SECOND_NS
+priv const MAX_SEND_STALL_NS: u64 = 10 * SECOND_NS
+priv const MAX_OPENING_NS: u64 = 10 * SECOND_NS
+priv const MAX_NS_WITHOUT_A_MESSAGE: u64 = 60 * SECOND_NS
+priv const MAX_TALK_NS: u64 = 3600 * SECOND_NS
+priv const GOODBYE_NS: u64 = 2 * SECOND_NS
+
+pub struct TalkMessages { joined: str = "", ends: Vec<u64> = [] }
+
+pub fn TalkMessages.len(messages: TalkMessages) -> u64 { messages.ends.len() }
+
+pub fn TalkMessages.at(messages: TalkMessages, position: u64) -> view str { messages.joined[if position == 0 { 0 } else { messages.ends[position - 1] }..messages.ends[position]] }
+
+pub fn TalkMessages.push(mut messages: TalkMessages, text: str) {
+    messages.joined.push(text)
+    messages.ends.push(messages.joined.len())
+}
+
+pub struct Talk {
+    pub conn: http.ConnId
+    request_id: u64
+    began_ns: u64
+    fd: i32 = NO_SOCKET
+    received: std.bytes.Bytes = std.bytes.Bytes.new()
+    message_parts: Vec<u8> = []
+    is_message_in_parts: bool = false
+    messages: TalkMessages = TalkMessages {}
+    message_bytes: u64 = 0
+    oldest_message_ns: u64 = 0
+    last_message_ns: u64
+    unsent: std.bytes.Bytes = std.bytes.Bytes.new()
+    sent_bytes: u64 = 0
+    last_send_progress_ns: u64 = 0
+    awaits_first_work: bool = false
+    is_at_work: bool = false
+    ended_ns: Option<u64> = .None
+    end_reason: str = ""
+    is_gone: bool = false
+}
+
+@derive(std.Json)
+priv struct TalkError { type: str, code: str, message: str, param: Option<str>, event_id: Option<str> }
+
+@derive(std.Json)
+priv struct TalkErrorEvent { type: str, event_id: str, error: TalkError }
+
+pub fn talk_error_event(refusal: Refusal, code: str, event_id: str, caller_event_id: Option<str>) -> str {
+    let param: Option<str> = if refusal.param == "" { .None } else { .Some(refusal.param.clone()) }
+    let type = if refusal.status < 500 { "invalid_request_error" } else { "server_error" }
+    std.json.encode(TalkErrorEvent { type: "error", event_id: event_id.clone(), error: TalkError { type, code: code.clone(), message: refusal.message.clone(), param, event_id: caller_event_id.clone() } })
+}
+
+pub fn Talk.has_ended(talk: Talk) -> bool { talk.is_gone || talk.ended_ns is .Some(_) }
+
+priv fn Talk.push_event(mut talk: Talk, event: str) { http.ws_encode_frame_into(mut talk.unsent, true, http.WS_OPCODE_TEXT, std.bytes.of_str(event), .None) }
+
+priv fn Talk.end(mut talk: Talk, close_code: u16, reason: str, now_ns: u64) {
+    if talk.has_ended() { return }
+    talk.ended_ns = .Some(now_ns)
+    talk.end_reason = reason.clone()
+    talk.messages = TalkMessages {}
+    talk.message_bytes = 0
+    let payload = std.bytes.Bytes.new()
+    payload.push_u16_be(close_code)
+    payload.push_str(reason[..reason.floor_char_boundary(MAX_CLOSE_REASON_BYTES)])
+    http.ws_encode_frame_into(mut talk.unsent, true, http.WS_OPCODE_CLOSE, payload.view_of(), .None)
+}
+
+priv fn Talk.end_with_error(mut talk: Talk, close_code: u16, refusal: Refusal, now_ns: u64) {
+    if talk.has_ended() { return }
+    talk.push_event(talk_error_event(refusal, "session_ended", "event_end", .None))
+    talk.end(close_code, refusal.message, now_ns)
+}
+
+priv fn Talk.take_message(mut talk: Talk, move bytes: Vec<u8>, now_ns: u64) {
+    let byte_count = bytes.len()
+    let text = std.text.from_utf8(bytes) catch {
+        std.Malformed { .. } => {
+            talk.end_with_error(http.WS_CLOSE_INVALID_PAYLOAD, Refusal.new("a message must be UTF-8", ""), now_ns)
+            return
+        }
+    }
+    if talk.messages.len() == 0 { talk.oldest_message_ns = now_ns }
+    talk.last_message_ns = now_ns
+    talk.message_bytes += std.num.max(byte_count, MIN_ROOM_OF_A_MESSAGE)
+    talk.messages.push(text)
+}
+
+priv fn Talk.take_frame(mut talk: Talk, move frame: http.WsFrame, now_ns: u64) {
+    let http.WsFrame { fin, opcode, payload, masked } = move frame
+    let is_out_of_order = (opcode == http.WS_OPCODE_TEXT && talk.is_message_in_parts) || (opcode == http.WS_OPCODE_CONTINUATION && !talk.is_message_in_parts)
+    if !masked || is_out_of_order {
+        talk.end_with_error(http.WS_CLOSE_PROTOCOL_ERROR, Refusal.new("these frames do not follow the WebSocket protocol", ""), now_ns)
+        return
+    }
+    match opcode {
+        http.WS_OPCODE_TEXT | http.WS_OPCODE_CONTINUATION => {
+            talk.message_parts.append_copy(payload)
+            talk.is_message_in_parts = !fin
+            if talk.message_parts.len() > MAX_MESSAGE_BYTES { talk.end_with_error(http.WS_CLOSE_MESSAGE_TOO_BIG, message_too_large(), now_ns) }
+            else if fin { talk.take_message(std.mem.replace(mut talk.message_parts, []), now_ns) }
+        }
+        http.WS_OPCODE_PING => http.ws_encode_frame_into(mut talk.unsent, true, http.WS_OPCODE_PONG, payload, .None)
+        http.WS_OPCODE_PONG => {}
+        http.WS_OPCODE_CLOSE => talk.end(http.WS_CLOSE_NORMAL, "", now_ns)
+        _ => talk.end_with_error(http.WS_CLOSE_UNSUPPORTED_DATA, Refusal.new("send JSON in text messages, with the sound as base64", ""), now_ns)
+    }
+}
+
+priv fn message_too_large() -> Refusal { Refusal.new("a message may hold $MAX_MESSAGE_BYTES bytes: send less sound in each", "", 413) }
+
+priv fn Talk.take_received_frames(mut talk: Talk, now_ns: u64) {
+    let consumed_bytes = 0u64
+    let frames: Vec<http.WsFrame> = []
+    let refusal_and_code: Option<(Refusal, u16)> = .None
+    while consumed_bytes < talk.received.len() {
+        match http.ws_decode_frame(talk.received.view_of()[consumed_bytes..], MAX_MESSAGE_BYTES) {
+            .Incomplete => break
+            .Frame { frame, consumed } => {
+                consumed_bytes += consumed
+                frames.push(frame.clone())
+            }
+            .TooLarge => {
+                refusal_and_code = .Some((message_too_large(), http.WS_CLOSE_MESSAGE_TOO_BIG))
+                break
+            }
+            .Malformed => {
+                refusal_and_code = .Some((Refusal.new("these frames do not follow the WebSocket protocol", ""), http.WS_CLOSE_PROTOCOL_ERROR))
+                break
+            }
+        }
+    }
+    talk.received.consume(consumed_bytes)
+    for frame in move frames { if !talk.has_ended() { talk.take_frame(move frame, now_ns) } }
+    if refusal_and_code is .Some((refusal, code)) { talk.end_with_error(code, refusal, now_ns) }
+}
+
+pub fn Talk.receive(mut talk: Talk, now_ns: u64) needs { std.os.Libc, std.sys.Net } {
+    for _ in 0..MAX_READS_PER_TURN {
+        if talk.fd == NO_SOCKET || talk.is_gone || talk.message_bytes >= MAX_WAITING_MESSAGE_BYTES { return }
+        let fd = std.os.from_raw(talk.fd)
+        let new_bytes: Option<u64> = try { .Some(std.sys.Net.recv_upto(fd, mut talk.received, MAX_BYTES_PER_READ)?) } catch { std.sys.IoError { kind, .. } => if kind == .WouldBlock { .None } else { .Some(0) } }
+        let _ = std.os.into_raw(move fd)
+        let .Some(count) = new_bytes else { return }
+        if count == 0 { talk.is_gone = true } else if talk.has_ended() { talk.received.clear() } else { talk.take_received_frames(now_ns) }
+    }
+}
+
+priv fn Talk.send(mut talk: Talk, now_ns: u64) needs { std.os.Libc, std.sys.Net } {
+    if talk.fd == NO_SOCKET || talk.is_gone || talk.unsent.is_empty() { return }
+    if talk.last_send_progress_ns == 0 { talk.last_send_progress_ns = now_ns }
+    while talk.sent_bytes < talk.unsent.len() {
+        let fd = std.os.from_raw(talk.fd)
+        let new_bytes: Option<u64> = try { .Some(std.sys.Net.send_from(fd, talk.unsent, talk.sent_bytes)?) } catch { std.sys.IoError { kind, .. } => if kind == .WouldBlock { .None } else { .Some(0) } }
+        let _ = std.os.into_raw(move fd)
+        let .Some(count) = new_bytes else { break }
+        if count == 0 {
+            talk.is_gone = true
+            return
+        }
+        talk.sent_bytes += count
+        talk.last_send_progress_ns = now_ns
+    }
+    talk.unsent.consume(talk.sent_bytes)
+    talk.sent_bytes = 0
+    if talk.unsent.is_empty() { talk.last_send_progress_ns = 0 }
+    let reads_too_slowly = talk.unsent.len() > MAX_UNSENT_BYTES || (!talk.unsent.is_empty() && std.u64.saturating_sub(now_ns, talk.last_send_progress_ns) > MAX_SEND_STALL_NS)
+    if reads_too_slowly {
+        talk.end_reason = "the caller reads too slowly"
+        talk.is_gone = true
+    }
+}
+
+priv fn Talk.waited_ns(talk: Talk, now_ns: u64) -> u64 { if talk.messages.len() == 0 { 0 } else { std.u64.saturating_sub(now_ns, talk.oldest_message_ns) } }
+
+pub fn Talk.end_if_past_a_limit(mut talk: Talk, now_ns: u64) {
+    if talk.ended_ns is .Some(ended_ns) {
+        if std.u64.saturating_sub(now_ns, ended_ns) > GOODBYE_NS { talk.is_gone = true }
+        return
+    }
+    let age_ns = std.u64.saturating_sub(now_ns, talk.began_ns)
+    if talk.fd == NO_SOCKET {
+        if age_ns > MAX_OPENING_NS { talk.is_gone = true }
+        return
+    }
+    if talk.waited_ns(now_ns) > MAX_TALK_WAIT_NS { talk.end_with_error(WS_CLOSE_TRY_AGAIN_LATER, Refusal.new("the server cannot keep up with this talk: open a new one in a while", "", 503), now_ns) }
+    else if std.u64.saturating_sub(now_ns, talk.last_message_ns) > MAX_NS_WITHOUT_A_MESSAGE { talk.end_with_error(http.WS_CLOSE_POLICY_VIOLATION, Refusal.new("nothing was sent for ${MAX_NS_WITHOUT_A_MESSAGE / SECOND_NS} seconds", ""), now_ns) }
+    else if age_ns > MAX_TALK_NS { talk.end_with_error(http.WS_CLOSE_NORMAL, Refusal.new("a talk may last ${MAX_TALK_NS / SECOND_NS / 60} minutes: open a new one", ""), now_ns) }
+}
+
+priv const WS_CLOSE_TRY_AGAIN_LATER: u16 = 1013
+
+priv fn Traffic.longest_talk_wait_ns(traffic: Traffic, now_ns: u64) -> u64 {
+    let longest_ns = 0u64
+    for talk in traffic.talks { longest_ns = std.num.max(longest_ns, talk.waited_ns(now_ns)) }
+    longest_ns
+}
+
+pub fn Traffic.has_room_for_one_more_talk(traffic: Traffic, now_ns: u64) -> bool {
+    let waits_for_a_worker = traffic.talks.any({ talk => !talk.is_at_work && talk.waited_ns(now_ns) > TALK_WAIT_THAT_REFUSES_NEW_TALKS_NS })
+    traffic.talks.len() < traffic.max_talks && !waits_for_a_worker
+}
+
+pub fn Traffic.answer_new_talk(mut traffic: Traffic, meta: http.RequestMeta, request: http.Request, now_ns: u64) -> http.Outcome {
+    let accept_key = http.websocket_accept_key(request.header("sec-websocket-key") ?? "")
+    if !request.head.is_upgrade() || accept_key == "" || (request.header("sec-websocket-version") ?? "") != "13" {
+        return .Reply(Refusal.new("$TALK_PATH takes only WebSocket, version 13", "", 426).to_response().with_header("Sec-WebSocket-Version", "13"))
+    }
+    if !traffic.has_room_for_one_more_talk(now_ns) { return .Reply(Refusal.new("no room for one more talk: try again in a second", "", 503).to_response()) }
+    traffic.talks.push(Talk { conn: meta.conn_id, request_id: meta.request_id, began_ns: now_ns, last_message_ns: now_ns })
+    let headers = http.ClientHeaders.new()
+    for (name, value) in [("Upgrade", "websocket"), ("Connection", "Upgrade"), ("Sec-WebSocket-Accept", accept_key)] { headers.set(name, value) ?? () }
+    .Upgrade { head: http.ResponseHead { status: 101, headers: move headers } }
+}
+
+pub fn Traffic.take_over_socket(mut traffic: Traffic, conn: http.ConnId, fd: i32, buffered: [u8]) -> bool {
+    traffic.set_connection_bytes(fd, 0)
+    traffic.unbind_fd(fd)
+    traffic.connections.retain({ connection => connection.fd != fd })
+    for talk in mut traffic.talks {
+        if talk.conn != conn || talk.is_gone { continue }
+        talk.fd = fd
+        talk.received.push_bytes(buffered)
+        talk.awaits_first_work = true
+        return true
+    }
+    false
+}
+
+priv fn serve_talks(traffic_lock: std.sync.Mutex<Traffic>, now_ns: u64) needs { std.os.Libc, std.sys.Net } {
+    traffic_lock.with({ mut traffic =>
+        for talk in mut traffic.talks {
+            talk.receive(now_ns)
+            talk.end_if_past_a_limit(now_ns)
+            talk.send(now_ns)
+        }
+    })
+}
+
+priv fn end_all_talks(traffic_lock: std.sync.Mutex<Traffic>, now_ns: u64) {
+    traffic_lock.with({ mut traffic => for talk in mut traffic.talks { talk.end_with_error(http.WS_CLOSE_GOING_AWAY, Refusal.new("the server is stopping: open a new talk", "", 503), now_ns) } })
+}
+
+priv fn say_goodbye_to_talks(traffic_lock: std.sync.Mutex<Traffic>) needs { std.os.Libc, std.sys.Net, std.sys.Clock } {
+    end_all_talks(traffic_lock, std.sys.Clock.now())
+    while traffic_lock.with({ mut traffic => traffic.talks.any({ talk => !talk.is_gone }) }) {
+        serve_talks(traffic_lock, std.sys.Clock.now())
+        std.sys.Clock.sleep(std.time.Duration { ns: 10_000_000 })
+    }
+}
+
+priv layer TalkSender(traffic_lock: std.sync.Mutex<Traffic>, server: http.ServerHandle): http.WorkerLane needs { http.WorkerLane, std.os.Libc, std.sys.Net, std.sys.Clock } {
+    fn drain_into(reactor_id: u64, mut out: Vec<http.OffloadResult<http.Outcome>>) -> u64 {
+        let finished = http.WorkerLane.drain_into(reactor_id, mut out)
+        let now_ns = std.sys.Clock.now()
+        if server.is_stopping() { end_all_talks(traffic_lock, now_ns) }
+        traffic_lock.with({ mut traffic => for talk in mut traffic.talks { talk.send(now_ns) } })
+        finished
+    }
+    ..
+}
+
+pub fn Traffic.start_next_talk_work(mut traffic: Traffic, workers: u64, now_ns: u64) -> Option<http.RequestMeta> {
+    if traffic.waiting_calls.any({ call => call.waited_ns(now_ns) >= LONG_CALL_GOES_FIRST_AFTER_NS && traffic.can_start(call, workers, now_ns) }) { return .None }
+    let next: Option<u64> = .None
+    let longest_wait_ns = 0u64
+    for i in 0..traffic.talks.len() {
+        let talk = traffic.talks[i]
+        if talk.is_at_work { continue }
+        let wait_ns = if talk.is_gone || talk.awaits_first_work { std.u64.MAX } else { talk.waited_ns(now_ns) }
+        if wait_ns > longest_wait_ns {
+            next = .Some(i)
+            longest_wait_ns = wait_ns
+        }
+    }
+    let position = next?
+    traffic.talks[position].is_at_work = true
+    .Some(http.RequestMeta { request_id: traffic.talks[position].request_id, start_ns: now_ns, conn_id: traffic.talks[position].conn, route_id: TALK_ROUTE })
+}
+
+priv fn request_for_talk_work() -> http.Request {
+    let nothing = std.bytes.Span { off: 0, len: 0 }
+    http.Request { head: http.RequestHead { method: .Get, target: nothing, path_len: 0, minor: 1, headers: nothing, header_count: 0, content_length: 0, chunked: false, keep_alive: true }, body_span: nothing, route_id: TALK_ROUTE, rx: std.bytes.Bytes.new() }
+}
+
+pub fn Traffic.end_talk_work(mut traffic: Traffic, conn: http.ConnId, refusal: Option<Refusal>, now_ns: u64) {
+    for talk in mut traffic.talks {
+        if talk.conn != conn { continue }
+        talk.is_at_work = false
+        if refusal is .Some(why) { talk.end_with_error(if why.status < 500 { http.WS_CLOSE_POLICY_VIOLATION } else { http.WS_CLOSE_INTERNAL_ERROR }, why, now_ns) }
+    }
+}
+
+pub fn Traffic.remove_talk_and_close_its_socket(mut traffic: Traffic, conn: http.ConnId) -> Option<Talk> needs { std.os.Libc, std.sys.Net } {
+    let position = traffic.talks.find_index({ talk => talk.conn == conn })?
+    let talk = traffic.talks.try_remove(position)?
+    if talk.fd != NO_SOCKET { std.sys.Net.close_quiet(std.os.from_raw(talk.fd)) }
+    .Some(move talk)
+}
+
+priv fn work_for_talk(free_maps: std.sync.Mutex<Vec<std.ReadMap>>, model_start: u64, model_end: u64, traffic_lock: std.sync.Mutex<Traffic>, meta: http.RequestMeta, request: http.Request) needs { CallHandler, std.sys.Clock, std.sys.Stdio, std.os.Libc, std.sys.Net } {
+    let was_gone = traffic_lock.with({ mut traffic => traffic.talks.any({ talk => talk.conn == meta.conn_id && talk.is_gone }) })
+    let call = Call.new(traffic_lock, meta.conn_id, meta.request_id)
+    let notes = CallNotes {}
+    let has_no_model = model_start == model_end
+    let answer_or_refusal = if has_no_model { try CallHandler.answer([], TALK_PATH, request, call, mut notes) } else {
+        with_free_map(free_maps, { model_map => try CallHandler.answer(model_map.view_of()[model_start..model_end], TALK_PATH, request, call, mut notes) }) ?? .Err(Refusal.overloaded(""))
+    }
+    let refusal: Option<Refusal> = if answer_or_refusal is .Err(why) { .Some(why.clone()) } else { .None }
+    let now_ns = std.sys.Clock.now()
+    traffic_lock.with({ mut traffic => traffic.end_talk_work(meta.conn_id, refusal, now_ns) })
+    if !was_gone { return }
+    let .Some(talk) = traffic_lock.with({ mut traffic => traffic.remove_talk_and_close_its_socket(meta.conn_id) }) else { return }
+    let log_line = start_log_line("info", "talk")
+    log_line.add_number("request_id", meta.request_id)
+    log_line.add_number("seconds", std.u64.saturating_sub(now_ns, talk.began_ns) / SECOND_NS)
+    if talk.end_reason != "" { log_line.add_text("end", talk.end_reason) }
+    log_line.write()
+}
+
+pub fn Call.take_talk_messages(call: Call) -> TalkMessages {
+    call.traffic_lock.with({ mut traffic =>
+        for talk in mut traffic.talks {
+            if talk.conn != call.conn { continue }
+            talk.awaits_first_work = false
+            talk.message_bytes = 0
+            return std.mem.replace(mut talk.messages, TalkMessages {})
+        }
+        TalkMessages {}
+    })
+}
+
+pub fn Call.send_to_talk(call: Call, event: str) {
+    call.traffic_lock.with({ mut traffic => for talk in mut traffic.talks { if talk.conn == call.conn && !talk.has_ended() { talk.push_event(event) } } })
+}
+
+pub fn Traffic.talks_prometheus_text(traffic: Traffic, now_ns: u64) -> str {
+    if traffic.max_talks == 0 { return "" }
+    let text = ""
+    for (name, help, value) in [("hagel_talks", "Talks open now", "${traffic.talks.len()}"), ("hagel_talks_max", "Talks this program takes at once", "${traffic.max_talks}"), ("hagel_talk_wait_seconds", "How long the oldest unheard sound of a talk has waited", "${seconds_from_ns(traffic.longest_talk_wait_ns(now_ns))}")] {
+        text.push("# HELP $name $help\n# TYPE $name gauge\n$name $value\n")
+    }
+    text
+}

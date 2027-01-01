@@ -1,0 +1,32 @@
+namespace tinyasr
+
+priv fn live_text(engine: Engine, bytes: [u8], samples: [f32], code: str, samples_at_once: u64) -> str needs { std.tasks.Tasks } {
+    let route = engine.routes[engine.routes.find_index({ route => route.code == code }) ?? 0]
+    let model = engine.models[route.model]
+    let weights = bytes[route.weights_at..]
+    let positions = model.live_positions(weights, LIVE_STEP_ROWS, LIVE_ROWS_BEFORE)
+    let talk = model.new_live_talk(weights, route.language)
+    let tokens: Vec<tinyasr.model.Token> = []
+    let at = 0u64
+    while at < samples.len() {
+        let end = std.num.min(at + samples_at_once, samples.len())
+        tokens.append_copy(talk.hear(model, weights, engine.fbank, positions, samples[at..end]))
+        at = end
+    }
+    tinyasr.text.text_of_pieces(model.pieces, tokens)
+}
+
+test "live words are the same however the sound is cut, in both kinds of recognizer" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let file = std.sys.Fs.open("models/tinyasr.gguf", .Read)?
+        defer std.sys.close_quiet(move file)
+        let maps = hagel.open_map_for_each_worker(file, 1)?
+        defer hagel.close_maps(move maps)
+        let bytes = maps[0].view_of()
+        let engine = open_engine(bytes)?
+        for (path, code, words) in [("tinyasr/speech/sv.wav", "sv", " Det andra nomineringen inkluderar bästa filmer ressursar, filmkonst, kostymdesign, filmredigering, originalmusik, produktionsdesign, ljudreducering, ljudmäxning, original manus"), ("tinyasr/speech/en.wav", "en", " All nouns alongside the world safe for you always begin with a capital letter even in the middle of a sentence")] {
+            let samples = hagel.read_sound(std.sys.Fs.read(path)?, 60, 60)?
+            for samples_at_once in [160u64, 5000, samples.len()] { assert live_text(engine, bytes, samples, code, samples_at_once) == words }
+        }
+    }
+}

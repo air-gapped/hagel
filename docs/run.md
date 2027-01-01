@@ -107,6 +107,8 @@ hagel says no early instead of slowing down for everybody. A 503 always has `Ret
 | The call is too large | 413 |
 | There is no room for more calls | 503, before any work |
 | The call waits too long in the queue | 503 |
+| No room for another talk with TinyASR | 503, before the socket opens |
+| A talk has got more than 10 seconds behind | an error that says so, and the talk is closed |
 
 How much each program holds:
 
@@ -138,4 +140,4 @@ hagel writes JSON lines to standard output. They never hold what was sent or ans
 curl http://127.0.0.1:8080/metrics
 ```
 
-This is Prometheus text: calls by status, how long they took and waited, and how many run and wait now. Like `/health`, it answers while the model works. The queue stands there twice, also under vLLM's names (`vllm:…`), since the llm-d router looks for those.
+This is Prometheus text: calls by status, how long they took and waited, and how many run and wait now. Like `/health`, it answers while the model works. The queue stands there twice, also under vLLM's names (`vllm:…`), since the llm-d router looks for those. For live speech, `hagel_talks` and `hagel_talks_max` say how many talks are open and how many fit.

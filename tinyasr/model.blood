@@ -82,9 +82,11 @@ struct Memory {
     hidden: Vec<f32>,
     cell: Vec<f32>,
     language: u64,
+    frames_to_skip: u64 = 0,
+    still_tokens: u64 = 0,
 }
 
-fn Model.new_memory(model: Model, weights: [u8], language: u64) -> Memory {
+pub fn Model.new_memory(model: Model, weights: [u8], language: u64) -> Memory {
     let width = if model.lstm is .Some(layer) { layer.hidden } else { 0 }
     let memory = Memory { last_written: Vec.new(), decoded: Vec.new(), hidden: Vec.filled<f32>(width, 0.0), cell: Vec.filled<f32>(width, 0.0), language }
     // the LSTM learned to start from a blank
@@ -287,11 +289,15 @@ priv fn first_largest_from(values: [f32], first: u64) -> u64 {
 
 pub fn Model.greedy_search(model: Model, weights: [u8], should_stop: () -> bool, encoded: [f32], frames: u64, language: u64) -> Vec<Token> needs { std.tasks.Tasks } {
     let memory = model.new_memory(weights, language)
-    let still_tokens = 0u64
+    model.greedy_search_from(weights, mut memory, should_stop, encoded, frames)
+}
+
+pub fn Model.greedy_search_from(model: Model, weights: [u8], mut memory: Memory, should_stop: () -> bool, encoded: [f32], frames: u64) -> Vec<Token> needs { std.tasks.Tasks } {
+    let language = memory.language
     let projected = model.joiner_encoder.apply_parallel(weights, encoded, frames)
     let width = model.joiner_encoder.outputs()
     let tokens = Vec.new<Token>()
-    let frame = 0u64
+    let frame = memory.frames_to_skip
     let tokens_here: u64 = 0
     while frame < frames {
         if frame % FRAMES_BETWEEN_STOP_CHECKS == 0 && should_stop() { return Vec.new() }
@@ -307,10 +313,10 @@ pub fn Model.greedy_search(model: Model, weights: [u8], should_stop: () -> bool,
         }
         if model.duration is .Some(duration_layer) {
             let duration = first_largest_from(duration_layer.apply_here(weights, joined, 1), if id == 0 { 1 } else { 0 })
-            still_tokens = if id != 0 && duration == 0 { still_tokens + 1 } else { 0 }
-            if still_tokens >= MAX_TOKENS_WITHOUT_ADVANCE {
+            memory.still_tokens = if id != 0 && duration == 0 { memory.still_tokens + 1 } else { 0 }
+            if memory.still_tokens >= MAX_TOKENS_WITHOUT_ADVANCE {
                 duration = 1
-                still_tokens = 0
+                memory.still_tokens = 0
             }
             frame += duration
         } else {
@@ -321,6 +327,7 @@ pub fn Model.greedy_search(model: Model, weights: [u8], should_stop: () -> bool,
             }
         }
     }
+    memory.frames_to_skip = frame - frames
     tokens
 }
 

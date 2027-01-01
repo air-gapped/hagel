@@ -93,6 +93,8 @@ pub struct Traffic {
     pub waiting_calls: Vec<WaitingCall> = []
     pub refusals_to_send: Vec<(http.ConnId, http.Response)> = []
     pub already_counted_refusals: Vec<CountedRefusal> = []
+    pub calls_at_work: u64 = 0
+    pub max_calls_at_work: u64 = std.u64.MAX
     pub long_calls_at_work: u64 = 0
     pub work_memory_budget: WorkMemory = WorkMemory {}
     pub booked_work_bytes: u64 = 0
@@ -100,6 +102,8 @@ pub struct Traffic {
     pub answers: Vec<Answer> = []
     pub answer_streams: Vec<AnswerStream> = []
     pub connections: Vec<Connection> = []
+    pub max_talks: u64 = 0
+    pub talks: Vec<Talk> = []
 }
 
 @derive(Copy)
@@ -129,7 +133,7 @@ pub fn WaitingCall.waited_ns(call: WaitingCall, now_ns: u64) -> u64 { std.u64.sa
 
 priv fn charged_bytes(bytes: u64) -> u64 { if bytes > SMALLEST_CHARGE_BYTES { bytes } else { SMALLEST_CHARGE_BYTES } }
 
-priv fn Traffic.set_connection_bytes(mut traffic: Traffic, fd: i32, bytes: u64) {
+pub fn Traffic.set_connection_bytes(mut traffic: Traffic, fd: i32, bytes: u64) {
     traffic.all_calls_bytes = traffic.all_calls_bytes - (traffic.charged_bytes_by_fd.lookup(fd) ?? 0) + bytes
     if bytes == 0 { let _ = traffic.charged_bytes_by_fd.remove(fd) } else { let _ = traffic.charged_bytes_by_fd.put(fd, bytes) }
 }
@@ -163,9 +167,9 @@ pub fn Traffic.enqueue(mut traffic: Traffic, move call: WaitingCall) {
     } else { traffic.waiting_calls.push(move call) }
 }
 
-priv fn Traffic.can_start(traffic: Traffic, call: WaitingCall, workers: u64, now_ns: u64) -> bool {
-    let leaves_a_worker_for_short_calls = !call.kind.counts_as_long() || traffic.long_calls_at_work == 0 || traffic.long_calls_at_work + 1 < workers
-    leaves_a_worker_for_short_calls && traffic.work_memory_budget.has_room_for_one_more(traffic.booked_work_bytes, traffic.long_calls_at_work, call.kind.counts_as_long()) && !traffic.has_waited_too_long(call, now_ns) && !traffic.has_hung_up(call.meta.conn_id)
+pub fn Traffic.can_start(traffic: Traffic, call: WaitingCall, workers: u64, now_ns: u64) -> bool {
+    let leaves_a_worker_for_short_calls = !call.kind.counts_as_long() || traffic.long_calls_at_work == 0 || traffic.long_calls_at_work + 1 < std.num.min(workers, traffic.max_calls_at_work)
+    leaves_a_worker_for_short_calls && traffic.calls_at_work < traffic.max_calls_at_work && traffic.work_memory_budget.has_room_for_one_more(traffic.booked_work_bytes, traffic.long_calls_at_work, call.kind.counts_as_long()) && !traffic.has_waited_too_long(call, now_ns) && !traffic.has_hung_up(call.meta.conn_id)
 }
 
 priv fn Traffic.position_of_next_to_start(traffic: Traffic, workers: u64, now_ns: u64) -> Option<u64> {
@@ -228,11 +232,13 @@ pub fn Traffic.mark_call_hung_up(mut traffic: Traffic, conn: http.ConnId) {
 }
 
 priv fn Traffic.begin_work(mut traffic: Traffic, is_long: bool) {
+    traffic.calls_at_work += 1
     if is_long { traffic.long_calls_at_work += 1 }
     traffic.booked_work_bytes += if is_long { traffic.work_memory_budget.long_call_bytes } else { traffic.work_memory_budget.short_call_bytes }
 }
 
 pub fn Traffic.end_work(mut traffic: Traffic, is_long: bool) {
+    traffic.calls_at_work -= 1
     if is_long { traffic.long_calls_at_work -= 1 }
     traffic.booked_work_bytes -= if is_long { traffic.work_memory_budget.long_call_bytes } else { traffic.work_memory_budget.short_call_bytes }
 }
@@ -322,7 +328,7 @@ pub fn Traffic.fd_to_evict(traffic: Traffic, now_ns: u64, has_unsent_bytes: i32 
     fd_of_first_to_go
 }
 
-priv fn Traffic.unbind_fd(mut traffic: Traffic, closed_fd: i32) {
+pub fn Traffic.unbind_fd(mut traffic: Traffic, closed_fd: i32) {
     let closed_conns: Vec<http.ConnId> = []
     traffic.fd_by_conn.for_each({ conn, fd => if fd == closed_fd { closed_conns.push(conn) } })
     for conn in closed_conns { let _ = traffic.fd_by_conn.remove(conn) }
@@ -449,6 +455,7 @@ pub layer ConnectionCloser(traffic_lock: std.sync.Mutex<Traffic>): http.Ticker n
     fn on_tick(_now_ms: u64) -> http.TickAction {
         let now_ns = std.sys.Clock.now()
         traffic_lock.with({ mut traffic => traffic.mark_overdue_work(now_ns) })
+        serve_talks(traffic_lock, now_ns)
         for slow_fd in traffic_lock.with({ mut traffic => traffic.mark_new_slow_readers(now_ns) }) {
             log_error("cut off a caller who reads the answer too slowly")
             cut_off(traffic_lock, slow_fd)
@@ -539,6 +546,13 @@ pub layer CallQueue(traffic_lock: std.sync.Mutex<Traffic>, workers: u64, meters:
 
 priv fn start_waiting_calls(traffic_lock: std.sync.Mutex<Traffic>, workers: u64, meters: Meters, call_paths: Vec<str>, reactor_id: u64, now_ns: u64) needs { http.WorkerLane, std.sys.Clock, std.sys.Stdio } {
     while http.WorkerLane.in_flight() < workers {
+        if traffic_lock.with({ mut traffic => traffic.start_next_talk_work(workers, now_ns) }) is .Some(meta) {
+            if http.WorkerLane.try_submit(reactor_id, meta.conn_id, meta, request_for_talk_work(), .Empty) is .Err(_) {
+                traffic_lock.with({ mut traffic => traffic.end_talk_work(meta.conn_id, .None, now_ns) })
+                return
+            }
+            continue
+        }
         let .Some(call) = traffic_lock.with({ mut traffic => traffic.start_next_call(workers, now_ns) }) else { return }
         let WaitingCall { conn, meta, request, body, kind } = move call
         let bytes = request.rx.len()

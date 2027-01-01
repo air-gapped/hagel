@@ -1,0 +1,18 @@
+namespace hagel
+
+test "sound that comes in pieces is resampled as the whole sound is" {
+    let sound = [(i.to_f32() * 0.05).sin() * 0.5 + (i.to_f32() * 0.9).sin() * 0.2 for i in 0..24_000u64]
+    let whole = resample_sound(sound, 24_000, 16_000, { => false })
+    for samples_at_once in [1u64, 2400, 7001] {
+        let stream = ResampledStream.new(24_000)
+        let pieces: Vec<f32> = []
+        let at = 0u64
+        while at < sound.len() {
+            let end = std.num.min(at + samples_at_once, sound.len())
+            pieces.append_copy(stream.take(sound[at..end]))
+            at = end
+        }
+        assert pieces.len() + 100 > whole.len() && pieces.len() <= whole.len()
+        for i in 0..pieces.len() { assert (pieces[i] - whole[i]).abs() < 0.000001 }
+    }
+}

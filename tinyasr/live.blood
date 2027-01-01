@@ -1,0 +1,80 @@
+// Changed from blood-stt, ears/model.blood (Apache-2.0), Copyright 2026 The blood-stt authors.
+namespace tinyasr.model
+
+priv const LOOK_AHEAD_FEATURE_FRAMES: u64 = 13
+priv const FRONT_ROWS_BEFORE: u64 = 3
+priv const FEATURE_FRAMES_BEFORE: u64 = 2 * FRONT_ROWS_BEFORE
+priv const FEATURE_HOP_SAMPLES: u64 = 160
+priv const FEATURE_EDGE_SAMPLES: u64 = 120
+priv const SAMPLES_BEFORE_FIRST_FEATURE: u64 = 280
+
+pub struct LiveTalk {
+    language: u64,
+    samples: Vec<f32>,
+    first_sample: u64,
+    features: Vec<f32>,
+    first_feature: u64,
+    features_made: u64,
+    chunks_heard: u64,
+    rows_heard: u64,
+    past: tinyasr.zap.EncoderPast,
+    zipformer_past: tinyasr.zip.EncoderPast,
+    memory: Memory,
+}
+
+pub fn Model.new_live_talk(model: Model, weights: [u8], language: u64) -> LiveTalk {
+    LiveTalk { language, samples: [], first_sample: 0, features: [], first_feature: 0, features_made: 0, chunks_heard: 0, rows_heard: 0, past: (match model.encoder { .Zapformer(encoder) => encoder.new_past(), .Zipformer(_) => tinyasr.zap.EncoderPast.none() }), zipformer_past: (match model.encoder { .Zipformer(encoder) => encoder.new_past(), .Zapformer(_) => tinyasr.zip.EncoderPast.none() }), memory: model.new_memory(weights, language) }
+}
+
+priv fn complete_feature_frames(samples: u64) -> u64 { if samples < SAMPLES_BEFORE_FIRST_FEATURE { 0 } else { (samples - SAMPLES_BEFORE_FIRST_FEATURE) / FEATURE_HOP_SAMPLES + 1 } }
+
+pub fn LiveTalk.hear(mut talk: LiveTalk, model: Model, weights: [u8], fbank: tinyasr.fbank.Fbank, positions: tinyasr.zap.PositionScores, sound: [f32]) -> Vec<Token> needs { std.tasks.Tasks } {
+    let bands = tinyasr.fbank.BANDS
+    tinyasr.num.append(mut talk.samples, sound)
+    let complete = complete_feature_frames(talk.first_sample + talk.samples.len())
+    if complete > talk.features_made {
+        talk.features.append_copy(fbank.frames(talk.samples, talk.first_sample, talk.features_made, complete))
+        talk.features_made = complete
+    }
+    let tokens: Vec<Token> = []
+    let chunk = positions.chunk
+    while 2 * (talk.rows_heard + chunk) + LOOK_AHEAD_FEATURE_FRAMES <= talk.features_made {
+        let first = std.u64.saturating_sub(2 * talk.rows_heard, FEATURE_FRAMES_BEFORE) - talk.first_feature
+        let features = talk.features[first * bands..(2 * (talk.rows_heard + chunk) + LOOK_AHEAD_FEATURE_FRAMES - talk.first_feature) * bands].to_vec()
+        tokens.append_copy(talk.hear_chunk(model, weights, positions, features))
+        talk.chunks_heard += 1
+        talk.rows_heard += chunk
+    }
+    let first_needed_feature = std.u64.saturating_sub(2 * talk.rows_heard, FEATURE_FRAMES_BEFORE)
+    if first_needed_feature > talk.first_feature {
+        talk.features.drop_front((first_needed_feature - talk.first_feature) * bands)
+        talk.first_feature = first_needed_feature
+    }
+    let first_needed_sample = std.u64.saturating_sub(talk.features_made * FEATURE_HOP_SAMPLES, FEATURE_EDGE_SAMPLES)
+    if first_needed_sample > talk.first_sample {
+        talk.samples.drop_front(first_needed_sample - talk.first_sample)
+        talk.first_sample = first_needed_sample
+    }
+    tokens
+}
+
+priv fn LiveTalk.hear_chunk(mut talk: LiveTalk, model: Model, weights: [u8], positions: tinyasr.zap.PositionScores, features: [f32]) -> Vec<Token> needs { std.tasks.Tasks } {
+    let language_vector = model.encoder_language[talk.language].to_floats(weights)
+    let front_rows_to_drop = if talk.chunks_heard == 0 { 0u64 } else { FRONT_ROWS_BEFORE }
+    let frames = features.len() / tinyasr.fbank.BANDS
+    let encoded = match model.encoder {
+        .Zipformer(encoder) => encoder.encode_step(weights, features, frames, front_rows_to_drop, language_vector, positions, mut talk.zipformer_past)
+        .Zapformer(encoder) => encoder.encode_step(weights, features, frames, front_rows_to_drop, language_vector, positions, mut talk.past)
+    }
+    let fresh = encoded.len() / model.joiner_encoder.inputs()
+    let tokens = model.greedy_search_from(weights, mut talk.memory, { => false }, encoded, fresh)
+    for index in 0..tokens.len() { tokens[index].frame += talk.rows_heard / positions.chunk * fresh }
+    tokens
+}
+
+pub fn Model.live_positions(model: Model, weights: [u8], chunk: u64, rows_before: u64) -> tinyasr.zap.PositionScores needs { std.tasks.Tasks } {
+    match model.encoder {
+        .Zapformer(encoder) => encoder.position_scores(weights, chunk, rows_before)
+        .Zipformer(encoder) => encoder.position_scores(weights, chunk, rows_before)
+    }
+}

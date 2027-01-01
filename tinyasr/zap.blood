@@ -1,4 +1,4 @@
-// Changed from blood-stt, ears/zap.blood (Apache-2.0).
+// Changed from blood-stt, ears/zap.blood, and TinyASR, train/zapformer_v10/zapformer.py (Apache-2.0).
 namespace tinyasr.zap
 
 @derive(Copy)
@@ -386,4 +386,184 @@ priv fn query_key_scores(queries_keys_positions: [f32], frames: u64, projected_w
     }
     tinyasr.num.scale(mut queries, 1.0 / query_width.to_f32().sqrt())
     tinyasr.linear.FloatMatrix.from_rows_at(queries_keys_positions, projected_width, queries_width + head_at, frames, query_width).apply_here(b"", queries, frames, [])
+}
+
+pub struct LayerPast {
+    keys: Vec<f32>,
+    values: Vec<f32>,
+    value_sum: Vec<f32>,
+    conv_rows: Vec<f32>,
+    conv_sum: Vec<f32>,
+    square_sum: f32,
+}
+
+pub struct EncoderPast {
+    stacks: Vec<Vec<LayerPast>>,
+    rows_seen: u64,
+}
+
+pub struct PositionScores {
+    stacks: Vec<Vec<Vec<f32>>>,
+    pub chunk: u64,
+    rows_before: u64,
+}
+
+pub fn EncoderPast.none() -> EncoderPast { EncoderPast { stacks: [], rows_seen: 0 } }
+pub fn PositionScores.from_stacks(move stacks: Vec<Vec<Vec<f32>>>, chunk: u64, rows_before: u64) -> PositionScores { PositionScores { stacks, chunk, rows_before } }
+
+pub fn Zapformer.new_past(zap: Zapformer) -> EncoderPast {
+    let stacks: Vec<Vec<LayerPast>> = []
+    for stack in zap.stacks {
+        let layers: Vec<LayerPast> = []
+        for layer in stack.layers {
+            let values_width = layer.attention.heads * layer.attention.value_width
+            let (channels, rows) = if layer.conv is .Some(conv) { (conv.channels, conv.kernel - 1) } else { (0u64, 0u64) }
+            layers.push(LayerPast {
+                keys: [],
+                values: [],
+                value_sum: Vec.filled<f32>(values_width, 0.0),
+                conv_rows: Vec.filled<f32>(rows * channels, 0.0),
+                conv_sum: Vec.filled<f32>(channels, 0.0),
+                square_sum: layer.norm.ballast_mean_square_sum,
+            })
+        }
+        stacks.push(move layers)
+    }
+    EncoderPast { stacks, rows_seen: 0 }
+}
+
+pub fn Zapformer.position_scores(zap: Zapformer, weights: [u8], chunk: u64, rows_before: u64) -> PositionScores needs { std.tasks.Tasks } {
+    let stacks: Vec<Vec<Vec<f32>>> = []
+    for stack in zap.stacks {
+        let reach = (chunk + rows_before) / stack.downsampling
+        let basis = relative_position_basis(reach)
+        let layers: Vec<Vec<f32>> = []
+        for layer in stack.layers {
+            layers.push(tinyasr.linear.FloatMatrix.from_rows(basis, 2 * reach - 1, 2 * FREQUENCIES).apply_here(b"", layer.attention.relative_position_weights.to_floats(weights), layer.attention.heads * layer.attention.position_width, []))
+        }
+        stacks.push(move layers)
+    }
+    PositionScores { stacks, chunk, rows_before }
+}
+
+priv fn add_lasting_mean(mut target: [f32], rows: [f32], mean_weights: [f32], mut sum: [f32], rows_seen: u64) {
+    let width = mean_weights.len()
+    for row in 0..rows.len() / width {
+        hagel.add_to(mut sum, rows[row * width..(row + 1) * width])
+        let per_frame: f32 = 1.0 / (rows_seen + row + 1).to_f32()
+        for channel in 0..width { target[row * width + channel] += sum[channel] * per_frame * mean_weights[channel] }
+    }
+}
+
+priv fn drop_all_but_last(mut rows: Vec<f32>, kept: u64) { if rows.len() > kept { rows.drop_front(rows.len() - kept) } }
+
+priv fn Attention.add_step(attention: Attention, weights: [u8], before: [f32], mut rows: [f32], frames: u64, position_scores: [f32], reach: u64, rows_before: u64, rows_seen: u64, mut past: LayerPast) needs { std.tasks.Tasks } {
+    let width = rows.len() / frames
+    let heads = attention.heads
+    let query_width = attention.query_width
+    let position_width = attention.position_width
+    let queries_width = heads * query_width
+    let values_width = heads * attention.value_width
+    let projected_width = 2 * queries_width + heads * position_width
+    let normalized = before.to_vec()
+    attention.queries_keys_positions_norm.apply(mut normalized, width)
+    let projected = attention.queries_keys_positions.apply_parallel(weights, normalized, frames)
+    let values_and_gates = attention.values_and_gates.apply_parallel(weights, rows, frames)
+    let values = Vec.with_capacity<f32>(frames * values_width)
+    let output_gates = Vec.with_capacity<f32>(frames * values_width)
+    for frame in 0..frames {
+        tinyasr.num.append(mut past.keys, projected[frame * projected_width + queries_width..frame * projected_width + 2 * queries_width])
+        tinyasr.num.append(mut values, values_and_gates[(3 * frame + 1) * values_width..(3 * frame + 2) * values_width])
+        tinyasr.num.append(mut output_gates, values_and_gates[(3 * frame + 2) * values_width..(3 * frame + 3) * values_width])
+    }
+    tinyasr.num.sigmoid_each(mut values)
+    tinyasr.num.sigmoid_each(mut output_gates)
+    for frame in 0..frames { tinyasr.num.multiply_each(mut values[frame * values_width..(frame + 1) * values_width], values_and_gates[3 * frame * values_width..(3 * frame + 1) * values_width]) }
+    tinyasr.num.append(mut past.values, values)
+    let key_rows = past.keys.len() / queries_width
+    let distances = 2 * reach - 1
+    let mixed = Vec.filled<f32>(frames * values_width, 0.0)
+    let head_out = Vec.filled<f32>(frames * attention.value_width, 0.0)
+    for head in 0..heads {
+        let queries = Vec.with_capacity<f32>(frames * query_width)
+        for frame in 0..frames { tinyasr.num.append(mut queries, projected[frame * projected_width + head * query_width..frame * projected_width + (head + 1) * query_width]) }
+        tinyasr.num.scale(mut queries, 1.0 / query_width.to_f32().sqrt())
+        let scores = tinyasr.linear.FloatMatrix.from_rows_at(past.keys, queries_width, head * query_width, key_rows, query_width).apply_here(b"", queries, frames, [])
+        for frame in 0..frames {
+            for channel in 0..position_width {
+                let first_distance = (head * position_width + channel) * distances + reach - 1 - (key_rows - frames + frame)
+                tinyasr.num.add_scaled(mut scores[frame * key_rows..(frame + 1) * key_rows], projected[frame * projected_width + 2 * queries_width + head * position_width + channel], position_scores[first_distance..first_distance + key_rows])
+            }
+            tinyasr.num.softmax(mut scores[frame * key_rows..(frame + 1) * key_rows])
+        }
+        tinyasr.linear.FloatMatrix.from_cols_at(past.values, values_width, head * attention.value_width, key_rows, attention.value_width).apply_into(b"", scores, frames, [], mut head_out)
+        for frame in 0..frames { hagel.copy_to(mut mixed[frame * values_width + head * attention.value_width..frame * values_width + (head + 1) * attention.value_width], head_out[frame * attention.value_width..(frame + 1) * attention.value_width]) }
+    }
+    add_lasting_mean(mut mixed, values, attention.mean_weights.to_floats(weights), mut past.value_sum, rows_seen)
+    tinyasr.num.multiply_each(mut mixed, output_gates)
+    hagel.add_to(mut rows, attention.output.apply_parallel(weights, mixed, frames))
+    drop_all_but_last(mut past.keys, rows_before * queries_width)
+    drop_all_but_last(mut past.values, rows_before * values_width)
+}
+
+priv fn Conv.add_step(conv: Conv, weights: [u8], mut rows: [f32], frames: u64, rows_seen: u64, mut past: LayerPast) needs { std.tasks.Tasks } {
+    let channels = conv.channels
+    let kernel = conv.kernel
+    let louder = rows.to_vec()
+    tinyasr.num.scale(mut louder, CONV_INPUT_SCALE)
+    let projected = conv.input.apply_parallel(weights, louder, frames)
+    let gates = Vec.with_capacity<f32>(frames * channels)
+    for frame in 0..frames {
+        tinyasr.num.append(mut past.conv_rows, projected[2 * frame * channels..(2 * frame + 1) * channels])
+        tinyasr.num.append(mut gates, projected[(2 * frame + 1) * channels..(2 * frame + 2) * channels])
+    }
+    let mixed = Vec.filled<f32>(frames * channels, 0.0)
+    for frame in 0..frames { tinyasr.zip.add_tap_sums(mut mixed[frame * channels..(frame + 1) * channels], conv.depthwise_weights.as_bytes(weights), past.conv_rows[frame * channels..(frame + kernel) * channels], kernel) }
+    add_lasting_mean(mut mixed, past.conv_rows[(kernel - 1) * channels..(kernel - 1 + frames) * channels], conv.mean_weights.to_floats(weights), mut past.conv_sum, rows_seen)
+    tinyasr.num.sigmoid_each(mut gates)
+    tinyasr.num.multiply_each(mut mixed, gates)
+    tinyasr.num.silu(mut mixed)
+    hagel.add_to(mut rows, conv.output.apply_here(weights, mixed, frames))
+    drop_all_but_last(mut past.conv_rows, (kernel - 1) * channels)
+}
+
+priv fn Layer.step(layer: Layer, weights: [u8], mut rows: [f32], frames: u64, position_scores: [f32], reach: u64, rows_before: u64, rows_seen: u64, mut past: LayerPast) needs { std.tasks.Tasks } {
+    let width = rows.len() / frames
+    let before = rows.to_vec()
+    layer.feed_forward1.add_to(weights, mut rows, frames)
+    layer.attention.add_step(weights, before, mut rows, frames, position_scores, reach, rows_before, rows_seen, mut past)
+    if layer.conv is .Some(conv) { conv.add_step(weights, mut rows, frames, rows_seen, mut past) }
+    if layer.feed_forward2 is .Some(feed_forward) { feed_forward.add_to(weights, mut rows, frames) }
+    for i in 0..rows.len() { rows[i] = before[i] + LAYER_CHANGE_SHARE * (rows[i] - before[i]) }
+    let per_channel: f32 = 1.0 / width.to_f32()
+    for row in 0..frames {
+        past.square_sum += tinyasr.num.squared_distance(rows[row * width..(row + 1) * width]) * per_channel
+        let all_frames = layer.norm.ballast_frames + (rows_seen + row + 1).to_f32()
+        tinyasr.num.scale(mut rows[row * width..(row + 1) * width], layer.norm.scale * (all_frames / past.square_sum.max(SMALLEST_SQUARE)).sqrt() + layer.norm.gain_offset)
+    }
+    hagel.clamp_all(mut rows, -LARGEST_ACTIVATION, LARGEST_ACTIVATION)
+}
+
+pub fn Zapformer.encode_step(zap: Zapformer, weights: [u8], features: [f32], frames: u64, front_rows_to_drop: u64, language: [f32], positions: PositionScores, mut past: EncoderPast) -> Vec<f32> needs { std.tasks.Tasks } {
+    let width = zap.width
+    let (front_rows, _) = zap.front_end.run_front_end(weights, { => false }, features, frames)
+    let rows = front_rows[front_rows_to_drop * width..(front_rows_to_drop + positions.chunk) * width].to_vec()
+    tinyasr.num.scale(mut rows, FRONT_SCALE)
+    tinyasr.model.add_to_each_row(mut rows, language)
+    for index in 0..zap.stacks.len() {
+        let downsampling = zap.stacks[index].downsampling
+        let inner_frames = positions.chunk / downsampling
+        let inside = zap.stacks[index].input.apply_parallel(weights, rows, inner_frames)
+        let sum = inside.clone()
+        tinyasr.num.scale(mut sum, zap.stacks[index].residual_scales[0])
+        tinyasr.num.scale(mut inside, zap.stacks[index].input_scale)
+        for layer in 0..zap.stacks[index].layers.len() {
+            zap.stacks[index].layers[layer].step(weights, mut inside, inner_frames, positions.stacks[index][layer], (positions.chunk + positions.rows_before) / downsampling, positions.rows_before / downsampling, past.rows_seen / downsampling, mut past.stacks[index][layer])
+            tinyasr.num.add_scaled(mut sum, zap.stacks[index].residual_scales[layer + 1], inside)
+        }
+        hagel.add_to(mut rows, zap.stacks[index].output.apply_parallel(weights, sum, inner_frames))
+    }
+    past.rows_seen += positions.chunk
+    zap.norm.apply(mut rows, zap.output_width())
+    rows
 }

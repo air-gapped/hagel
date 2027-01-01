@@ -105,3 +105,34 @@ priv fn resample_sound(samples: [f32], rate: u32, length: u64, should_stop: () -
     }
     resampled
 }
+
+pub struct ResampledStream { rate: u32, radius: u64, phases: u64, weights: Vec<f32>, input: Vec<f32> = [], first_input: u64 = 0, samples_made: u64 = 0 }
+
+pub fn ResampledStream.new(rate: u32) -> ResampledStream {
+    let scale = resample_scale(rate)
+    let radius = resample_radius(scale)
+    let phases = phases_before_repeat(rate)
+    ResampledStream { rate, radius, phases, weights: resample_weights(scale, radius, phases, phases) }
+}
+
+pub fn ResampledStream.take(mut stream: ResampledStream, sound: [f32]) -> Vec<f32> {
+    stream.input.append_copy(sound.to_vec())
+    let output_rate = SOUND_RATE.to_u64()
+    let width = 2 * stream.radius + 2
+    let resampled: Vec<f32> = []
+    loop {
+        let position = stream.samples_made * stream.rate.to_u64()
+        let center = position / output_rate
+        let taps_before = std.num.min(center, stream.radius)
+        let first_tap = center - taps_before - stream.first_input
+        let tap_count = width - (stream.radius - taps_before)
+        if first_tap + tap_count > stream.input.len() {
+            stream.input.drop_front(first_tap)
+            stream.first_input += first_tap
+            return resampled
+        }
+        let row = position % output_rate * stream.phases / output_rate * width + stream.radius - taps_before
+        resampled.push(dot(stream.input[first_tap..first_tap + tap_count], stream.weights[row..row + tap_count]))
+        stream.samples_made += 1
+    }
+}

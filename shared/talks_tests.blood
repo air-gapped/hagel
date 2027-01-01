@@ -1,0 +1,337 @@
+namespace hagel
+
+priv layer EchoTalk(gate: std.sync.Channel<u8>, ended: std.sync.Channel<u8>): CallHandler needs { std.sys.Clock } {
+    fn answer(_model: [u8], path: str, _request: http.Request, call: Call, mut _notes: CallNotes) -> CallAnswer fails { Refusal } {
+        if path != TALK_PATH {
+            let _ = ended.send(2)
+            let _ = gate.recv() ?? 0
+            return CallAnswer { body: "" }
+        }
+        let messages = call.take_talk_messages()
+        for i in 0..messages.len() {
+            let text = messages.at(i)
+            match text {
+                "fail" => fail Refusal.new("broke halfway", "", 500)
+                "wait" => { let _ = gate.recv() ?? 0 }
+                "flood" => for _ in 0..300 {
+                    if call.should_stop() { break }
+                    call.send_to_talk("a".repeat(100_000))
+                    queue_test_pause()
+                }
+                _ => call.send_to_talk("heard ${text.len()} ${text[..std.num.min(text.len(), 20)]}")
+            }
+        }
+        if call.should_stop() { let _ = ended.send(1) }
+        CallAnswer { body: "" }
+    }
+}
+
+priv fn talk_head() -> str { "GET /v1/realtime HTTP/1.1\r\nHost: local\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ${std.enc.base64_str(std.bytes.of_str("the sample nonce"), .Standard)}\r\n\r\n" }
+priv const TALK_IS_OPEN: str = "Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+
+priv fn readable(bytes: [u8]) -> str {
+    let text = std.bytes.Bytes.new()
+    for byte in bytes { text.push_byte(if byte < 128 { byte } else { '?' }) }
+    text.to_str() ?? ""
+}
+
+priv fn hears(caller: std.os.Fd, mut received: std.bytes.Bytes, words: str) -> bool needs { std.sys.Net, std.sys.Clock } {
+    for _ in 0..500 {
+        if readable(received.view_of()).contains(words) { return true }
+        let _ = std.sys.Net.recv_upto(caller, mut received, 65_536) ?? 0
+        queue_test_pause()
+    }
+    false
+}
+
+priv fn send_head(port: u16, head: str) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    let caller = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+    errdefer std.sys.Net.close_quiet(move caller)
+    std.sys.Net.send(caller, std.bytes.of_str(head))?
+    std.sys.Net.set_nonblocking(caller, true)?
+    caller
+}
+
+priv fn say(caller: std.os.Fd, text: str) needs { std.sys.Net } fails { std.sys.IoError } {
+    let frame = std.bytes.Bytes.new()
+    http.ws_encode_frame_into(mut frame, true, http.WS_OPCODE_TEXT, std.bytes.of_str(text), .Some([1u8, 2, 3, 4]))
+    std.sys.Net.send(caller, frame.view_of())?
+}
+
+priv const MAX_TEST_TALKS: u64 = 2
+
+priv fn take_the_last_place_and_leave(port: u16) -> Vec<str> needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let failures: Vec<str> = []
+    let received = std.bytes.Bytes.new()
+    let leaving = send_head(port, talk_head())?
+    defer std.sys.Net.close_quiet(move leaving)
+    if !hears(leaving, mut received, TALK_IS_OPEN) { failures.push("no place for the one who leaves") }
+    received.clear()
+    let one_too_many = send_head(port, talk_head())?
+    defer std.sys.Net.close_quiet(move one_too_many)
+    if !hears(one_too_many, mut received, "HTTP/1.1 503 ") || !hears(one_too_many, mut received, "Retry-After: ") { failures.push("one talk too many: ${readable(received.view_of())}") }
+    failures
+}
+
+priv fn talk_in_every_way(handle: http.ServerHandle, traffic_lock: std.sync.Mutex<Traffic>, gate: std.sync.Channel<u8>, ended: std.sync.Channel<u8>) -> Vec<str> needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    defer handle.shutdown()
+    defer gate.close()
+    defer ended.close()
+    let failures: Vec<str> = []
+    let received = std.bytes.Bytes.new()
+
+    let without_upgrade = send_head(handle.port(), "GET /v1/realtime HTTP/1.1\r\nHost: local\r\n\r\n")?
+    defer std.sys.Net.close_quiet(move without_upgrade)
+    if !hears(without_upgrade, mut received, "HTTP/1.1 426 ") { failures.push("a plain GET is not told to upgrade") }
+
+    received.clear()
+    let first = send_head(handle.port(), talk_head())?
+    defer std.sys.Net.close_quiet(move first)
+    if !hears(first, mut received, TALK_IS_OPEN) { failures.push("the talk does not open") }
+    say(first, "hello")?
+    if !hears(first, mut received, "heard 5 hello") { failures.push("no event back") }
+
+    for (words, answer) in [("fail", "broke halfway"), ("a".repeat(1_100_000), "a message may hold")] {
+        received.clear()
+        let caller = send_head(handle.port(), talk_head())?
+        defer std.sys.Net.close_quiet(move caller)
+        if !hears(caller, mut received, TALK_IS_OPEN) { failures.push("no place after a talk that ended") }
+        say(caller, words) ?? ()
+        if !hears(caller, mut received, answer) { failures.push("the error is not told: $answer") }
+        let _ = ended.recv() ?? 0
+    }
+
+    failures.append_move(take_the_last_place_and_leave(handle.port())?)
+    if (ended.recv() ?? 0) != 1 { failures.push("the program is not told of a hang-up") }
+
+    received.clear()
+    let slow = send_head(handle.port(), talk_head())?
+    defer std.sys.Net.close_quiet(move slow)
+    if !hears(slow, mut received, TALK_IS_OPEN) { failures.push("no place after a hang-up") }
+    say(slow, "flood")?
+    if (ended.recv() ?? 0) != 1 { failures.push("a caller who reads nothing fills the memory") }
+
+    say(first, "wait")?
+    let sound = "b".repeat(100_000)
+    let fits = true
+    for _ in 0..200 { if fits { try { say(first, sound)? } catch { std.sys.IoError { .. } => fits = false } } }
+    let waiting_bytes = 0u64
+    for _ in 0..500 {
+        if waiting_bytes >= 600_000 { break }
+        queue_test_pause()
+        waiting_bytes = traffic_lock.with({ mut traffic => traffic.talks.fold(0u64, { sum, talk => sum + talk.message_bytes }) })
+    }
+    if waiting_bytes < 600_000 || waiting_bytes > 1_000_000 { failures.push("$waiting_bytes bytes wait for a caller who sends too fast") }
+    received.clear()
+    let scraper = send_head(handle.port(), "GET /metrics HTTP/1.1\r\nHost: local\r\n\r\n")?
+    defer std.sys.Net.close_quiet(move scraper)
+    if !hears(scraper, mut received, "\nhagel_requests_waiting 0\n") { failures.push("the work of a talk counts as waiting") }
+    let _ = gate.send(1)
+    received.clear()
+    if !hears(first, mut received, "heard 100000 bbb") { failures.push("the sound that waited is lost") }
+
+    let ordinary = send_head(handle.port(), "POST /call HTTP/1.1\r\nHost: local\r\nContent-Length: 1\r\n\r\n1")?
+    defer std.sys.Net.close_quiet(move ordinary)
+    while (ended.recv() ?? 2) != 2 {}
+    handle.shutdown()
+    if !hears(first, mut received, "the server is stopping") { failures.push("a stop is not told while an ordinary call is at work") }
+    let _ = gate.send(1)
+    failures
+}
+
+@timeout(ms: 60000)
+test "a talk opens, is refused, fails, hangs up, floods and is stopped, and each time the caller or the program is told" {
+    provide { std.sys.Host, std.os.Libc, LingerOption, std.tasks.PoolTasks } { provide { std.sys.Stdio.Capture, std.sys.Signals.Test, http.SseHub.None, http.PipeLane.None, EveryCallIsShort } {
+        let second = 1_000_000_000u64
+        let limits = Limits {
+            max_body_bytes: 1, max_all_calls_bytes: 640_000, small_call_extra_bytes: 0, max_all_answers_bytes: 2 * RESERVED_BYTES,
+            call_stall_timeout_ms: 5000, call_arrival_timeout_ms: 20_000, answer_read_timeout_ns: second, answer_stall_timeout_ns: second,
+            max_short_call_wait_ns: 20 * second, max_long_call_wait_ns: second, max_media_call_wait_ns: second,
+            queue_places: 4, short_call_extra_places: 4, max_connections: 16, refused_caller_keep_open_ns: second
+        }
+        let config = queue_test_config(limits)
+        config.max_talks = MAX_TEST_TALKS
+        config.drain_ms = 20_000
+        let pool = open_worker_pool(2, config)?
+        defer pool.release()
+        let meters = Meters.new(2, config)?
+        defer Meters.close(move meters)
+        let traffic_lock = std.sync.Mutex.new(Traffic { limits: limits.clone() })
+        defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
+        let free = std.sync.Mutex.new(Vec.new_linear<std.ReadMap>())
+        defer close_maps(std.sync.Mutex.into_inner(move free))
+        let gate = std.sync.Channel.new<u8>(1)
+        defer gate.release()
+        let ended = std.sync.Channel.new<u8>(16)
+        defer ended.release()
+        let signals = std.sys.Signals.open([.Term])?
+        defer signals.close() ?? ()
+        let (server, handle) = http.BoundServer.bind(http_server_config(limits, http.LOOPBACK, 0, config.drain_ms))?
+        defer handle.release()
+        scope {
+            let caller = fork { try talk_in_every_way(handle, traffic_lock, gate, ended) }
+            let served = provide { EchoTalk(gate, ended) } {
+                try { run_server(move server, signals, pool, free, 0, 0, config, meters, traffic_lock, 2)?; true } catch {
+                    _ => { std.sys.Stdio.eprintln("the server failed"); false }
+                }
+            }
+            let failures = std.tasks.Task.join_ok(move caller)?
+            assert served
+            assert std.text.join(failures, "; ") == ""
+            let refused_talks = std.sys.Stdio.Capture.stdout_text()?.lines().filter({ line => line.contains("\"method\":\"GET\",\"path\":\"/v1/realtime\"") })
+            assert refused_talks.len() == 2
+            assert refused_talks[0].contains("\"status\":426,") && refused_talks[0].contains("\"error\":\"/v1/realtime takes only WebSocket, version 13\"")
+            assert refused_talks[1].contains("\"status\":503,") && refused_talks[1].contains("\"limit\":\"max_talks\",\"error\":\"no room for one more talk: try again in a second\"")
+        }
+    } }
+}
+
+test "a talk ends when it falls behind, is silent, never opens or lasts too long" {
+    let second = 1_000_000_000u64
+    let conn = http.ConnId { slot: 1, gen: 1 }
+    for (seconds, fd, waits_from, last_message, reason) in [
+        (11u64, 5i32, 0u64, 0u64, "the server cannot keep up with this talk: open a new one in a while"),
+        (61, 5, 61, 0, "nothing was sent for 60 seconds"),
+        (3601, 5, 3601, 3601, "a talk may last 60 minutes: open a new one"),
+        (3600, 5, 3600, 3600, "")
+    ] {
+        let messages = if waits_from < seconds { messages_of(["sound"]) } else { TalkMessages {} }
+        let talk = Talk { conn, request_id: 1, began_ns: 0, fd, messages, oldest_message_ns: waits_from * second, last_message_ns: last_message * second }
+        talk.end_if_past_a_limit(seconds * second)
+        assert talk.end_reason == reason
+        assert talk.has_ended() == (reason != "")
+    }
+    let never_opened = Talk { conn, request_id: 1, began_ns: 0, last_message_ns: 0 }
+    never_opened.end_if_past_a_limit(11 * second)
+    assert never_opened.is_gone
+}
+
+layer CallerWithoutEnd(frame: std.bytes.Bytes, reads: std.sync.Mutex<u64>): std.sys.Net needs { std.sys.Net } {
+    fn recv_upto(_fd: std.os.Fd, mut into: std.bytes.Bytes, max_bytes: u64) -> u64 fails { std.sys.IoError } {
+        let read_count = reads.with({ mut count => count += 1; count })
+        if read_count > 100 { return 0 }
+        for _ in 0..max_bytes / frame.len() { into.push_bytes(frame.view_of()) }
+        max_bytes / frame.len() * frame.len()
+    }
+    ..
+}
+
+priv fn reads_in_one_turn(mut talk: Talk, frame: std.bytes.Bytes, reads: std.sync.Mutex<u64>) -> u64 needs { std.sys.Net, std.os.Libc } {
+    provide { CallerWithoutEnd(frame, reads) } { talk.receive(1) }
+    reads.with({ mut count => count })
+}
+
+test "the reading of one caller ends whatever comes, and messages without words fill the room too" {
+    provide { std.sys.Host, std.os.Libc } {
+        for (opcode, is_last_part) in [(http.WS_OPCODE_TEXT, true), (http.WS_OPCODE_CONTINUATION, false), (http.WS_OPCODE_PING, true)] {
+            let frame = std.bytes.Bytes.new()
+            http.ws_encode_frame_into(mut frame, is_last_part, opcode, [], .Some([1u8, 2, 3, 4]))
+            let reads = std.sync.Mutex.new(0u64)
+            let talk = Talk { conn: http.ConnId { slot: 1, gen: 1 }, request_id: 1, began_ns: 0, fd: 1_000_000, last_message_ns: 0, is_message_in_parts: opcode == http.WS_OPCODE_CONTINUATION }
+            assert reads_in_one_turn(mut talk, frame, reads) <= 4
+            for _ in 0..20 { let _ = reads_in_one_turn(mut talk, frame, reads) }
+            assert !talk.is_gone && talk.messages.len() < 25_000
+            let _ = std.sync.Mutex.into_inner(move reads)
+        }
+    }
+}
+
+layer CountedCloses(closed: std.sync.Mutex<u64>): std.sys.Net needs { std.sys.Net } {
+    fn close(move fd: std.os.Fd) fails { std.sys.IoError } {
+        let _ = std.os.into_raw(move fd)
+        closed.with({ mut count => count += 1 })
+    }
+    ..
+}
+
+priv fn closes_when_a_talk_is_removed(mut traffic: Traffic, closed: std.sync.Mutex<u64>) -> u64 needs { std.sys.Net, std.os.Libc } {
+    provide { CountedCloses(closed) } { let _ = traffic.remove_talk_and_close_its_socket(http.ConnId { slot: 1, gen: 1 }) }
+    closed.with({ mut count => count })
+}
+
+test "a talk leaves the list with its socket closed, once, and one that never opened closes nothing" {
+    let limits = Limits {
+        max_body_bytes: 1, max_all_calls_bytes: 64_000, small_call_extra_bytes: 0, max_all_answers_bytes: 4096,
+        call_stall_timeout_ms: 1, call_arrival_timeout_ms: 1, answer_read_timeout_ns: 1, answer_stall_timeout_ns: 1,
+        max_short_call_wait_ns: 1, max_long_call_wait_ns: 1, max_media_call_wait_ns: 1,
+        queue_places: 1, short_call_extra_places: 1, max_connections: 1, refused_caller_keep_open_ns: 1
+    }
+    provide { std.sys.Host, std.os.Libc } {
+        for (fd, closes) in [(1_000_000i32, 1u64), (-1i32, 0u64)] {
+            let traffic = traffic_with_a_test_talk(limits)
+            traffic.talks[0].fd = fd
+            let closed = std.sync.Mutex.new(0u64)
+            assert closes_when_a_talk_is_removed(mut traffic, closed) == closes && traffic.talks.is_empty()
+            assert closes_when_a_talk_is_removed(mut traffic, closed) == closes
+            let _ = std.sync.Mutex.into_inner(move closed)
+        }
+    }
+}
+
+priv fn messages_of(texts: [str]) -> TalkMessages {
+    let messages = TalkMessages {}
+    for text in texts { messages.push(text) }
+    messages
+}
+
+priv fn resident_kilobytes() -> u64 needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    for line in std.sys.Fs.read_text("/proc/self/status")?.lines() { if line.starts_with("RssAnon:") { return std.num.parse_u64(line[8..].trim().split(" ")[0])? } }
+    0
+}
+
+priv fn hand_over_full_backlogs(turns: u64) needs { std.tasks.Tasks } {
+    let backlogs: std.sync.Channel<TalkMessages> = std.sync.Channel.new(1)
+    let next_is_made: std.sync.Channel<u8> = std.sync.Channel.new(1)
+    let freed_messages: std.sync.Channel<u64> = std.sync.Channel.new(1)
+    scope {
+        let worker = fork { for _ in 0..turns {
+            let message_count = {
+                let backlog = backlogs.recv() ?? TalkMessages {}
+                let _ = next_is_made.recv() ?? 0
+                backlog.len()
+            }
+            let _ = freed_messages.send(message_count)
+        } }
+        let next = TalkMessages {}
+        for turn in 0..turns {
+            let _ = backlogs.send(std.mem.replace(mut next, TalkMessages {}))
+            for i in 0..10_000u64 { next.push("{\"type\":\"input_audio_buffer.append\",\"$turn\":$i}") }
+            let _ = next_is_made.send(1)
+            let _ = freed_messages.recv() ?? 0
+        }
+        std.tasks.Task.join_ok<()>(move worker)
+    }
+    std.sync.Channel.release(move backlogs)
+    std.sync.Channel.release(move next_is_made)
+    std.sync.Channel.release(move freed_messages)
+}
+
+test "full backlogs handed to another thread leave no memory behind" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        hand_over_full_backlogs(20)
+        let after_one_round = resident_kilobytes()?
+        hand_over_full_backlogs(60)
+        assert resident_kilobytes()? < after_one_round + 1_000
+    }
+}
+
+test "a new talk is refused while sound waits for a worker, not while its own talk is at work" {
+    let second = 1_000_000_000u64
+    let limits = Limits {
+        max_body_bytes: 1, max_all_calls_bytes: 64_000, small_call_extra_bytes: 0, max_all_answers_bytes: 4096,
+        call_stall_timeout_ms: 1, call_arrival_timeout_ms: 1, answer_read_timeout_ns: 1, answer_stall_timeout_ns: 1,
+        max_short_call_wait_ns: 1, max_long_call_wait_ns: 1, max_media_call_wait_ns: 1,
+        queue_places: 1, short_call_extra_places: 1, max_connections: 1, refused_caller_keep_open_ns: 1
+    }
+    for is_at_work in [false, true] {
+        let talk = Talk { conn: http.ConnId { slot: 1, gen: 1 }, request_id: 1, began_ns: 0, fd: 5, messages: messages_of(["sound"]), last_message_ns: 0, is_at_work }
+        let traffic = Traffic { limits: limits.clone(), max_talks: 2, talks: [talk] }
+        assert traffic.has_room_for_one_more_talk(2 * second) == is_at_work
+    }
+}
+
+pub fn traffic_with_a_test_talk(limits: Limits) -> Traffic {
+    Traffic { limits: limits.clone(), max_talks: 1, talks: [Talk { conn: http.ConnId { slot: 1, gen: 1 }, request_id: 1, began_ns: 0, last_message_ns: 0 }] }
+}
+
+pub fn text_sent_to_the_test_talk(traffic: Traffic) -> str { readable(traffic.talks[0].unsent.view_of()) }

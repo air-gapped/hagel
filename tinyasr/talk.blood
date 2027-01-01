@@ -1,0 +1,420 @@
+namespace tinyasr
+
+pub const TALK_SOUND_RATE: u32 = 24_000
+priv const LIVE_STEP_ROWS: u64 = 32
+priv const LIVE_ROWS_BEFORE: u64 = 128
+priv const MIN_END_SILENCE_MS: u64 = 1600
+priv const MAX_END_SILENCE_MS: u64 = MAX_SENTENCE_SAMPLES / SAMPLES_PER_MS
+priv const MAX_PREFIX_PADDING_MS: u64 = 900
+priv const MAX_SENTENCE_SAMPLES: u64 = 15 * SAMPLES_PER_SECOND
+priv const CHUNKS_KEPT_BEFORE_VOICE: u64 = 31
+priv const WORDS_AFTER_A_MARK: u64 = 2
+priv const MAX_TIMES_HEARD_AGAIN: u64 = 3
+priv const QUIET_HEARD_AFTER_VOICE_MS: u64 = 500
+priv const VOICED_CHUNKS_TO_FIND_LANGUAGE: u64 = 62
+priv const MAX_SAMPLES_WITHOUT_VOICE: u64 = 300 * SAMPLES_PER_SECOND
+priv const SAMPLES_PER_MS: u64 = SAMPLES_PER_SECOND / 1000
+
+@derive(Copy)
+priv struct TurnDetection { prefix_padding_ms: u64 = 300, silence_ms: u64 = MIN_END_SILENCE_MS }
+
+pub struct TalkSettings { languages: Vec<str> = [], keywords: Vec<str> = [], turn_detection: Option<TurnDetection> = .Some(TurnDetection {}) }
+
+priv struct Sentence {
+    first_sample: u64 = 0
+    samples: Vec<f32> = []
+    chances: Vec<f32> = []
+    item_id: str = ""
+    language_code: str = ""
+    live: Option<tinyasr.model.LiveTalk> = .None
+    samples_heard_live: u64 = 0
+    live_tokens: Vec<tinyasr.model.Token> = []
+    has_live_words: bool = false
+    words_when_mark_fell: u64 = 0
+}
+
+pub struct TalkState {
+    pub request_id: u64
+    settings: TalkSettings = TalkSettings {}
+    language_code: str = ""
+    resampled: hagel.ResampledStream = hagel.ResampledStream.new(TALK_SOUND_RATE)
+    detector: tinyasr.vad.State = tinyasr.vad.State.new()
+    samples_not_judged: Vec<f32> = []
+    is_speaking: bool = false
+    last_voice_end: u64 = 0
+    heard_again_until: u64 = 0
+    open_voice: Sentence = Sentence {}
+    sentence: Sentence = Sentence {}
+    positions: Option<tinyasr.zap.PositionScores> = .None
+    positions_language: str = ""
+    events_sent: u64 = 0
+    items: u64 = 0
+    previous_item_id: Option<str> = .None
+    is_mid_sentence: bool = false
+}
+
+@derive(Copy)
+priv enum SentenceEnd { Mark, Silence, Length, Commit }
+
+@derive(Copy)
+pub struct TalkEar { engine: view Engine, vad: view tinyasr.vad.Vad, guesser: view LanguageGuesser, codes: view Vec<str>, call: hagel.Call }
+
+priv fn milliseconds(samples: u64) -> u64 { samples / SAMPLES_PER_MS }
+
+priv fn Sentence.end_sample(sentence: Sentence) -> u64 { sentence.first_sample + sentence.samples.len() }
+
+priv fn TalkState.next_event_id(mut state: TalkState) -> str {
+    state.events_sent += 1
+    "event_${state.events_sent}"
+}
+
+priv fn TalkState.send(mut state: TalkState, call: hagel.Call, type: str, comma_led_fields: str) {
+    let event_id = state.next_event_id()
+    call.send_to_talk("{\"type\":\"$type\",\"event_id\":\"$event_id\"$comma_led_fields}")
+}
+
+priv fn TalkState.send_error(mut state: TalkState, call: hagel.Call, refusal: hagel.Refusal, code: str, caller_event_id: Option<str>) {
+    let event_id = state.next_event_id()
+    call.send_to_talk(hagel.talk_error_event(refusal, code, event_id, caller_event_id))
+}
+
+priv fn TalkState.send_session(mut state: TalkState, ear: TalkEar, type: str) {
+    let turn_detection = if state.settings.turn_detection is .Some(turns) {
+        "{\"type\":\"server_vad\",\"threshold\":${voice_thresholds(ear.engine, state.language_code).0},\"prefix_padding_ms\":${turns.prefix_padding_ms},\"silence_duration_ms\":${turns.silence_ms}}"
+    } else { "null" }
+    let languages = if state.settings.languages.is_empty() { "null" } else { std.json.encode(state.settings.languages.clone()) }
+    let keywords = if state.settings.keywords.is_empty() { "null" } else { std.json.encode(state.settings.keywords.clone()) }
+    state.send(ear.call, type, ",\"session\":{\"type\":\"transcription\",\"object\":\"realtime.transcription_session\",\"id\":\"sess_${state.request_id}\",\"audio\":{\"input\":{\"format\":{\"type\":\"audio/pcm\",\"rate\":$TALK_SOUND_RATE},\"noise_reduction\":null,\"transcription\":{\"model\":\"$MODEL_NAME\",\"languages\":$languages,\"keywords\":$keywords},\"turn_detection\":$turn_detection}},\"include\":null}")
+}
+
+priv fn refuse_unless_empty(value: Option<view std.json.Value>, name: str) fails { hagel.Refusal } {
+    if value is .Some(given) && !given.is_null() && given.len() > 0 || value is .Some(number) && number.is_number() { fail hagel.Refusal.new("$name is not supported", name) }
+}
+
+pub fn TalkSettings.with_changes(settings: TalkSettings, session: std.json.Value, codes: Vec<str>) -> TalkSettings fails { hagel.Refusal } {
+    let changed = settings.clone()
+    if session.get_view("type") is .Some(type) && (type.as_str() ?? "") != "transcription" { fail hagel.Refusal.new("only sessions of type transcription are supported", "session.type") }
+    refuse_unless_empty(session.get_view("include"), "session.include")?
+    let .Some(audio) = session.get_view("audio") else { return changed }
+    let .Some(input) = audio.get_view("input") else { return changed }
+    if input.get_view("format") is .Some(format) {
+        if (format.at_member_str("type")) != "audio/pcm" || (format.get_view("rate") is .Some(rate) && (rate.as_u64() ?? 0) != TALK_SOUND_RATE.to_u64()) { fail hagel.Refusal.new("the sound must be audio/pcm at $TALK_SOUND_RATE Hz", "session.audio.input.format") }
+    }
+    refuse_unless_empty(input.get_view("noise_reduction"), "session.audio.input.noise_reduction")?
+    if input.get_view("transcription") is .Some(transcription) {
+        if transcription.get_view("model") is .Some(model) { hagel.require_served_model(MODEL_NAME, model.as_str() ?? "")? }
+        for name in ["prompt", "delay"] { refuse_unless_empty(transcription.get_view(name), "session.audio.input.transcription.$name")? }
+        let names_languages = transcription.get_view("language") is .Some(_) || transcription.get_view("languages") is .Some(_)
+        let languages: Vec<str> = []
+        if transcription.get_view("language") is .Some(language) && language.as_str() is .Some(code) { languages.push(supported_language_code(code, codes)?) }
+        if transcription.get_view("languages") is .Some(listed) { for i in 0..listed.len() {
+            if i == 0 && !languages.is_empty() { fail hagel.Refusal.new("send language or languages, not both", "languages") }
+            if listed.at_view(i) is .Some(language) { add_possible_language(mut languages, language.as_str() ?? "", codes)? }
+        } }
+        if names_languages { changed.languages = move languages }
+        if transcription.get_view("keywords") is .Some(listed) {
+            if !listed.is_array() && !listed.is_null() { fail hagel.Refusal.new("keywords takes a list of texts", "keywords") }
+            changed.keywords = []
+            for i in 0..listed.len() { if listed.at_view(i) is .Some(keyword) { add_keyword(mut changed.keywords, keyword.as_str() ?? "")? } }
+        }
+    }
+    if input.get_view("turn_detection") is .Some(turns) {
+        changed.turn_detection = if turns.is_null() { .None } else {
+            if turns.at_member_str("type") != "server_vad" { fail hagel.Refusal.new("turn_detection takes server_vad or null", "session.audio.input.turn_detection.type") }
+            refuse_unless_empty(turns.get_view("idle_timeout_ms"), "session.audio.input.turn_detection.idle_timeout_ms")?
+            let padding_ms = if turns.get_view("prefix_padding_ms") is .Some(padding) { padding.as_u64() ?? 0 } else { TurnDetection {}.prefix_padding_ms }
+            let silence_ms = if turns.get_view("silence_duration_ms") is .Some(silence) { silence.as_u64() ?? 0 } else { MIN_END_SILENCE_MS }
+            if silence_ms > MAX_END_SILENCE_MS { fail hagel.Refusal.new("silence_duration_ms may be $MAX_END_SILENCE_MS at most, for no sentence is longer", "session.audio.input.turn_detection.silence_duration_ms") }
+            .Some(TurnDetection { prefix_padding_ms: std.num.min(padding_ms, MAX_PREFIX_PADDING_MS), silence_ms: std.num.max(silence_ms, MIN_END_SILENCE_MS) })
+        }
+    }
+    changed
+}
+
+priv fn std.json.Value.at_member_str(value: std.json.Value, key: str) -> str { if value.get_view(key) is .Some(member) { member.as_str() ?? "" } else { "" } }
+
+priv fn sound_of_message(message: std.json.Value) -> Vec<f32> fails { hagel.Refusal } {
+    let bytes = std.enc.base64_decode_vec(std.bytes.of_str(message.at_member_str("audio")), .Standard) catch { std.Malformed { .. } => fail hagel.Refusal.new("audio must be base64", "audio") }
+    if bytes.len() % 2 != 0 { fail hagel.Refusal.new("audio must hold whole 16-bit samples", "audio") }
+    [std.bytes.load_i16_le(bytes, 2 * i).to_f32() / 32768.0 for i in 0..bytes.len() / 2]
+}
+
+priv fn TalkState.begin_item(mut state: TalkState, call: hagel.Call) {
+    state.items += 1
+    state.sentence.item_id = "item_${state.request_id}_${state.items}"
+    let turns = state.settings.turn_detection ?? return
+    let voice_from = state.sentence.first_sample
+    let (voice_on, first_voiced) = (tinyasr.model.USUAL_VOICE_OFF, 0u64)
+    while first_voiced + 1 < state.sentence.chances.len() && state.sentence.chances[first_voiced] <= voice_on { first_voiced += 1 }
+    voice_from += first_voiced * tinyasr.vad.CHUNK_SAMPLES
+    state.send(call, "input_audio_buffer.speech_started", ",\"item_id\":\"${state.sentence.item_id}\",\"audio_start_ms\":${std.u64.saturating_sub(milliseconds(voice_from), turns.prefix_padding_ms)}")
+}
+
+priv fn Sentence.voiced_chunks(sentence: Sentence) -> u64 { sentence.chances.count({ chance => chance > tinyasr.model.USUAL_VOICE_ON }) }
+
+priv fn Sentence.has_voice_to_judge_language(sentence: Sentence) -> bool { sentence.voiced_chunks() >= VOICED_CHUNKS_TO_FIND_LANGUAGE }
+
+priv fn TalkState.keep_open_voice(mut state: TalkState, chunks_in_sentence: u64) {
+    for chunk in 0..chunks_in_sentence {
+        if state.sentence.chances[chunk] <= tinyasr.model.USUAL_VOICE_ON { continue }
+        state.open_voice.chances.push(state.sentence.chances[chunk])
+        state.open_voice.samples.append_copy(state.sentence.samples[chunk * tinyasr.vad.CHUNK_SAMPLES..(chunk + 1) * tinyasr.vad.CHUNK_SAMPLES].to_vec())
+    }
+}
+
+priv fn TalkState.find_language_of_sentence(mut state: TalkState, ear: TalkEar) needs { std.tasks.Tasks } {
+    if state.sentence.language_code != "" { return }
+    state.sentence.language_code = if state.language_code != "" { state.language_code.clone() } else if state.settings.languages.len() == 1 { state.settings.languages[0].clone() } else {
+        let (samples, chances) = if state.sentence.has_voice_to_judge_language() { (Vec.new<f32>(), Vec.new<f32>()) } else { (state.open_voice.samples.clone(), state.open_voice.chances.clone()) }
+        samples.append_copy(state.sentence.samples)
+        chances.append_copy(state.sentence.chances)
+        ear.guesser.choose_language_and_source(samples, chances, state.settings.languages).0
+    }
+}
+
+priv fn TalkState.write_live_words(mut state: TalkState, ear: TalkEar, model_bytes: [u8]) needs { std.tasks.Tasks } {
+    if state.sentence.language_code == "" {
+        if state.language_code == "" && state.settings.languages.len() != 1 && !state.sentence.has_voice_to_judge_language() { return }
+        state.find_language_of_sentence(ear)
+    }
+    let .Some(position) = ear.engine.routes.find_index({ route => route.code == state.sentence.language_code }) else { return }
+    let route = ear.engine.routes[position]
+    let model = ear.engine.models[route.model]
+    let weights = model_bytes[route.weights_at..]
+    if state.positions_language != route.code {
+        state.positions = .Some(model.live_positions(weights, LIVE_STEP_ROWS, LIVE_ROWS_BEFORE))
+        state.positions_language = route.code.clone()
+    }
+    if state.sentence.live is .None { state.sentence.live = .Some(model.new_live_talk(weights, route.language)) }
+    let live = std.mem.replace(mut state.sentence.live, .None) ?? return
+    let positions = std.mem.replace(mut state.positions, .None) ?? return
+    let tokens = live.hear(model, weights, ear.engine.fbank, positions, state.sentence.samples[state.sentence.samples_heard_live..])
+    state.sentence.live = .Some(move live)
+    state.positions = .Some(move positions)
+    state.sentence.samples_heard_live = state.sentence.samples.len()
+    let text = tinyasr.text.text_of_pieces(model.pieces, tokens)
+    state.sentence.live_tokens.append_copy(tokens)
+    if !state.sentence.has_live_words { text = if state.is_mid_sentence { text.trim() } else { tinyasr.text.capitalized(text.trim(), model.langs[route.language]) } }
+    if text == "" { return }
+    state.sentence.has_live_words = true
+    state.send(ear.call, "conversation.item.input_audio_transcription.delta", ",\"item_id\":\"${state.sentence.item_id}\",\"content_index\":0,\"delta\":${std.json.encode(text)}")
+}
+
+priv fn Sentence.live_words(sentence: Sentence, engine: Engine) -> Vec<tinyasr.text.Word> {
+    let .Some(position) = engine.routes.find_index({ route => route.code == sentence.language_code }) else { return [] }
+    let route = engine.routes[position]
+    let model = engine.models[route.model]
+    tinyasr.text.split_into_units(tinyasr.text.join_pieces_into_words(model.pieces, sentence.live_tokens, 0.0), model.langs[route.language].units)
+}
+
+priv fn has_enough_new_sound(state: TalkState) -> bool {
+    let new_samples = state.sentence.end_sample() - std.num.max(state.heard_again_until, state.sentence.first_sample)
+    new_samples * MAX_TIMES_HEARD_AGAIN >= state.sentence.samples.len()
+}
+
+priv fn TalkState.has_new_mark_with_words_after(state: TalkState, engine: Engine) -> bool {
+    if !has_enough_new_sound(state) { return false }
+    let words = state.sentence.live_words(engine)
+    if words.len() <= WORDS_AFTER_A_MARK { return false }
+    let rules = writing_rules(engine, state.sentence.language_code)
+    for i in state.sentence.words_when_mark_fell..words.len() - WORDS_AFTER_A_MARK { if tinyasr.text.ends_sentence(words[i].text, rules) { return true } }
+    false
+}
+
+priv fn words_until_last_mark(words: [Word], rules: tinyasr.langs.Lang) -> u64 {
+    let count = 0u64
+    for i in 1..words.len() { if words[i - 1].ends_sentence(rules) { count = i } }
+    count
+}
+
+priv fn words_until_longest_gap(words: [Word], min_seconds: f64) -> u64 {
+    let (count, longest_seconds) = (words.len(), 0.0f64)
+    for i in 1..words.len() {
+        if words[i - 1].end_seconds < min_seconds { continue }
+        let gap_seconds = words[i].start_seconds - words[i - 1].end_seconds
+        if gap_seconds > longest_seconds { count = i; longest_seconds = gap_seconds }
+    }
+    count
+}
+
+priv fn words_until_best_cut(words: [Word], rules: tinyasr.langs.Lang) -> u64 {
+    let min_seconds = (MAX_SENTENCE_SAMPLES / MAX_TIMES_HEARD_AGAIN).to_f64() / SAMPLES_PER_SECOND.to_f64()
+    let until_mark = words_until_last_mark(words, rules)
+    if until_mark > 0 && words[until_mark - 1].end_seconds >= min_seconds { until_mark } else { words_until_longest_gap(words, min_seconds) }
+}
+
+pub fn TalkState.end_sentence(mut state: TalkState, ear: TalkEar, model_bytes: [u8], end: SentenceEnd) -> bool needs { std.tasks.Tasks } {
+    state.find_language_of_sentence(ear)
+    state.heard_again_until = state.sentence.end_sample()
+    let code = state.sentence.language_code.clone()
+    if state.settings.languages.len() > 1 && ear.guesser.find_likelier_language(state.sentence.samples, state.sentence.chances, code, state.settings.languages) is .Some(found) { code = found.clone() }
+    let rules = writing_rules(ear.engine, code)
+    let words: Vec<Word> = []
+    let heard_until = if end is .Silence { state.last_voice_end + QUIET_HEARD_AFTER_VOICE_MS * SAMPLES_PER_MS - state.sentence.first_sample } else { state.sentence.samples.len() }
+    let heard_chunks = std.num.min(heard_until / tinyasr.vad.CHUNK_SAMPLES, state.sentence.chances.len())
+    let is_mid_sentence = state.is_mid_sentence
+    let keywords = keyword_graph(ear.engine, code, state.settings.keywords)
+    let _ = transcribe_pieces(ear.engine, model_bytes, ear.vad, state.sentence.samples[..heard_chunks * tinyasr.vad.CHUNK_SAMPLES], state.sentence.chances[..heard_chunks], code, ear.call, keywords) { _start, _end, heard =>
+        let count = words.len()
+        for word in heard { words.push(word.clone()) }
+        if (if count == 0 { !is_mid_sentence } else { words[count - 1].ends_sentence(rules) }) { begin_sentence(mut words, count, keywords.used_keywords, rules) }
+    }
+    if ear.call.should_stop() { return false }
+    let word_count = match end {
+        .Silence | .Commit => words.len()
+        .Mark => words_until_last_mark(words, rules)
+        .Length => words_until_best_cut(words, rules)
+    }
+    if end is .Mark && word_count == 0 {
+        state.sentence.words_when_mark_fell = std.u64.saturating_sub(state.sentence.live_words(ear.engine).len(), WORDS_AFTER_A_MARK)
+        return false
+    }
+    let settles_language = state.language_code != "" || state.open_voice.voiced_chunks() + state.sentence.voiced_chunks() >= VOICED_CHUNKS_TO_FIND_LANGUAGE
+    state.sentence.language_code = code.clone()
+    let chunk_count = state.sentence.chances.len()
+    let chunks_in_sentence = if word_count == words.len() { chunk_count } else {
+        let cut_seconds = (words[word_count - 1].end_seconds + words[word_count].start_seconds) / 2.0
+        std.num.clamp((cut_seconds * SAMPLES_PER_SECOND.to_f64()).to_u64() / tinyasr.vad.CHUNK_SAMPLES, 1, chunk_count)
+    }
+    if settles_language {
+        state.language_code = code.clone()
+        state.open_voice = Sentence {}
+    } else { state.keep_open_voice(chunks_in_sentence) }
+    let text = finished_text(words[..word_count], rules, TextPlace { is_start: !is_mid_sentence, is_end: end is .Commit }).0.trim()
+    state.send_final_words(ear.call, text, chunks_in_sentence * tinyasr.vad.CHUNK_SAMPLES)
+    if word_count > 0 { state.is_mid_sentence = !(end is .Commit) && !words[word_count - 1].ends_sentence(rules) }
+    let rest = Sentence {
+        first_sample: state.sentence.first_sample + chunks_in_sentence * tinyasr.vad.CHUNK_SAMPLES
+        samples: state.sentence.samples[chunks_in_sentence * tinyasr.vad.CHUNK_SAMPLES..].to_vec()
+        chances: state.sentence.chances[chunks_in_sentence..].to_vec()
+    }
+    state.sentence = move rest
+    let voice_on = voice_thresholds(ear.engine, code).0
+    let chunks_until_voice_ends = state.sentence.chances.len()
+    while chunks_until_voice_ends > 0 && state.sentence.chances[chunks_until_voice_ends - 1] <= voice_on { chunks_until_voice_ends -= 1 }
+    if chunks_until_voice_ends == 0 { return true }
+    state.last_voice_end = std.num.max(state.last_voice_end, state.sentence.first_sample + chunks_until_voice_ends * tinyasr.vad.CHUNK_SAMPLES)
+    state.begin_item(ear.call)
+    true
+}
+
+priv fn TalkState.send_final_words(mut state: TalkState, call: hagel.Call, text: str, sample_count: u64) {
+    let item_id = state.sentence.item_id.clone()
+    if state.settings.turn_detection is .Some(_) { state.send(call, "input_audio_buffer.speech_stopped", ",\"item_id\":\"$item_id\",\"audio_end_ms\":${milliseconds(state.sentence.first_sample + sample_count)}") }
+    state.send(call, "input_audio_buffer.committed", ",\"item_id\":\"$item_id\",\"previous_item_id\":${std.json.encode(state.previous_item_id.clone())}")
+    state.send(call, "conversation.item.input_audio_transcription.completed", ",\"item_id\":\"$item_id\",\"content_index\":0,\"transcript\":${std.json.encode(text.clone())},\"languages\":[{\"code\":\"${state.sentence.language_code}\"}],\"usage\":{\"type\":\"duration\",\"seconds\":${sample_count.to_f64() / SAMPLES_PER_SECOND.to_f64()}}")
+    state.previous_item_id = .Some(item_id)
+}
+
+pub fn TalkState.hear_sound(mut state: TalkState, ear: TalkEar, model_bytes: [u8], sound: [f32]) needs { std.tasks.Tasks } fails { hagel.Refusal } {
+    let chunk_samples = tinyasr.vad.CHUNK_SAMPLES
+    state.samples_not_judged.append_copy(state.resampled.take(sound))
+    let chunks = state.samples_not_judged.len() / chunk_samples
+    let samples = state.samples_not_judged[..chunks * chunk_samples].to_vec()
+    state.samples_not_judged.drop_front(samples.len())
+    let chances = ear.vad.speech_chances(mut state.detector, samples)
+    for chunk in 0..chunks {
+        let (voice_on, voice_off) = voice_thresholds(ear.engine, state.language_code)
+        state.is_speaking = chances[chunk] > voice_on || state.is_speaking && chances[chunk] > voice_off
+        state.sentence.samples.append_copy(samples[chunk * chunk_samples..(chunk + 1) * chunk_samples].to_vec())
+        state.sentence.chances.push(chances[chunk])
+        let now = state.sentence.end_sample()
+        let has_voice = state.sentence.item_id != ""
+        if state.is_speaking { state.last_voice_end = now }
+        if !has_voice {
+            if state.is_speaking { state.begin_item(ear.call) } else if state.sentence.chances.len() > CHUNKS_KEPT_BEFORE_VOICE {
+                state.sentence.samples.drop_front(chunk_samples)
+                state.sentence.chances.drop_front(1)
+                state.sentence.first_sample += chunk_samples
+            }
+            continue
+        }
+        let quiet_samples = now - state.last_voice_end
+        if state.settings.turn_detection is .Some(turns) && quiet_samples >= turns.silence_ms * SAMPLES_PER_MS { let _ = state.end_sentence(ear, model_bytes, .Silence) }
+        else if state.sentence.samples.len() + chunk_samples > MAX_SENTENCE_SAMPLES { let _ = state.end_sentence(ear, model_bytes, .Length) }
+    }
+    if state.sentence.end_sample() - state.last_voice_end > MAX_SAMPLES_WITHOUT_VOICE { fail hagel.Refusal.new("no speech for ${MAX_SAMPLES_WITHOUT_VOICE / SAMPLES_PER_SECOND / 60} minutes: open a new talk", "") }
+    while state.sentence.item_id != "" && !ear.call.should_stop() {
+        provide { OnOneThread } { state.write_live_words(ear, model_bytes) }
+        let may_end_at_mark = state.settings.turn_detection is .Some(_)
+        if !may_end_at_mark || !state.has_new_mark_with_words_after(ear.engine) || !state.end_sentence(ear, model_bytes, .Mark) { break }
+    }
+}
+
+pub fn TalkState.commit_sound(mut state: TalkState, ear: TalkEar, model_bytes: [u8]) needs { std.tasks.Tasks } fails { hagel.Refusal } {
+    if state.sentence.item_id == "" {
+        let is_answered_without_voice = state.settings.turn_detection is .None && !state.sentence.samples.is_empty()
+        if !is_answered_without_voice { fail hagel.Refusal.new("there is no speech to commit", "") }
+        state.begin_item(ear.call)
+    }
+    let _ = state.end_sentence(ear, model_bytes, .Commit)
+}
+
+pub fn TalkState.clear_sound(mut state: TalkState) {
+    state.sentence = Sentence { first_sample: state.sentence.end_sample() + state.samples_not_judged.len() }
+    state.samples_not_judged.clear()
+    state.detector = tinyasr.vad.State.new()
+    state.is_speaking = false
+    state.is_mid_sentence = false
+}
+
+pub fn TalkState.change_session(mut state: TalkState, ear: TalkEar, message: std.json.Value) fails { hagel.Refusal } {
+    let .Some(session) = message.get_view("session") else { fail hagel.Refusal.new("session.update needs a session", "session") }
+    let settings = state.settings.with_changes(session, ear.codes)?
+    if settings.languages != state.settings.languages {
+        state.language_code = ""
+        state.open_voice = Sentence {}
+    }
+    state.settings = move settings
+    state.send_session(ear, "session.updated")
+}
+
+pub layer OnOneThread: std.tasks.Tasks needs { std.tasks.Tasks } {
+    fn width() -> u64 { 1 }
+    ..
+}
+
+pub fn hear_talk(ear: TalkEar, model_bytes: [u8], states_of_talks: std.sync.Mutex<Vec<TalkState>>) needs { std.tasks.Tasks } fails { hagel.Refusal } {
+    let kept: Option<TalkState> = states_of_talks.with({ mut states => match states.find_index({ state => state.request_id == ear.call.request_id }) {
+        .Some(position) => states.try_remove(position)
+        .None => .None
+    } })
+    if ear.call.should_stop() { return }
+    let state = kept ?? TalkState { request_id: ear.call.request_id }
+    if state.events_sent == 0 { state.send_session(ear, "session.created") }
+    let sound: Vec<f32> = []
+    let messages = ear.call.take_talk_messages()
+    for i in 0..messages.len() {
+        let text = messages.at(i)
+        let message = std.json.Value.parse(text) catch {
+            std.json.Bad { .. } => {
+                state.send_error(ear.call, hagel.Refusal.new("a message must be JSON", ""), "invalid_json", .None)
+                continue
+            }
+        }
+        let type = message.at_member_str("type")
+        if type != "input_audio_buffer.append" && !sound.is_empty() {
+            state.hear_sound(ear, model_bytes, sound)?
+            sound.clear()
+        }
+        let event_id: Option<str> = if message.get_view("event_id") is .Some(id) { id.as_str() } else { .None }
+        let code = "invalid_value"
+        try {
+            match type {
+                "input_audio_buffer.append" => sound.append_copy(sound_of_message(message)?)
+                "input_audio_buffer.commit" => {
+                    code = "input_audio_buffer_commit_empty"
+                    state.commit_sound(ear, model_bytes)?
+                }
+                "input_audio_buffer.clear" => {
+                    state.clear_sound()
+                    state.send(ear.call, "input_audio_buffer.cleared", "")
+                }
+                "session.update" => state.change_session(ear, message)?
+                _ => fail hagel.Refusal.new("unknown type of message. Choose session.update or input_audio_buffer.append, .commit or .clear", "type")
+            }
+        } catch { refusal => state.send_error(ear.call, refusal, code, event_id) }
+    }
+    if !sound.is_empty() { state.hear_sound(ear, model_bytes, sound)? }
+    if !ear.call.should_stop() { states_of_talks.with({ mut states => states.push(move state) }) }
+}
