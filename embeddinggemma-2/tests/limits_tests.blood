@@ -1,6 +1,15 @@
 namespace embeddinggemma_2
 
-fn serve_on_own_port(limits: hagel.Limits, started: std.sync.Channel<http.ServerHandle>) needs { hagel.Decoder, LocalHost, hagel.LocalIO, hagel.MediaSource, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.Tasks } fails { hagel.UnsupportedTensor, std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded, metrics.Error } {
+const CALL_THAT_HOLDS_ITS_WORKER: str = r#"{"input":"held"}"#
+
+layer HoldWorkersAtGate(gate: std.sync.Channel<u8>): hagel.CallHandler needs { hagel.CallHandler } {
+    fn answer(model_file: [u8], path: str, request: http.Request, call: hagel.Call, mut notes: hagel.CallNotes) -> hagel.CallAnswer fails { hagel.Refusal } {
+        if request.body_bytes() == std.bytes.of_str(CALL_THAT_HOLDS_ITS_WORKER) { let _ = gate.recv() ?? 0 }
+        hagel.CallHandler.answer(model_file, path, request, call, mut notes)?
+    }
+}
+
+fn serve_on_own_port(limits: hagel.Limits, started: std.sync.Channel<http.ServerHandle>, gate: std.sync.Channel<u8>) needs { hagel.Decoder, LocalHost, hagel.LocalIO, hagel.MediaSource, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.Tasks } fails { hagel.UnsupportedTensor, std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded, metrics.Error } {
     defer started.close()
     let fd = std.sys.Fs.open(MODEL, .Read)?
     defer std.sys.close_quiet(move fd)
@@ -25,7 +34,7 @@ fn serve_on_own_port(limits: hagel.Limits, started: std.sync.Channel<http.Server
         .Err(.Full { item }) => item.release()
         .Err(.Closed { item }) => item.release()
     }
-    provide { http.SseHub.None, http.PipeLane.None, tls.Disabled, EmbeddingHandler(model, tokenizer, "", MediaFolder {}, hagel.FetchConfig {}), EmbeddingCallClassifier(false) } { hagel.run_server(move server, signals, pool, free_maps, 0, model_file_bytes, config, meters, traffic_lock, 2)? }
+    provide { http.SseHub.None, http.PipeLane.None, tls.Disabled, EmbeddingHandler(model, tokenizer, "", MediaFolder {}, hagel.FetchConfig {}), HoldWorkersAtGate(gate), EmbeddingCallClassifier(false) } { hagel.run_server(move server, signals, pool, free_maps, 0, model_file_bytes, config, meters, traffic_lock, 2)? }
 }
 
 fn call_when_started(started: std.sync.Channel<http.ServerHandle>, call: u16 -> str) -> str {
@@ -34,13 +43,18 @@ fn call_when_started(started: std.sync.Channel<http.ServerHandle>, call: u16 -> 
     call(handle.port())
 }
 
-fn call_beside_server(limits: hagel.Limits, call: u16 -> str) -> str needs { hagel.Decoder, LocalHost, hagel.LocalIO, hagel.MediaSource, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.Tasks, std.test.Asserts } {
+fn call_beside_server(limits: hagel.Limits, call: (u16, std.sync.Channel<u8>) -> str) -> str needs { hagel.Decoder, LocalHost, hagel.LocalIO, hagel.MediaSource, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.Tasks, std.test.Asserts } {
+    let gate = std.sync.Channel.new<u8>(1)
+    defer gate.release()
     let started = std.sync.Channel.new<http.ServerHandle>(1)
     defer started.close_drain({ move handle => handle.release() })
     let problem = ""
     scope {
-        let caller = fork { call_when_started(started, call) }
-        let served: Option<()> = try serve_on_own_port(limits, started)
+        let caller = fork { call_when_started(started, { port =>
+            defer gate.close()
+            call(port, gate)
+        }) }
+        let served: Option<()> = try serve_on_own_port(limits, started, gate)
         problem = std.tasks.Task.join_ok(move caller)
         assert served.is_some()
     }
@@ -137,7 +151,7 @@ fn exceed_ceiling_of_all_bodies(port: u16) -> str needs { std.sys.Net, std.sys.C
 test "all bodies together have a ceiling, and short calls are answered below it" {
     provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.PoolTasks } {
         let limits = hagel.Limits { max_all_calls_bytes: 1_000_000, call_stall_timeout_ms: 20_000, ..LIMITS }
-        assert call_beside_server(limits, { port => exceed_ceiling_of_all_bodies(port) ?? "the server cannot be reached" }) == ""
+        assert call_beside_server(limits, { port, _ => exceed_ceiling_of_all_bodies(port) ?? "the server cannot be reached" }) == ""
     }
 }
 
@@ -160,7 +174,7 @@ fn begin_many_small_calls(port: u16) -> str needs { std.sys.Net, std.sys.Clock, 
 test "many small beginnings count too, and /health is never refused for memory" {
     provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.PoolTasks } {
         let limits = hagel.Limits { max_all_calls_bytes: 40_000, small_call_extra_bytes: 40_000, call_stall_timeout_ms: 20_000, ..LIMITS }
-        assert call_beside_server(limits, { port => begin_many_small_calls(port) ?? "the server cannot be reached" }) == ""
+        assert call_beside_server(limits, { port, _ => begin_many_small_calls(port) ?? "the server cannot be reached" }) == ""
     }
 }
 
@@ -182,7 +196,7 @@ fn send_too_long_stopping_and_dripping_bodies(port: u16) -> str needs { std.sys.
 test "a body too long, one that stops and one that drips are given up" {
     provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.PoolTasks } {
         let limits = hagel.Limits { call_stall_timeout_ms: 500, call_arrival_timeout_ms: 2_000, ..LIMITS }
-        assert call_beside_server(limits, { port => send_too_long_stopping_and_dripping_bodies(port) ?? "the server cannot be reached" }) == ""
+        assert call_beside_server(limits, { port, _ => send_too_long_stopping_and_dripping_bodies(port) ?? "the server cannot be reached" }) == ""
     }
 }
 
@@ -200,7 +214,7 @@ fn call_that_takes_800_ms_to_come(port: u16) -> str needs { std.sys.Net, std.sys
 test "the time a call takes to come is not waiting" {
     provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.PoolTasks } {
         let limits = hagel.Limits { max_short_call_wait_ns: 400_000_000, ..LIMITS }
-        assert call_beside_server(limits, { port => call_that_takes_800_ms_to_come(port) ?? "the server cannot be reached" }) == ""
+        assert call_beside_server(limits, { port, _ => call_that_takes_800_ms_to_come(port) ?? "the server cannot be reached" }) == ""
     }
 }
 
@@ -214,19 +228,20 @@ fn send_embeddings_call(port: u16, body: str) -> std.os.Fd needs { std.sys.Net }
     call
 }
 
-fn wait_behind_two_busy_workers(port: u16) -> str needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
-    let long_body_json = body_of_1000_tokens()
-    let first_worker_call = connect(port)?
+fn hold_worker(port: u16, held_count: u64) -> std.os.Fd needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let call = send_embeddings_call(port, CALL_THAT_HOLDS_ITS_WORKER)?
+    wait_until_metrics_say(port, "hagel_requests_running $held_count\n")
+    call
+}
+
+fn wait_behind_two_busy_workers(port: u16, gate: std.sync.Channel<u8>) -> str needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let first_worker_call = hold_worker(port, 1)?
     defer std.sys.Net.close_quiet(move first_worker_call)
-    let second_worker_call = connect(port)?
+    let second_worker_call = hold_worker(port, 2)?
     defer std.sys.Net.close_quiet(move second_worker_call)
-    send_text(first_worker_call, "${embeddings_head(long_body_json.len())}$long_body_json")
-    send_text(second_worker_call, "${embeddings_head(long_body_json.len())}$long_body_json")
-    pause_ms(300)
-    let start_ns = std.sys.Clock.now()
     if !is_busy_refusal(ask(port, whole_short_call())?) { return "the call was not refused" }
-    if std.sys.Clock.now() - start_ns > 1_000_000_000 { return "the call was refused only when a worker was free" }
     if !ask(port, get_call("/metrics"))?.contains(refusals_metric(1)) { return "the metrics do not show it once" }
+    gate.close()
     if !is_status_200(read_until_closed(first_worker_call)) || !is_status_200(read_until_closed(second_worker_call)) { return "a call being worked on was harmed" }
     if is_status_200(ask(port, whole_short_call())?) { "" } else { "a call with a free worker was refused" }
 }
@@ -234,39 +249,36 @@ fn wait_behind_two_busy_workers(port: u16) -> str needs { std.sys.Net, std.sys.C
 test "a call that has waited too long is refused while the workers are busy" {
     provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.PoolTasks } {
         let limits = hagel.Limits { max_short_call_wait_ns: 200_000_000, ..LIMITS }
-        assert call_beside_server(limits, { port => wait_behind_two_busy_workers(port) ?? "the server cannot be reached" }) == ""
+        assert call_beside_server(limits, { port, gate => wait_behind_two_busy_workers(port, gate) ?? "the server cannot be reached" }) == ""
     }
 }
 
 test "a call is refused at once when the queue is full" {
     provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.PoolTasks } {
         let limits = hagel.Limits { queue_places: 2, short_call_extra_places: 0, ..LIMITS }
-        assert call_beside_server(limits, { port => wait_behind_two_busy_workers(port) ?? "the server cannot be reached" }) == ""
+        assert call_beside_server(limits, { port, gate => wait_behind_two_busy_workers(port, gate) ?? "the server cannot be reached" }) == ""
     }
 }
 
-fn wait_with_big_bodies(port: u16) -> str needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
-    let slow_body = body_of_1000_tokens()
-    let first_worker_call = connect(port)?
+fn wait_with_big_bodies(port: u16, gate: std.sync.Channel<u8>) -> str needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let first_worker_call = hold_worker(port, 1)?
     defer std.sys.Net.close_quiet(move first_worker_call)
-    let second_worker_call = connect(port)?
+    let second_worker_call = hold_worker(port, 2)?
     defer std.sys.Net.close_quiet(move second_worker_call)
-    send_text(first_worker_call, "${embeddings_head(slow_body.len())}$slow_body")
-    send_text(second_worker_call, "${embeddings_head(slow_body.len())}$slow_body")
-    pause_ms(300)
     let big_call = "${embeddings_head(700_000)}${body_of_size(700_000)}"
     let waiting_call = connect(port)?
     defer std.sys.Net.close_quiet(move waiting_call)
     send_text(waiting_call, big_call)
-    pause_ms(300)
+    wait_until_metrics_say(port, "hagel_requests_waiting 1\n")
     if !is_busy_refusal(ask(port, big_call)?) { return "a body that waits is not counted" }
+    gate.close()
     if is_status_200(read_until_closed(waiting_call)) { "" } else { "the call that waited was harmed" }
 }
 
 test "bodies that wait are counted too" {
     provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.PoolTasks } {
         let limits = hagel.Limits { max_all_calls_bytes: 1_000_000, ..LIMITS }
-        assert call_beside_server(limits, { port => wait_with_big_bodies(port) ?? "the server cannot be reached" }) == ""
+        assert call_beside_server(limits, { port, gate => wait_with_big_bodies(port, gate) ?? "the server cannot be reached" }) == ""
     }
 }
 
@@ -292,10 +304,11 @@ fn send_many_long_calls(port: u16) -> str needs { std.sys.Net, std.sys.Clock, st
     if answered_count == 3 { "" } else { "only $answered_count of the three long calls were answered" }
 }
 
+@timeout(ms: 180000)
 test "long calls never hold all workers" {
     provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.PoolTasks } {
         let limits = hagel.Limits { max_short_call_wait_ns: 200_000_000, queue_places: 3, short_call_extra_places: 1, ..LIMITS }
-        assert call_beside_server(limits, { port => send_many_long_calls(port) ?? "the server cannot be reached" }) == ""
+        assert call_beside_server(limits, { port, _ => send_many_long_calls(port) ?? "the server cannot be reached" }) == ""
     }
 }
 
@@ -326,7 +339,7 @@ fn hang_up_on_three_calls(port: u16) -> str needs { std.sys.Net, std.sys.Clock, 
 test "work stops when the caller has hung up" {
     provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.PoolTasks } {
         let limits = LIMITS
-        assert call_beside_server(limits, { port => hang_up_on_three_calls(port) ?? "the server cannot be reached" }) == ""
+        assert call_beside_server(limits, { port, _ => hang_up_on_three_calls(port) ?? "the server cannot be reached" }) == ""
     }
 }
 
@@ -360,10 +373,11 @@ fn leave_big_answer_unread(port: u16) -> str needs { std.sys.Net, std.sys.Clock,
     if is_status_200(ask(port, "${embeddings_head(body_with_texts(90).len())}${body_with_texts(90)}")?) { "" } else { "the room of the answer was not given back" }
 }
 
+@timeout(ms: 180000)
 test "answers nobody reads are cut off, and lock nobody out" {
     provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.PoolTasks } {
         let limits = hagel.Limits { max_all_calls_bytes: 300_000, small_call_extra_bytes: 100_000, max_all_answers_bytes: 1_100_000, answer_stall_timeout_ns: 1_000_000_000, ..LIMITS }
-        assert call_beside_server(limits, { port => leave_big_answer_unread(port) ?? "the server cannot be reached" }) == ""
+        assert call_beside_server(limits, { port, _ => leave_big_answer_unread(port) ?? "the server cannot be reached" }) == ""
     }
 }
 
@@ -377,10 +391,11 @@ fn read_10_kb_every_50_ms(port: u16) -> str needs { std.sys.Net, std.sys.Clock }
     if answer.ends_with("}}") { "a caller who reads slowly was not cut off" } else { "" }
 }
 
+@timeout(ms: 180000)
 test "an answer read too slowly has an end" {
     provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.PoolTasks } {
         let limits = hagel.Limits { answer_read_timeout_ns: 2_000_000_000, ..LIMITS }
-        assert call_beside_server(limits, { port => read_10_kb_every_50_ms(port) ?? "the server cannot be reached" }) == ""
+        assert call_beside_server(limits, { port, _ => read_10_kb_every_50_ms(port) ?? "the server cannot be reached" }) == ""
     }
 }
 
@@ -412,7 +427,7 @@ fn connect_and_say_nothing(port: u16) -> str needs { std.sys.Net, std.sys.Clock,
 test "connections that say nothing are closed, and a full house locks nobody out" {
     provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.PoolTasks } {
         let limits = hagel.Limits { max_connections: 8, call_arrival_timeout_ms: 1_000, ..LIMITS }
-        assert call_beside_server(limits, { port => connect_and_say_nothing(port) ?? "the server cannot be reached" }) == ""
+        assert call_beside_server(limits, { port, _ => connect_and_say_nothing(port) ?? "the server cannot be reached" }) == ""
     }
 }
 
@@ -448,7 +463,7 @@ fn leave_seven_answers_in_the_kernel(port: u16) -> str needs { std.sys.Net, std.
 test "a connection has its place until its caller has read all" {
     provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.PoolTasks } {
         let limits = hagel.Limits { max_connections: 7, ..LIMITS }
-        assert call_beside_server(limits, { port => leave_seven_answers_in_the_kernel(port) ?? "the server cannot be reached" }) == ""
+        assert call_beside_server(limits, { port, _ => leave_seven_answers_in_the_kernel(port) ?? "the server cannot be reached" }) == ""
     }
 }
 
@@ -479,7 +494,7 @@ fn read_late_in_a_full_house(port: u16) -> str needs { std.sys.Net, std.sys.Cloc
 test "an answer read late comes whole, also in a full house" {
     provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.PoolTasks } {
         let limits = hagel.Limits { max_connections: 8, ..LIMITS }
-        assert call_beside_server(limits, { port => read_late_in_a_full_house(port) ?? "the server cannot be reached" }) == ""
+        assert call_beside_server(limits, { port, _ => read_late_in_a_full_house(port) ?? "the server cannot be reached" }) == ""
     }
 }
 
@@ -500,7 +515,7 @@ fn leave_three_answers_unread(port: u16) -> str needs { std.sys.Net, std.sys.Clo
 test "an answer that is made has no place in the queue" {
     provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.PoolTasks } {
         let limits = hagel.Limits { queue_places: 2, short_call_extra_places: 0, ..LIMITS }
-        assert call_beside_server(limits, { port => leave_three_answers_unread(port) ?? "the server cannot be reached" }) == ""
+        assert call_beside_server(limits, { port, _ => leave_three_answers_unread(port) ?? "the server cannot be reached" }) == ""
     }
 }
 
@@ -524,7 +539,7 @@ fn send_call_byte_by_byte_among_many_connections(port: u16) -> str needs { std.s
 test "a call that still arrives does not give way to connections without one" {
     provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.PoolTasks } {
         let limits = hagel.Limits { max_connections: 16, ..LIMITS }
-        assert call_beside_server(limits, { port => send_call_byte_by_byte_among_many_connections(port) ?? "the server cannot be reached" }) == ""
+        assert call_beside_server(limits, { port, _ => send_call_byte_by_byte_among_many_connections(port) ?? "the server cannot be reached" }) == ""
     }
 }
 
@@ -545,7 +560,7 @@ fn leave_40_bodies_unfinished(port: u16) -> str needs { std.sys.Net, std.sys.Clo
 test "a full house of calls that never end locks out nobody" {
     provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.PoolTasks } {
         let limits = hagel.Limits { max_connections: 16, ..LIMITS }
-        assert call_beside_server(limits, { port => leave_40_bodies_unfinished(port) ?? "the server cannot be reached" }) == ""
+        assert call_beside_server(limits, { port, _ => leave_40_bodies_unfinished(port) ?? "the server cannot be reached" }) == ""
     }
 }
 
@@ -986,9 +1001,11 @@ test "text, refusal, metrics and request log are as before the split" {
             let recorded = std.json.decode<Vec<str>>(std.sys.Fs.read_text("embeddinggemma-2/tests/server.json")?)?
             let started = std.sync.Channel.new<http.ServerHandle>(1)
             defer started.close_drain({ move handle => handle.release() })
+            let gate = std.sync.Channel.new<u8>(1)
+            defer gate.release()
             scope {
                 let caller = fork { call_when_started(started, { port => collect_replies(port) ?? "the server cannot be reached" }) }
-                let served = try { serve_on_own_port(LIMITS, started)?; true } catch {
+                let served = try { serve_on_own_port(LIMITS, started, gate)?; true } catch {
                     _ => { std.sys.Stdio.eprintln("the replay server failed"); false }
                 }
                 let replies = std.tasks.Task.join_ok(move caller)

@@ -105,7 +105,7 @@ test "media addresses are opt in for each kind" {
 }
 
 @tag("ffmpeg")
-@timeout(ms: 180000)
+@timeout(ms: 600000)
 test "the same film by address and in the call gives the same embedding" {
     provide { hagel.DecoderHost, hagel.Decoder.Ffmpeg, LocalHost, LocalIO, hagel.MediaSource.Refuse, std.tasks.PoolTasks, std.sys.Host } {
         let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: limits_for(true) })

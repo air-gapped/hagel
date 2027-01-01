@@ -255,6 +255,7 @@ test "a file that came out wrong on the page keeps the page closed" {
     }
 }
 
+@timeout(ms: 180000)
 test "after a break at any step of publishing, a second release makes everything whole" {
     provide { std.sys.Host } {
         for step in 1..=16u64 {

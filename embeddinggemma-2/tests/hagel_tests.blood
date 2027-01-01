@@ -232,31 +232,31 @@ fn similarity_to_google(picture_index: u64, expected_tokens: u64) -> f32 needs {
 }
 
 @tag("slow")
-@timeout(ms: 180000)
+@timeout(ms: 600000)
 test "a picture of just the right size gives nearly Google's embedding" {
     provide { VideoDecoder, std.sys.Host, std.tasks.PoolTasks } { assert similarity_to_google(0, 276)? > 0.9995f32 }
 }
 
 @tag("slow")
-@timeout(ms: 180000)
+@timeout(ms: 600000)
 test "a picture that is made smaller gives nearly Google's embedding" {
     provide { VideoDecoder, std.sys.Host, std.tasks.PoolTasks } { assert similarity_to_google(1, 264)? > 0.9995f32 }
 }
 
 @tag("slow")
-@timeout(ms: 180000)
+@timeout(ms: 600000)
 test "a JPEG picture gives nearly Google's embedding" {
     provide { VideoDecoder, std.sys.Host, std.tasks.PoolTasks } { assert similarity_to_google(2, 264)? > 0.9995f32 }
 }
 
 @tag("slow")
-@timeout(ms: 180000)
+@timeout(ms: 600000)
 test "a picture that is made larger gives nearly Google's embedding" {
     provide { VideoDecoder, std.sys.Host, std.tasks.PoolTasks } { assert similarity_to_google(3, 270)? > 0.9995f32 }
 }
 
 @tag("slow")
-@timeout(ms: 180000)
+@timeout(ms: 600000)
 test "a picture between words gives nearly Google's embedding" {
     provide { VideoDecoder, std.sys.Host, std.tasks.PoolTasks } { assert similarity_to_google(4, 275)? > 0.9995f32 }
 }

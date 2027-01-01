@@ -161,6 +161,7 @@ fn check_transcription_server(handle: http.ServerHandle, traffic_lock: std.sync.
     assert AUDIO_LIMITS.max_all_calls_bytes + always_admitted_bytes + AUDIO_LIMITS.max_all_answers_bytes < MAX_BYTES_OF_ALL_CALLS_AND_ANSWERS
 }
 
+@timeout(ms: 180000)
 test "model-free transcription uses the shared server over HTTP" {
     provide { std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.PoolTasks } {
         provide { std.sys.Stdio.Capture, std.sys.Signals.Test, http.SseHub.None, http.PipeLane.None, SumOfFileBytes, EveryCallIsMedia } {

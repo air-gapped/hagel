@@ -78,6 +78,7 @@ test "silence gives empty text" {
 }
 
 @tag("slow")
+@timeout(ms: 180000)
 test "FLEURS first words, times and subtitles across languages" {
     provide { hagel.DecoderHost, hagel.Decoder.Ffmpeg, std.sys.Host, std.tasks.PoolTasks } {
         recordings([("sv.wav","De andra nomineringarna"), ("en.wav","All nouns"), ("zh.flac","这")])?
@@ -85,6 +86,7 @@ test "FLEURS first words, times and subtitles across languages" {
 }
 
 @tag("slow")
+@timeout(ms: 180000)
 test "a quiet gap after a change of speaker still gets its words" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let file = std.sys.Fs.open("models/$MODEL_FILE", .Read)?
