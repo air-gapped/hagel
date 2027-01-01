@@ -11,6 +11,10 @@ The application and the project. It comes in variants, one for each model: Embed
 What a caller sends to a program over HTTP. The log and the metrics say "request", as is the custom there.
 _Avoid_: request
 
+**Talk**:
+One open connection with TinyASR that writes while somebody speaks.
+_Avoid_: session
+
 **Image**:
 A container image. Never a picture.
 

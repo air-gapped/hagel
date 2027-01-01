@@ -8,7 +8,7 @@ Small AI models that run on the CPU you have to spare. Each program is one file 
 |---|---|---|
 | [**EmbeddingGemma 2**](embeddinggemma-2/README.md) | Turns text, pictures, sound and video into embeddings | OpenAI |
 | [**Lupe**](lupe-multilingual-reranker-small/README.md) | Puts documents in order for a query | Cohere, Jina |
-| [**TinyASR**](tinyasr/README.md) | Turns speech into text, in 75 languages | OpenAI |
+| [**TinyASR**](tinyasr/README.md) | Turns speech into text, in 75 languages, also [while somebody speaks](tinyasr/README.md#write-while-somebody-speaks) | OpenAI |
 
 No GPU, no internet, nothing to install beside it. *Hagel* is Swedish for hail: small, hard, and it comes in numbers.
 
