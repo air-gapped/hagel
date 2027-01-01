@@ -7,6 +7,78 @@ sound/      tones, noise and silence; the .f32 files are SoXR's answers for the 
 video/      small films and stills of drawn shapes and flat colours, some with the index changed by hand
 films/      FFmpeg's own test pictures (testsrc2, testsrc) and sine tones
 
+HOW THEY WERE MADE
+Where a command stands, it gives the same bytes again with FFmpeg 8.1.4 and its libx264, run beside the files it names. The
+commands were found afterwards, by trying. Where none stands, the command or program was not kept.
+pictures/big.png, exact.png, small.png   one drawing at 1201x799, 768x816 and 200x150; the program that drew it was not kept
+pictures/big.jpg             big.png saved as JPEG by Pillow: save("big.jpg", quality=92). Pillow 12.3.0 gives the same bytes
+sound/first.wav              2 s: three tones that come and go over soft noise; the program was not kept
+sound/noise.flac             2 s of noise; the program that made the noise was not kept. Packed with
+                             ffmpeg -i noise.wav -compression_level 12 -metadata_header_padding 0 noise.flac
+sound/r16000c1b24flac.flac   2 s: a low and a high tone at once. 16,000 Hz, one channel, 24 bits; the program was not kept
+sound/silence.flac           ffmpeg -f lavfi -i anullsrc=r=16000:cl=mono -t 2 -compression_level 12 -metadata_header_padding 0 silence.flac
+sound/resample/noise-*.wav   0.4 s of noise at the rate in the name, 44,100 in stereo; the program was not kept
+video/*-frame-*.jpg          drawn shapes, the frames of the cases in video.json; the program was not kept. It wrote them to
+                             known/video, the folder video_tests.blood names, which is not in the repository
+video/short.mp4              ffmpeg -f lavfi -i testsrc2=size=64x48:rate=5:duration=2 -c:v libx264 -bf 2 -movflags +faststart short.mp4
+video/tiny.avi               ffmpeg -framerate 1 -i tiny-frame-0.jpg -c copy tiny.avi
+video/cover-first.mp4        short.mp4 with tiny-frame-0.jpg as its cover:
+                             ffmpeg -i short.mp4 -i tiny-frame-0.jpg -map 0 -map 1 -c copy -disposition:v:1 attached_pic cover-first.mp4
+                             then by hand in moov: udta moved before trak, the track's number 1 made 2, the next number 2 made 3
+video/cover-first.wmv        2 s of FFmpeg's testsrc2 at 32x24, two pictures a second, as MPEG-4, with tiny-frame-0.jpg as a
+                             marked cover (WM/Picture) before it; the command was not kept
+the other films in video/    the comments beside their tests say what each holds; the commands were not kept
+
+THE PROGRAM IN mp4_tests.blood
+STATIC_PROGRAM_DOING_SYSTEM_CALLS_FROM_ITS_INPUT is a Linux program for x86-64 of 216 bytes, in base64. The tests run it in
+place of FFmpeg, to see that the kernel refuses what a program taken over would try. It reads 56 bytes from its input: the
+number of a system call and its six arguments, 8 bytes each, lowest byte first. It makes that call, writes the answer to its
+output as 8 bytes, and begins again. When it does not get 56 bytes, it ends with code 0. It calls nothing by itself but
+read, write and exit. Its first source was not kept. This one, taken from the bytes, gives the same bytes again with GNU
+binutils 2.46.1:
+    as program.s -o program.o && ld -Ttext 0x400000 -o program.elf program.o && objcopy -O binary -j .text program.elf program
+
+    .globl _start
+    file:
+        .byte 0x7f, 'E', 'L', 'F', 2, 1, 1, 0
+        .quad 0
+        .short 2, 62
+        .long 1
+        .quad _start, segment - file, 0
+        .long 0
+        .short 64, 56, 1, 0, 0, 0
+    segment:
+        .long 1, 5
+        .quad 0, file, file, end - file, end - file, 0x1000
+    _start:
+        xor %eax, %eax
+        xor %edi, %edi
+        lea -128(%rsp), %rsi
+        mov $56, %edx
+        syscall
+        cmp $56, %eax
+        jne exit
+        mov -128(%rsp), %rax
+        mov -120(%rsp), %rdi
+        mov -112(%rsp), %rsi
+        mov -104(%rsp), %rdx
+        mov -96(%rsp), %r10
+        mov -88(%rsp), %r8
+        mov -80(%rsp), %r9
+        syscall
+        mov %rax, -128(%rsp)
+        mov $1, %eax
+        mov $1, %edi
+        lea -128(%rsp), %rsi
+        mov $8, %edx
+        syscall
+        jmp _start
+    exit:
+        mov $60, %eax
+        xor %edi, %edi
+        syscall
+    end:
+
 LICENCE
 The pictures, the films and stills, and the sounds (.wav and .flac) are ours, under the MIT licence in LICENSE at the root of
 the repository. The answers are not under it. They are what other programs and the models gave for these files and texts:
