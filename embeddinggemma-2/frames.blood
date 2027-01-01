@@ -8,14 +8,12 @@ priv const DISCARD_FLAG: u64 = 4
 pub const MICROSECONDS_PER_SECOND: f64 = 1_000_000.0
 
 pub struct FrameList {
-    native_reason: str = "",
+    native_reason: Option<str> = .None,
     tick_numerator: u64 = 0, tick_denominator: u64 = 0, width: u64 = 0, height: u64 = 0, codec: str = "",
     packets: Vec<Packet> = [], shown_count: u64 = 0, last_pts: i64 = std.i64.MIN, last_duration: i64 = 0
 }
 
-pub fn FrameList.refusal(list: FrameList, reason: str, param: str) -> hagel.Refusal {
-    hagel.Refusal.new(if list.native_reason == "" { reason } else { list.native_reason }, param)
-}
+pub fn FrameList.refusal(list: FrameList, reason: str, param: str) -> hagel.Refusal { hagel.Refusal.new(list.native_reason ?? reason, param) }
 
 priv fn two_positive_numbers(text: [u8], separator: u8) -> (u64, u64) fails { std.Malformed, std.Overflow } {
     let at = 0u64

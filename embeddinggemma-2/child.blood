@@ -34,7 +34,7 @@ pub fn list_frames(mut child: hagel.FfmpegChild, param: str, should_stop: () -> 
     let start_code = hagel.Decoder.start(mut child, hagel.START_FRAME_LIST)
     if start_code == START_TIME_EXCEEDED { fail video_timeout(param) }
     if start_code != 0 { fail hagel.Refusal.new("cannot start ffmpeg to list video frames", param) }
-    let list = FrameList { native_reason: if keep_reason { reason.clone() } else { "" } }
+    let list = FrameList { native_reason: if keep_reason { .Some(reason.clone()) } else { .None } }
     let buffer = Vec.filled(LIST_BUFFER_BYTES, 0u8)
     let (unfinished_bytes, total_bytes) = (0u64, 0u64)
     loop {
