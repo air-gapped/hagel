@@ -1,6 +1,6 @@
 # Everything it does is in scripts/, and runs on any machine.
 # A push to main or a pull request runs the tests and builds. Nothing is published.
-# A release is started by hand, and is a dry run unless it is told to publish. It builds and tries all programs, and then publishes them.
+# A release is started by hand, and is a dry run unless it is told to publish. It builds and tries all programs, then sends the images and leaves the release page as a draft.
 name: Images
 on:
   push:

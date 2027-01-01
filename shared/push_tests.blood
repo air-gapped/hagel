@@ -46,10 +46,9 @@ case "${0##*/} $1 $2" in
 "gh release create") publish "$1 $2 $3 $6 $7 $8" && while [ "$1" != --notes-file ]; do shift; done && cp "$2" "$folder/draft" ;;
 "gh release upload") publish "$1 $2 $3 ${4##*/}" && cp "$4" "$folder/sent-${4##*/}" && sha256sum <"$4" | sed "s|-$|${4##*/}|" >>"$folder/files-of-draft" ;;
 "gh release view")
-    sed "s/^.*  $WRONG_FILE$/0  $WRONG_FILE/; s/\(.*\)  \(.*\)/{\"digest\":\"sha256:\1\",\"name\":\"\2\"}/" "$folder/files-of-draft" | jq "$([ -z "$WITHOUT_SUMS" ] && echo . || echo .digest=null)" | jq -s --argjson draft "$([ -e "$folder/page" ] && echo false || echo true)" '{assets: ., isDraft: $draft}' >"$folder/assets"
+    sed "s/^.*  $WRONG_FILE$/0  $WRONG_FILE/; s/\(.*\)  \(.*\)/{\"digest\":\"sha256:\1\",\"name\":\"\2\"}/" "$folder/files-of-draft" | jq "$([ -z "$WITHOUT_SUMS" ] && echo . || echo .digest=null)" | jq -s '{assets: .}' >"$folder/assets"
     answer "$(cat "$folder/assets")" "$@" ;;
 "gh release download") [ "$7" = "$WRONG_FILE" ] && echo another || cat "$folder/sent-$7" ;;
-"gh release edit") publish "$1 $2 $3 $6" && mv "$folder/draft" "$folder/page" && [ -z "$LOST_ANSWER" ] ;;
 "gh api -X") publish "$2 $3 $4" && rm "$folder/draft" "$folder/files-of-draft" ;;
 "gh api --paginate")
     [ -e "$folder/draft" ] || { answer "[]" "$@"; exit; }
@@ -86,7 +85,7 @@ esac
 
 fn run_release_script(folder: str, script: str, settings_that_override: [str]) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
     let arguments: Vec<str> = [folder.clone(), script.clone(), "BREAK_AT=0", "GITHUB_REF=refs/heads/main", "GITHUB_REPOSITORY=owner/name", "HAGEL_VERSION=$FIRST_VERSION",
-        "RELEASES=[]", "TAGS=[]", "COMPARED=ahead", "RELEASED_CHANGES=## Next release", "IMAGE_WITH_FFMPEG=", "LABELS=", "WRONG_TAG=", "WRONG_FILE=no-file", "WITHOUT_SUMS=", "NEWEST_ON_MAIN=COMMIT", "NOT_LOGGED_IN=", "LOST_ANSWER=", "REGISTRY_AUTH_FILE=login",
+        "RELEASES=[]", "TAGS=[]", "COMPARED=ahead", "RELEASED_CHANGES=## Next release", "IMAGE_WITH_FFMPEG=", "LABELS=", "WRONG_TAG=", "WRONG_FILE=no-file", "WITHOUT_SUMS=", "NEWEST_ON_MAIN=COMMIT", "NOT_LOGGED_IN=", "REGISTRY_AUTH_FILE=login",
         r#"RUNS={"workflow_runs":[{"head_sha":"COMMIT","status":"completed","conclusion":"success"}]}"#]
     for setting in settings_that_override { arguments.push(setting.clone()) }
     run_script(r#"
@@ -109,7 +108,7 @@ fn images_published_in_order(version: str) -> Vec<str> {
     calls
 }
 
-test "a release sends the tried images, then moves the tags, and makes the page last" {
+test "a release sends the tried images, then moves the tags, and makes a draft of the page last" {
     provide { std.sys.Host } {
         let temp = std.r#test.TempDir.with_prefix("hagel-release")?
         defer std.r#test.TempDir.close_quiet(move temp)
@@ -122,7 +121,8 @@ test "a release sends the tried images, then moves the tags, and makes the page 
         let files = ["$program-linux-x86_64.tar" for program in PUBLISHED_PROGRAMS]
         files.push("SHA256SUMS")
         assert calls[10..14] == ["release upload v$FIRST_VERSION $file" for file in files]
-        assert calls[14..] == ["release edit v$FIRST_VERSION --draft=false"]
+        assert calls.len() == 14
+        assert run.stdout.trim().ends_with("gh release edit v$FIRST_VERSION --repo owner/name --draft=false")
         let sums = lines_of(temp.path(), "files-of-draft")?
         let listed = run_script("cd \"$1\" && TZ=UTC tar --numeric-owner -tvf sent-tinyasr-linux-x86_64.tar | tr -s ' ' && tar -xOf sent-tinyasr-linux-x86_64.tar tinyasr-linux-x86_64/tinyasr", [temp.path()])?
         assert listed.stdout.lines() == [
@@ -132,7 +132,7 @@ test "a release sends the tried images, then moves the tags, and makes the page 
             "-rwxr-xr-x 0/0 39 2027-01-01 00:00 tinyasr-linux-x86_64/tinyasr"
             "program of sha256:first-tinyasr:/hagel"
         ]
-        let page = std.sys.Fs.read_text(temp.join("page")?)?
+        let page = std.sys.Fs.read_text(temp.join("draft")?)?
         assert page.contains("It sings.") && !page.contains("It hums.")
         let published_lines = lines_of(temp.path(), "repository/dist/published")?
         assert published_lines[3..] == sums[..3]
@@ -232,18 +232,7 @@ test "without one login that podman and skopeo both find, nothing is sent" {
     }
 }
 
-test "a page that opens but whose answer is lost is a finished release, so that it is signed" {
-    provide { std.sys.Host } {
-        let temp = std.r#test.TempDir.with_prefix("hagel-release")?
-        defer std.r#test.TempDir.close_quiet(move temp)
-        lay_out_repository_and_stand_ins(temp.path())?
-        let run = run_release_script(temp.path(), "push.sh", ["LOST_ANSWER=yes"])?
-        assert run.status is .Code { code: 0 }
-        assert lines_of(temp.path(), "repository/dist/published")?.len() == 6
-    }
-}
-
-test "a file that came out wrong on the page keeps the page closed" {
+test "nobody is asked to open a page with a file that came out wrong" {
     provide { std.sys.Host } {
         let temp = std.r#test.TempDir.with_prefix("hagel-release")?
         defer std.r#test.TempDir.close_quiet(move temp)
@@ -252,25 +241,25 @@ test "a file that came out wrong on the page keeps the page closed" {
             let run = run_release_script(temp.path(), "push.sh", ["WRONG_FILE=tinyasr-linux-x86_64.tar", "WITHOUT_SUMS=$without_sums"])?
             assert run.status is .Code { code: 1 }
             assert run.stderr.contains("tinyasr-linux-x86_64.tar on the release page is not the one that was sent")
-            assert !std.sys.Fs.exists(temp.join("page")?)?
+            assert !run.stdout.contains("--draft=false")
         }
         let run = run_release_script(temp.path(), "push.sh", ["WITHOUT_SUMS=yes"])?
         assert run.status is .Code { code: 0 }
-        assert std.sys.Fs.exists(temp.join("page")?)?
+        assert run.stdout.contains("--draft=false")
     }
 }
 
 @timeout(ms: 180000)
 test "after a break at any step of publishing, a second release makes everything whole" {
     provide { std.sys.Host } {
-        for step in 1..=15u64 {
+        for step in 1..=14u64 {
             let temp = std.r#test.TempDir.with_prefix("hagel-release")?
             defer std.r#test.TempDir.close_quiet(move temp)
             lay_out_repository_and_stand_ins(temp.path())?
             let broken_run = run_release_script(temp.path(), "push.sh", ["BREAK_AT=$step"])?
             assert !(broken_run.status is .Code { code: 0 })
             assert lines_of(temp.path(), "published")?.len() == step
-            assert !std.sys.Fs.exists(temp.join("page")?)?
+            assert !broken_run.stdout.contains("--draft=false")
             for program in PUBLISHED_PROGRAMS { std.sys.write_text(temp.join("repository/dist/tried/$program")?, "sha256:second-$program\n")? }
             let second_run = run_release_script(temp.path(), "push.sh", ["HAGEL_VERSION=$SECOND_VERSION"])?
             assert second_run.status is .Code { code: 0 }
@@ -279,8 +268,8 @@ test "after a break at any step of publishing, a second release makes everything
                     assert lines_of(temp.path(), "registry/docker___ghcr.io_air-gapped_hagel_${program}_$tag")? == ["sha256:second-$program"]
                 }
             }
-            assert std.sys.Fs.read_text(temp.join("page")?)?.contains(SECOND_VERSION)
-            assert !std.sys.Fs.exists(temp.join("draft")?)?
+            assert second_run.stdout.contains("--draft=false")
+            assert std.sys.Fs.read_text(temp.join("draft")?)?.contains(SECOND_VERSION)
             assert lines_of(temp.path(), "files-of-draft")?.len() == 4
             let deletions = [call.clone() for call in lines_of(temp.path(), "published")? if call.starts_with("-X DELETE")]
             assert deletions == if step > 10 { ["-X DELETE repos/owner/name/releases/4"] } else { [] }

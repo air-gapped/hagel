@@ -1,5 +1,5 @@
 #!/bin/sh
-# Publishes the images that scripts/release.sh has tried, then the programs in them as files on a release page, and the git tag: scripts/push.sh
+# Publishes the images that scripts/release.sh has tried, then puts the programs in them as files on a draft of a release page: scripts/push.sh
 # Needs HAGEL_VERSION, what scripts/may-release.sh needs, skopeo and jq. Log in with podman login first.
 # REGISTRY_AUTH_FILE names the file with the login. Without it podman and skopeo can look in different places.
 # If it breaks, start the whole release again: that makes a new version and moves every tag to it.
@@ -45,10 +45,10 @@ for program in $published_programs; do
     echo "| $program | \`$registry/$program:$HAGEL_VERSION\` | \`sha256:$digest\` |" >>dist/release-page.md
 done
 
-# The page is a draft until every file is there. The git tag comes when it is opened.
-made_by_a_broken_run=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+# A person looks at the draft and opens it. The git tag comes then. An older draft of this commit, from a broken run or not opened yet, goes away.
+older_drafts=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
     --jq ".[] | select(.draft and .author.login == \"github-actions[bot]\" and .target_commitish == \"$commit\") | .id")
-for draft in $made_by_a_broken_run; do gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$draft"; done
+for draft in $older_drafts; do gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$draft"; done
 gh release create "v$HAGEL_VERSION" --repo "$GITHUB_REPOSITORY" --draft --target "$commit" --title "$HAGEL_VERSION" --notes-file dist/release-page.md
 
 files=dist/release-files
@@ -83,5 +83,4 @@ for file in $(cut -d ' ' -f 3 dist/uploaded); do
     [ -n "$sum_on_page" ] || sum_on_page=sha256:$(gh release download "v$HAGEL_VERSION" --repo "$GITHUB_REPOSITORY" --pattern "$file" --output - | sha256sum | cut -d ' ' -f 1)
     grep -qxF "${sum_on_page#sha256:}  $file" dist/uploaded || stop "$file on the release page is not the one that was sent"
 done
-gh release edit "v$HAGEL_VERSION" --repo "$GITHUB_REPOSITORY" --draft=false ||
-    [ "$(gh release view "v$HAGEL_VERSION" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = false ] || stop "the release page is still a draft"
+echo "The release page is a draft. Look at it, then open it: gh release edit v$HAGEL_VERSION --repo $GITHUB_REPOSITORY --draft=false"

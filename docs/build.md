@@ -96,19 +96,25 @@ A release has one version: `0.1`, then the date and the time in UTC as one numbe
    gh workflow run images.yml
    ```
 
-4. Publish. This does the same again, and then sends the images:
+4. Publish. This does the same again, and then sends the images and makes a draft of the release page:
 
    ```sh
    gh workflow run images.yml -f release=true
    ```
 
-5. In `CHANGELOG.md`, change `Next release` to the version, and commit.
+5. Look at the draft on GitHub. If it is good, open it. The git tag comes then:
+
+   ```sh
+   gh release edit vVERSION --repo air-gapped/hagel --draft=false
+   ```
+
+6. In `CHANGELOG.md`, change `Next release` to the version, and commit.
 
 Do not push to `main` while it runs: only the newest commit there is released.
 
-Nothing is sent before all images have been built and tried. Then each image is sent under its version, and `0.1` and `latest` are moved to it. Last, the programs are taken out of those images and put on a release page as tar files, with their licences and checksums. The page is a draft until all of them are there. The git tag comes when it is opened.
+Nothing is sent before all images have been built and tried. Then each image is sent under its version, and `0.1` and `latest` are moved to it. Last, the programs are taken out of those images and put on a draft of the release page as tar files, with their licences and checksums.
 
-If it breaks on the way, `0.1` or `latest` can be new for some programs and old for others. Start step 4 again, as a new run and not with GitHub's "Re-run": it makes a new version, moves every tag to it, and deletes the draft that was left.
+If it breaks on the way, `0.1` or `latest` can be new for some programs and old for others. Start step 4 again, as a new run and not with GitHub's "Re-run": it makes a new version, moves every tag to it, and deletes the draft that was left. A new run for the same commit also deletes a draft that waits to be opened.
 
 [The first step](../scripts/may-release.sh) refuses, and says why, if the commit is not the newest on `main`, its run is not green, it is not newer than the last release, or `CHANGELOG.md` says nothing new.
 
@@ -117,8 +123,6 @@ Of EmbeddingGemma 2 only the image with media is published, never the text-only 
 GitHub then signs where the images and the files came from. [Anybody can check that](check-origin.md), also without the internet.
 
 If only the job `attest` failed, run it again with GitHub's "Re-run failed jobs".
-
-If the release page is open but the job `release` failed, nothing was signed, and the same commit is refused. Write under `## Next release` why there is a new release, push that, and start at step 2.
 
 ## Before you commit
 
