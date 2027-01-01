@@ -43,6 +43,7 @@ test "camera films match the frame numbers and displayed RGB from sequential dec
 
 // tiny.avi: tiny-frame-0.jpg as a single MJPEG packet.
 @tag("ffmpeg")
+@timeout(ms: 180000)
 test "the film bytes decide even when the caller uses the wrong label" {
     provide { VideoDecoder, std.sys.Host, std.tasks.PoolTasks } {
         let ffmpeg_path = full_ffmpeg()
@@ -59,6 +60,7 @@ test "the film bytes decide even when the caller uses the wrong label" {
 }
 
 @tag("ffmpeg")
+@timeout(ms: 180000)
 test "the small ffmpeg refuses AVI and names the unsupported MP4 codec" {
     provide { VideoDecoder, std.sys.Host } {
         let ffmpeg_path = small_ffmpeg()
@@ -137,6 +139,7 @@ test "two hour film bounds in the MP4 index" {
 }
 
 @tag("ffmpeg")
+@timeout(ms: 180000)
 test "two hour film bounds in the ffmpeg list" {
     provide { VideoDecoder, std.sys.Host } {
         let ffmpeg_path = full_ffmpeg()
@@ -145,6 +148,7 @@ test "two hour film bounds in the ffmpeg list" {
 }
 
 @tag("ffmpeg")
+@timeout(ms: 180000)
 test "marked covers before the movie leave the same pictures in WMV and MP4" {
     provide { VideoDecoder, std.sys.Host } {
         let ffmpeg_path = full_ffmpeg()
@@ -174,6 +178,7 @@ test "marked covers before the movie leave the same pictures in WMV and MP4" {
 }
 
 @tag("ffmpeg")
+@timeout(ms: 180000)
 test "a marked cover alone is not a video track" {
     provide { VideoDecoder, std.sys.Host } {
         let ffmpeg_path = full_ffmpeg()

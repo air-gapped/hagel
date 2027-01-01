@@ -26,6 +26,7 @@ answer() {
     printf '%s' "$reply" | sed "s/COMMIT/$commit/g" | jq -r "${2:-.}"
 }
 case "${0##*/} $1 $2" in
+"podman login --get-login" | "skopeo login --get-login") [ "${0##*/}" != "$NOT_LOGGED_IN" ] ;;
 "podman image inspect")
     case $4 in
     *Labels*) echo "${LABELS:-$HAGEL_VERSION $commit}" ;;
@@ -45,9 +46,9 @@ case "${0##*/} $1 $2" in
 "gh release create") publish "$1 $2 $3 $6 $7 $8" && while [ "$1" != --notes-file ]; do shift; done && cp "$2" "$folder/draft" ;;
 "gh release upload") publish "$1 $2 $3 ${4##*/}" && sha256sum <"$4" | sed "s|-$|${4##*/}|" >>"$folder/files-of-draft" ;;
 "gh release view")
-    sed "s/^.*  $WRONG_FILE$/0  $WRONG_FILE/; s/\(.*\)  \(.*\)/{\"digest\":\"sha256:\1\",\"name\":\"\2\"}/" "$folder/files-of-draft" | jq -s '{assets: .}' >"$folder/assets"
+    sed "s/^.*  $WRONG_FILE$/0  $WRONG_FILE/; s/\(.*\)  \(.*\)/{\"digest\":\"sha256:\1\",\"name\":\"\2\"}/" "$folder/files-of-draft" | jq -s --argjson draft "$([ -e "$folder/page" ] && echo false || echo true)" '{assets: ., isDraft: $draft}' >"$folder/assets"
     answer "$(cat "$folder/assets")" "$@" ;;
-"gh release edit") publish "$1 $2 $3 $6" && mv "$folder/draft" "$folder/page" ;;
+"gh release edit") publish "$1 $2 $3 $6" && mv "$folder/draft" "$folder/page" && [ -z "$LOST_ANSWER" ] ;;
 "gh api -X") publish "$2 $3 $4" && rm "$folder/draft" "$folder/files-of-draft" ;;
 "gh api --paginate")
     [ -e "$folder/draft" ] || { answer "[]" "$@"; exit; }
@@ -56,7 +57,7 @@ case "${0##*/} $1 $2" in
 "gh api "*/runs*) answer "$RUNS" "$@" ;;
 "gh api "*/matching-refs/*) answer "$TAGS" "$@" ;;
 "gh api "*/compare/*) answer "{\"status\":\"$COMPARED\"}" "$@" ;;
-"gh api "*/contents/.github*) answer "[{\"name\":\"workflows\",\"sha\":\"${WORKFLOWS:-$(git -C "$folder/repository" rev-parse HEAD:.github/workflows)}\"}]" "$@" ;;
+"gh api "*/commits/main) answer "{\"sha\":\"$NEWEST_ON_MAIN\"}" "$@" ;;
 "gh api "*/contents/CHANGELOG*) echo "$RELEASED_CHANGES" ;;
 *) echo "the stand-in does not know: $0 $*" >&2; exit 9 ;;
 esac
@@ -84,7 +85,7 @@ esac
 
 fn run_release_script(folder: str, script: str, settings_that_override: [str]) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
     let arguments: Vec<str> = [folder.clone(), script.clone(), "BREAK_AT=0", "GITHUB_REF=refs/heads/main", "GITHUB_REPOSITORY=owner/name", "HAGEL_VERSION=$FIRST_VERSION",
-        "RELEASES=[]", "TAGS=[]", "COMPARED=ahead", "RELEASED_CHANGES=## Next release", "IMAGE_WITH_FFMPEG=", "LABELS=", "WRONG_TAG=", "WRONG_FILE=no-file", "WORKFLOWS=",
+        "RELEASES=[]", "TAGS=[]", "COMPARED=ahead", "RELEASED_CHANGES=## Next release", "IMAGE_WITH_FFMPEG=", "LABELS=", "WRONG_TAG=", "WRONG_FILE=no-file", "NEWEST_ON_MAIN=COMMIT", "NOT_LOGGED_IN=", "LOST_ANSWER=", "REGISTRY_AUTH_FILE=login",
         r#"RUNS={"workflow_runs":[{"head_sha":"COMMIT","status":"completed","conclusion":"success"}]}"#]
     for setting in settings_that_override { arguments.push(setting.clone()) }
     run_script(r#"
@@ -151,7 +152,7 @@ test "a commit that may not be released is refused with the reason, and nothing 
             ([run_of("another", "completed", "\"success\"")], "has not started")
             ([run_of("COMMIT", "in_progress", "null")], "have not ended")
             ([run_of("COMMIT", "completed", "\"failure\"")], "did not pass: failure")
-            (["WORKFLOWS=another"], "other workflow files")
+            (["NEWEST_ON_MAIN=another"], "not the newest commit on main")
             ([r#"TAGS=[{"ref":"refs/tags/v"}]"#], "is there already")
             ([earlier_release.clone(), "COMPARED=behind"], "not newer")
             ([earlier_release.clone(), "COMPARED=identical"], "not newer")
@@ -208,6 +209,31 @@ test "a registry that holds another image than the tried one gets no tag and no 
         let run = run_release_script(temp.path(), "push.sh", ["WRONG_TAG=latest"])?
         assert run.status is .Code { code: 1 }
         assert lines_of(temp.path(), "published")? == images_published_in_order(FIRST_VERSION)
+    }
+}
+
+test "without one login that podman and skopeo both find, nothing is sent" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("hagel-release")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        lay_out_repository_and_stand_ins(temp.path())?
+        for (setting, reason) in [("NOT_LOGGED_IN=podman", "podman is not logged in"), ("NOT_LOGGED_IN=skopeo", "skopeo is not logged in"), ("REGISTRY_AUTH_FILE=", "REGISTRY_AUTH_FILE")] {
+            let run = run_release_script(temp.path(), "push.sh", [setting.clone()])?
+            assert !(run.status is .Code { code: 0 })
+            assert run.stderr.contains(reason)
+        }
+        assert lines_of(temp.path(), "published")?.is_empty()
+    }
+}
+
+test "a page that opens but whose answer is lost is a finished release, so that it is signed" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("hagel-release")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        lay_out_repository_and_stand_ins(temp.path())?
+        let run = run_release_script(temp.path(), "push.sh", ["LOST_ANSWER=yes"])?
+        assert run.status is .Code { code: 0 }
+        assert lines_of(temp.path(), "repository/dist/published")?.len() == 7
     }
 }
 

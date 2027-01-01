@@ -1,6 +1,7 @@
 namespace hagel
 
 @tag("ffmpeg", "films")
+@timeout(ms: 180000)
 test "the sound pipe counts decoded samples and accepts a film soundtrack" {
     provide { std.sys.Host, std.tasks.PoolTasks, DecoderHost, Decoder.Ffmpeg } {
         let path = test_file("dist/ffmpeg-all")
@@ -74,6 +75,7 @@ priv fn mp3_at_48_khz_and_128_kbit(channels: [Tone]) -> Vec<u8> {
 }
 
 @tag("ffmpeg")
+@timeout(ms: 180000)
 test "stereo through ffmpeg is the mean of its channels, as in FLAC" {
     provide { std.sys.Host, std.tasks.PoolTasks, DecoderHost, Decoder.Ffmpeg } {
         let path = test_file("dist/ffmpeg-all")

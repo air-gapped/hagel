@@ -25,9 +25,9 @@ case $run in
 "$commit "*) stop "the tests of this commit on main have not ended" ;;
 *) stop "a push to main has not started the tests of this commit" ;;
 esac
-# GitHub lets no workflow tag a commit whose workflow files differ from those on main.
-workflows_on_main=$(gh api "$from_github/contents/.github?ref=main" --jq '.[] | select(.name == "workflows") | .sha')
-[ "$workflows_on_main" = "$(git rev-parse HEAD:.github/workflows)" ] || stop "main has other workflow files than this commit: release the newest commit"
+# An old run that is started again must not move 0.1 and latest back. GitHub also lets no workflow tag a commit whose workflow files differ from main's.
+newest_on_main=$(gh api "$from_github/commits/main" --jq .sha)
+[ "$newest_on_main" = "$commit" ] || stop "this is not the newest commit on main, $newest_on_main: start a new run"
 [ "$(gh api "$from_github/git/matching-refs/tags/v$version" --jq length)" = 0 ] || stop "the tag v$version is there already"
 
 mkdir -p dist

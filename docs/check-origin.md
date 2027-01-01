@@ -31,7 +31,9 @@ Carry in all three files, and the image if you want one.
 Check the signature. It is right if the command ends with 0:
 
 ```sh
-gh attestation verify FILE --repo air-gapped/hagel --bundle sha256:CHECKSUM.jsonl --custom-trusted-root trusted_root.jsonl
+gh attestation verify FILE --repo air-gapped/hagel \
+  --signer-workflow air-gapped/hagel/.github/workflows/images.yml --source-ref refs/heads/main \
+  --bundle sha256:CHECKSUM.jsonl --custom-trusted-root trusted_root.jsonl
 ```
 
 For an image, also look that your registry has that very image. Both lines must show the same sum:

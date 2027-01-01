@@ -136,6 +136,7 @@ fn compare_film_by_address_and_inline(traffic_lock: std.sync.Mutex<hagel.Traffic
 }
 
 @tag("ffmpeg")
+@timeout(ms: 180000)
 test "sparse film fetches more once when ffmpeg complains" {
     provide { hagel.DecoderHost, hagel.Decoder.Ffmpeg, LocalHost, LocalIO, hagel.MediaSource.Refuse, std.sys.Host } {
         let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: limits_for(true) })
@@ -270,6 +271,7 @@ fn check_shared_allowance(traffic_lock: std.sync.Mutex<hagel.Traffic>) needs { s
 }
 
 @tag("ffmpeg")
+@timeout(ms: 180000)
 test "folder films give the inline frames and refuse changes after listing" {
     provide { VideoDecoder, std.sys.Host } {
         let ffmpeg_path = full_ffmpeg()

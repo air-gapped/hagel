@@ -1,12 +1,13 @@
 #!/bin/sh
 # Publishes the images that scripts/release.sh has tried, then the programs in them as files on a release page, and the git tag: scripts/push.sh
 # Needs HAGEL_VERSION, what scripts/may-release.sh needs, skopeo and jq. Log in with podman login first.
+# REGISTRY_AUTH_FILE names the file with the login. Without it podman and skopeo can look in different places.
 # If it breaks, start the whole release again: that makes a new version and moves every tag to it.
 set -eu
 cd "$(dirname "$0")/.."
 . ./scripts/program.sh
 stop() { echo "push.sh: $*" >&2; exit 1; }
-: "${HAGEL_VERSION:?the version that scripts/release.sh built}"
+: "${HAGEL_VERSION:?the version that scripts/release.sh built}" "${REGISTRY_AUTH_FILE:?the file that podman login wrote}"
 registry=ghcr.io/air-gapped/hagel
 scripts/may-release.sh >/dev/null
 commit=$(git rev-parse HEAD)
@@ -17,6 +18,7 @@ for program in $published_programs; do
     [ "$labels" = "$HAGEL_VERSION $commit" ] || stop "the image of $program is of $labels, not of $HAGEL_VERSION $commit"
     scripts/holds-no-ffmpeg.sh "$image_id"
 done
+for tool in podman skopeo; do "$tool" login --get-login "${registry%%/*}" >/dev/null || stop "$tool is not logged in to ${registry%%/*}"; done
 
 for program in $published_programs; do
     podman push "$(cat "dist/tried/$program")" "docker://$registry/$program:$HAGEL_VERSION"
@@ -72,4 +74,5 @@ cat dist/uploaded >>dist/published
 upload_and_delete SHA256SUMS
 gh release view "v$HAGEL_VERSION" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[] | "\(.digest | ltrimstr("sha256:"))  \(.name)"' | sort >dist/on-the-page
 sort dist/uploaded | cmp - dist/on-the-page || stop "a file on the release page is not the one that was sent"
-gh release edit "v$HAGEL_VERSION" --repo "$GITHUB_REPOSITORY" --draft=false
+gh release edit "v$HAGEL_VERSION" --repo "$GITHUB_REPOSITORY" --draft=false ||
+    [ "$(gh release view "v$HAGEL_VERSION" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = false ] || stop "the release page is still a draft"

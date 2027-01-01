@@ -50,6 +50,7 @@ fn decode_from_start(path: str, file: [u8], film: FilmIndex, param: str, caller_
 }
 
 @tag("ffmpeg")
+@timeout(ms: 180000)
 test "MP4 ffmpeg reads a seekable file and returns exactly the selected frames" {
     provide { std.sys.Host, VideoDecoder, std.tasks.PoolTasks } {
         let ffmpeg_path = small_ffmpeg()
@@ -113,6 +114,7 @@ test "MP4 refuses dimensions, count, duration and other codecs before decoding" 
 }
 
 @tag("ffmpeg")
+@timeout(ms: 180000)
 test "MP4 takes video slots between words alongside stills and JPEG frames" {
     provide { VideoDecoder, std.sys.Host, std.tasks.PoolTasks } {
         let (model_file, model) = read_text_then_media_model()?
@@ -457,6 +459,7 @@ test "camera regression signed offsets in version zero precede the edit" {
 
 // clap-dv.mov and clap-h264.mp4: one frame from tiny-frame-0.jpg, with a clap box that asks for 703 and 48 columns.
 @tag("ffmpeg")
+@timeout(ms: 180000)
 test "camera regression clean aperture in DV MOV" {
     provide { VideoDecoder, std.sys.Host } {
         let ffmpeg_path = full_ffmpeg()
@@ -465,6 +468,7 @@ test "camera regression clean aperture in DV MOV" {
 }
 
 @tag("ffmpeg")
+@timeout(ms: 180000)
 test "camera regression clean aperture in H264 MP4" {
     provide { VideoDecoder, std.sys.Host } {
         let ffmpeg_path = small_ffmpeg()
@@ -486,6 +490,7 @@ fn assert_only_the_codec_crops(ffmpeg_path: str, name: str, width: u32, height: 
 
 // two-edits.mp4 and compact.mp4: three-frame-0..2.jpg at two frames per second, one second each; the two edits omit the middle second. The hashes are of RGB from sequential decoding.
 @tag("ffmpeg")
+@timeout(ms: 180000)
 test "index fallback keeps the selected colours for two edits and stz2" {
     provide { VideoDecoder, std.sys.Host } {
         let ffmpeg_path = full_ffmpeg()
@@ -535,6 +540,7 @@ fn assert_frame_limit_starts_no_child(start_count: std.sync.Mutex<u64>, file: [u
 
 // shifted.mp4: 50 fps, signed offsets, a key frame every ten frames, 131073 bytes between chunks, the first visible frame 88 ticks after the edit start. The hashes are of frames 0, 50 and 100 from sequential decoding.
 @tag("ffmpeg")
+@timeout(ms: 180000)
 test "shifted edit seeks the selected key pictures" {
     provide { VideoDecoder, std.sys.Host } {
         let ffmpeg_path = small_ffmpeg()

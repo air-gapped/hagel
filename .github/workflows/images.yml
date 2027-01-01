@@ -77,6 +77,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           ACTOR: ${{ github.actor }}
+          REGISTRY_AUTH_FILE: ${{ runner.temp }}/registry-login.json
   attest: # GitHub signs where the images and the files came from. It does that for public repositories.
     needs: release
     if: ${{ !github.event.repository.private }}
