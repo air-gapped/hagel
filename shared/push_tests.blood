@@ -98,8 +98,6 @@ fn run_release_script(folder: str, script: str, settings_that_override: [str]) -
     "#, arguments)?
 }
 
-fn sha256_of(text: str) -> str needs { std.sys.Process } fails { std.sys.IoError } { run_script("printf %s \"$1\" | sha256sum | cut -d ' ' -f 1", [text.clone()])?.stdout.trim() }
-
 fn lines_of(folder: str, name: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } { std.sys.Fs.read_text(std.path.join(folder, name))?.lines() }
 
 fn images_published_in_order(version: str) -> Vec<str> {
@@ -121,16 +119,23 @@ test "a release sends the tried images, then moves the tags, and makes the page 
         let calls = lines_of(temp.path(), "published")?
         assert calls[..9] == images_published_in_order(FIRST_VERSION)
         assert calls[9].starts_with("release create v$FIRST_VERSION --draft --target ")
-        let files = ["$program-linux-x86_64" for program in PUBLISHED_PROGRAMS]
-        for file in ["licenses.tar.gz", "SHA256SUMS"] { files.push(file.clone()) }
-        assert calls[10..15] == ["release upload v$FIRST_VERSION $file" for file in files]
-        assert calls[15..] == ["release edit v$FIRST_VERSION --draft=false"]
+        let files = ["$program-linux-x86_64.tar" for program in PUBLISHED_PROGRAMS]
+        files.push("SHA256SUMS")
+        assert calls[10..14] == ["release upload v$FIRST_VERSION $file" for file in files]
+        assert calls[14..] == ["release edit v$FIRST_VERSION --draft=false"]
         let sums = lines_of(temp.path(), "files-of-draft")?
-        assert sums[0] == "${sha256_of("program of sha256:first-tinyasr:/hagel\n")?}  tinyasr-linux-x86_64"
+        let listed = run_script("cd \"$1\" && TZ=UTC tar --numeric-owner -tvf sent-tinyasr-linux-x86_64.tar | tr -s ' ' && tar -xOf sent-tinyasr-linux-x86_64.tar tinyasr-linux-x86_64/tinyasr", [temp.path()])?
+        assert listed.stdout.lines() == [
+            "drwxr-xr-x 0/0 0 2027-01-01 00:00 tinyasr-linux-x86_64/"
+            "drwxr-xr-x 0/0 0 2027-01-01 00:00 tinyasr-linux-x86_64/licenses/"
+            "-rw-r--r-- 0/0 40 2027-01-01 00:00 tinyasr-linux-x86_64/licenses/LICENSE"
+            "-rwxr-xr-x 0/0 39 2027-01-01 00:00 tinyasr-linux-x86_64/tinyasr"
+            "program of sha256:first-tinyasr:/hagel"
+        ]
         let page = std.sys.Fs.read_text(temp.join("page")?)?
         assert page.contains("It sings.") && !page.contains("It hums.")
         let published_lines = lines_of(temp.path(), "repository/dist/published")?
-        assert published_lines[3..] == sums[..4]
+        assert published_lines[3..] == sums[..3]
         for published in published_lines[..3] {
             let digest_and_image = published.split("  ")
             assert page.contains("`${digest_and_image[1]}:$FIRST_VERSION` | `sha256:${digest_and_image[0]}`")
@@ -234,7 +239,7 @@ test "a page that opens but whose answer is lost is a finished release, so that 
         lay_out_repository_and_stand_ins(temp.path())?
         let run = run_release_script(temp.path(), "push.sh", ["LOST_ANSWER=yes"])?
         assert run.status is .Code { code: 0 }
-        assert lines_of(temp.path(), "repository/dist/published")?.len() == 7
+        assert lines_of(temp.path(), "repository/dist/published")?.len() == 6
     }
 }
 
@@ -244,9 +249,9 @@ test "a file that came out wrong on the page keeps the page closed" {
         defer std.r#test.TempDir.close_quiet(move temp)
         lay_out_repository_and_stand_ins(temp.path())?
         for without_sums in ["", "yes"] {
-            let run = run_release_script(temp.path(), "push.sh", ["WRONG_FILE=tinyasr-linux-x86_64", "WITHOUT_SUMS=$without_sums"])?
+            let run = run_release_script(temp.path(), "push.sh", ["WRONG_FILE=tinyasr-linux-x86_64.tar", "WITHOUT_SUMS=$without_sums"])?
             assert run.status is .Code { code: 1 }
-            assert run.stderr.contains("tinyasr-linux-x86_64 on the release page is not the one that was sent")
+            assert run.stderr.contains("tinyasr-linux-x86_64.tar on the release page is not the one that was sent")
             assert !std.sys.Fs.exists(temp.join("page")?)?
         }
         let run = run_release_script(temp.path(), "push.sh", ["WITHOUT_SUMS=yes"])?
@@ -258,7 +263,7 @@ test "a file that came out wrong on the page keeps the page closed" {
 @timeout(ms: 180000)
 test "after a break at any step of publishing, a second release makes everything whole" {
     provide { std.sys.Host } {
-        for step in 1..=16u64 {
+        for step in 1..=15u64 {
             let temp = std.r#test.TempDir.with_prefix("hagel-release")?
             defer std.r#test.TempDir.close_quiet(move temp)
             lay_out_repository_and_stand_ins(temp.path())?
@@ -276,7 +281,7 @@ test "after a break at any step of publishing, a second release makes everything
             }
             assert std.sys.Fs.read_text(temp.join("page")?)?.contains(SECOND_VERSION)
             assert !std.sys.Fs.exists(temp.join("draft")?)?
-            assert lines_of(temp.path(), "files-of-draft")?.len() == 5
+            assert lines_of(temp.path(), "files-of-draft")?.len() == 4
             let deletions = [call.clone() for call in lines_of(temp.path(), "published")? if call.starts_with("-X DELETE")]
             assert deletions == if step > 10 { ["-X DELETE repos/owner/name/releases/4"] } else { [] }
         }

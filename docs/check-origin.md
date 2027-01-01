@@ -10,7 +10,7 @@ GitHub signs each published image and each file on a release page: which reposit
    skopeo inspect --raw docker://ghcr.io/air-gapped/hagel/tinyasr:VERSION >manifest.json
    ```
 
-2. Get its signature. `gh` must be logged in. FILE is the program or `manifest.json`:
+2. Get its signature. `gh` must be logged in. FILE is the tar file or `manifest.json`:
 
    ```sh
    gh attestation download FILE --repo air-gapped/hagel

@@ -106,7 +106,7 @@ A release has one version: `0.1`, then the date and the time in UTC as one numbe
 
 Do not push to `main` while it runs: only the newest commit there is released.
 
-Nothing is sent before all images have been built and tried. Then each image is sent under its version, and `0.1` and `latest` are moved to it. Last, the programs are taken out of those images and put on a release page as files, with their licences and checksums. The page is a draft until all of them are there. The git tag comes when it is opened.
+Nothing is sent before all images have been built and tried. Then each image is sent under its version, and `0.1` and `latest` are moved to it. Last, the programs are taken out of those images and put on a release page as tar files, with their licences and checksums. The page is a draft until all of them are there. The git tag comes when it is opened.
 
 If it breaks on the way, `0.1` or `latest` can be new for some programs and old for others. Start step 4 again, as a new run and not with GitHub's "Re-run": it makes a new version, moves every tag to it, and deletes the draft that was left.
 

@@ -44,7 +44,6 @@ for program in $published_programs; do
     echo "$digest  $registry/$program" >>dist/published
     echo "| $program | \`$registry/$program:$HAGEL_VERSION\` | \`sha256:$digest\` |" >>dist/release-page.md
 done
-printf '\n%s\n' "The files below are the same programs without a container, for Linux on x86-64. Make one runnable first, then start it: \`chmod +x tinyasr-linux-x86_64\`, then \`./tinyasr-linux-x86_64\`. It listens on 127.0.0.1:8080." >>dist/release-page.md
 
 # The page is a draft until every file is there. The git tag comes when it is opened.
 made_by_a_broken_run=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
@@ -54,22 +53,27 @@ gh release create "v$HAGEL_VERSION" --repo "$GITHUB_REPOSITORY" --draft --target
 
 files=dist/release-files
 rm -rf "$files"
-mkdir -p "$files/licenses"
+mkdir -p "$files"
 upload_and_delete() {
     (cd "$files" && sha256sum "$1") >>dist/uploaded
     gh release upload "v$HAGEL_VERSION" "$files/$1" --repo "$GITHUB_REPOSITORY"
     rm "$files/$1"
 }
 : >dist/uploaded
+# The time of the version and no name of a user, so that the same image gives the same file.
+version_time=$(echo "${HAGEL_VERSION##*.}" | sed 's/^\(.\{8\}\)\(..\)\(..\)$/\1 \2:\3 UTC/')
 for program in $published_programs; do
+    folder=$program-linux-x86_64
+    mkdir "$files/$folder"
     container=$(podman create "$(cat "dist/tried/$program")")
-    podman cp "$container:/licenses" "$files/licenses/$program"
-    podman cp "$container:/hagel" "$files/$program-linux-x86_64"
+    podman cp "$container:/licenses" "$files/$folder/licenses"
+    podman cp "$container:/hagel" "$files/$folder/$program"
     podman rm "$container" >/dev/null
-    upload_and_delete "$program-linux-x86_64"
+    chmod 755 "$files/$folder/$program"
+    tar -cf "$files/$folder.tar" --format=ustar --sort=name --owner=0 --group=0 --numeric-owner --mode=u=rwX,go=rX --mtime="$version_time" -C "$files" "$folder"
+    rm -r "${files:?}/$folder"
+    upload_and_delete "$folder.tar"
 done
-tar -czf "$files/licenses.tar.gz" -C "$files" licenses
-upload_and_delete licenses.tar.gz
 cp dist/uploaded "$files/SHA256SUMS"
 cat dist/uploaded >>dist/published
 upload_and_delete SHA256SUMS
