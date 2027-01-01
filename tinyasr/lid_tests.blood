@@ -83,13 +83,13 @@ test "of two calls at once only the one with keywords hears them" {
         let codes = languages(engine, true)
         let vad = tinyasr.vad.Vad.from_onnx(std.sys.Fs.read("models/silero_vad.onnx")?)?
         let guesser = LanguageGuesser.new(engine, "sv", std.sys.Fs.read("models/tinylid.bin")?)?
-        let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: program_config("", 1, codes).limits })
+        let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: program_config("", codes).limits })
         defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
         let uploads = [upload(SWEDISH)?, upload(SWEDISH, "", [("keywords[]", "dE andra"), ("keywords[]", "LjudRedigering"), ("keywords[]", "Ελλάδα"), ("keywords[]", "Kostymdesign"), ("keywords[]", "filmen"), ("keywords[]", "nomineringarnas")])?]
         let results = std.tasks.par_map_dynamic([0u64, 1], 1) { index =>
             let call = hagel.Call.new(traffic_lock, http.ConnId { slot: 1, gen: 1 }, index)
             let notes = hagel.CallNotes {}
-            let text = match move (try transcribe_call(engine, model, vad, codes, 1, call, "multipart/form-data; boundary=a", uploads[index], guesser, mut notes)) {
+            let text = match move (try transcribe_call(engine, model, vad, codes, call, "multipart/form-data; boundary=a", uploads[index], guesser, mut notes)) {
                 .Ok(done) => done.body
                 .Err(refusal) => refusal.message
             }
@@ -114,7 +114,7 @@ test "two callers get their own language and silence has a default" {
         let engine = open_engine(model)?
         let codes = languages(engine, true)
         let vad = tinyasr.vad.Vad.from_onnx(std.sys.Fs.read("models/silero_vad.onnx")?)?
-        let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: program_config("", 1, codes).limits })
+        let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: program_config("", codes).limits })
         defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
         let kind = "multipart/form-data; boundary=a"
         let finder_file = std.sys.Fs.read("models/tinylid.bin")?
@@ -124,7 +124,7 @@ test "two callers get their own language and silence has a default" {
         let results = std.tasks.par_map_dynamic([1u64, 2], 1) { number =>
             let call = hagel.Call.new(traffic_lock, http.ConnId { slot: number.to_u32(), gen: 1 }, number)
             let notes = hagel.CallNotes {}
-            let language = match move (try transcribe_call(engine, model, vad, codes, 1, call, kind, if number == 1 { swedish } else { english }, guesser, mut notes)) {
+            let language = match move (try transcribe_call(engine, model, vad, codes, call, kind, if number == 1 { swedish } else { english }, guesser, mut notes)) {
                 .Ok(done) => done.headers[0].1.clone()
                 .Err(refusal) => refusal.message
             }
@@ -138,7 +138,7 @@ test "two callers get their own language and silence has a default" {
             traffic_lock.with({ mut traffic => traffic.answers.clear() })
             let choice = LanguageGuesser.new(engine, setting, finder_file)?
             let notes = hagel.CallNotes {}
-            let done = transcribe_call(engine, model, vad, codes, 1, call, kind, upload(path, lang)?, choice, mut notes)?
+            let done = transcribe_call(engine, model, vad, codes, call, kind, upload(path, lang)?, choice, mut notes)?
             assert done.headers[0] == ("Content-Language", expected.clone())
             assert notes.comma_led_log_json.contains("\"language_source\":\"$source\"")
             assert std.json.Cursor.new(done.body).field("language")?.as_str()? == expected
@@ -148,7 +148,7 @@ test "two callers get their own language and silence has a default" {
         for (sound_path, listed, expected, source) in [(SWEDISH, "en sv", "sv", "guessed"), (ENGLISH, "sv en", "en", "guessed"), (SWEDISH, "de", "de", "named"), (path, "en sv", "en", "fallback")] {
             traffic_lock.with({ mut traffic => traffic.answers.clear() })
             let notes = hagel.CallNotes {}
-            let done = transcribe_call(engine, model, vad, codes, 1, call, kind, upload(sound_path, "", [("languages[]", listed_language.clone()) for listed_language in std.text.split(listed, " ")])?, only_danish, mut notes)?
+            let done = transcribe_call(engine, model, vad, codes, call, kind, upload(sound_path, "", [("languages[]", listed_language.clone()) for listed_language in std.text.split(listed, " ")])?, only_danish, mut notes)?
             assert done.headers[0] == ("Content-Language", expected.clone())
             assert notes.comma_led_log_json.contains("\"language_source\":\"$source\"")
         }

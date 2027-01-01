@@ -1,8 +1,8 @@
 namespace tinyasr
 
 test "the start log and the metrics name what they count" {
-    let config = program_config("", 1, [])
-    for name in ["recording_seconds", "short_recording_seconds", "pieces_at_once", "piece_work_bytes", "short_piece_work_bytes"] { assert config.comma_led_limits_log_json.contains("\"$name\":") }
+    let config = program_config("", [])
+    for name in ["recording_seconds", "short_recording_seconds", "piece_work_bytes", "short_piece_work_bytes"] { assert config.comma_led_limits_log_json.contains("\"$name\":") }
     assert config.counter_names_and_help.map({ counter => counter.0.clone() }) == ["hagel_recordings_total", "hagel_sound_seconds_total"]
 }
 
@@ -94,14 +94,14 @@ test "a quiet gap after a change of speaker still gets its words" {
         let model = map.view_of()
         let engine = open_engine(model)?
         let vad = tinyasr.vad.Vad.from_onnx(std.sys.Fs.read("models/silero_vad.onnx")?)?
-        let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: program_config("", 1, languages(engine)).limits })
+        let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: program_config("", languages(engine)).limits })
         defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
         let call = hagel.Call.new(traffic_lock, http.ConnId { slot: 1, gen: 1 }, 1)
         for (lang, start, end, phrase) in [("da", 0u64, 478u64, "yderliggende øer"), ("ru", 36u64, 136u64, "главное направление"), ("ru", 0u64, 316u64, "Она")] {
             let samples = hagel.read_sound(clip("tinyasr/speech/$lang.flac")?, 30, 30)?
             let words: Vec<Word> = []
             let part = samples[start * FRAME_SAMPLES..end * FRAME_SAMPLES]
-            transcribe_pieces(engine, model, vad, part, voice_chances(vad, part, call), lang, 1, call, tinyasr.model.KeywordGraph {}) { _start, _end, heard => for word in heard { words.push(word.clone()) } }
+            transcribe_pieces(engine, model, vad, part, voice_chances(vad, part, call), lang, call, tinyasr.model.KeywordGraph {}) { _start, _end, heard => for word in heard { words.push(word.clone()) } }
             let text = finished_text(words, writing_rules(engine, lang)).0
             assert std.text.split(text, phrase).len() == 2
         }
@@ -126,15 +126,13 @@ fn recordings(files: [(str,str)], missed: str = "") needs { hagel.Decoder, std.s
         assert supported_language_code(name, codes)? == code
     }
     let vad = tinyasr.vad.Vad.from_onnx(std.sys.Fs.read("models/silero_vad.onnx")?)?
-    let width = max_pieces_at_once(std.tasks.Tasks.width())
-    assert width > 0 && width * work_bytes(30) + work_bytes(MAX_SHORT_RECORDING_SECONDS) <= MAX_ENGINE_WORK_BYTES
-    let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: program_config("", width, codes).limits })
+    let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: program_config("", codes).limits })
     defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
     let conn = http.ConnId { slot: 1, gen: 1 }
     let call = hagel.Call.new(traffic_lock, conn, 1)
     if missed != "" {
         let notes = hagel.CallNotes {}
-        let done = transcribe_call(engine, model, vad, codes, width, call, "multipart/form-data; boundary=a", upload(missed, "pt")?, guesser, mut notes)?
+        let done = transcribe_call(engine, model, vad, codes, call, "multipart/form-data; boundary=a", upload(missed, "pt")?, guesser, mut notes)?
         traffic_lock.with({ mut traffic => traffic.answers.clear() })
         let answer_json = std.json.Cursor.new(done.body)
         let gap = answer_json.field("unheard")?.index(0)?
@@ -144,7 +142,7 @@ fn recordings(files: [(str,str)], missed: str = "") needs { hagel.Decoder, std.s
         let logged = "{\"request\":1${notes.comma_led_log_json}}"
         assert (std.json.Cursor.new(logged).field("unheard_seconds")?.as_f64()? - 5.08).abs() < 0.000001
     }
-    let .Err(wrong_model) = try transcribe_call(engine, model[1..], vad, codes, width, call, "multipart/form-data; boundary=a", upload("tinyasr/speech/sv.wav", "sv")?, guesser, mut hagel.CallNotes {}) else { assert false; return }
+    let .Err(wrong_model) = try transcribe_call(engine, model[1..], vad, codes, call, "multipart/form-data; boundary=a", upload("tinyasr/speech/sv.wav", "sv")?, guesser, mut hagel.CallNotes {}) else { assert false; return }
     traffic_lock.with({ mut traffic => traffic.answers.clear() })
     assert wrong_model.status == 500 && wrong_model.message.contains("not the one this server opened")
     for (file, first) in files {
@@ -163,19 +161,19 @@ fn recordings(files: [(str,str)], missed: str = "") needs { hagel.Decoder, std.s
             form.push_bytes(b"\r\n--a--")
             if lang == "sv" && format == "json" {
                 traffic_lock.with({ mut traffic => traffic.accepted_calls.push(hagel.AcceptedCall { fd: 1, conn }); traffic.mark_hung_up(1) })
-                let .Err(hung_up) = try transcribe_call(engine, model, vad, codes, width, call, "multipart/form-data; boundary=a", form, guesser, mut hagel.CallNotes {}) else { assert false; return }
+                let .Err(hung_up) = try transcribe_call(engine, model, vad, codes, call, "multipart/form-data; boundary=a", form, guesser, mut hagel.CallNotes {}) else { assert false; return }
                 assert hung_up.status == 499
                 traffic_lock.with({ mut traffic => traffic.accepted_calls.clear() })
             }
             if first == "" {
                 traffic_lock.with({ mut traffic => traffic.accepted_calls.push(hagel.AcceptedCall { fd: 1, conn, past_work_deadline: true }) })
-                let .Err(late) = try transcribe_call(engine, model, vad, codes, width, call, "multipart/form-data; boundary=a", form, guesser, mut hagel.CallNotes {}) else { assert false; return }
+                let .Err(late) = try transcribe_call(engine, model, vad, codes, call, "multipart/form-data; boundary=a", form, guesser, mut hagel.CallNotes {}) else { assert false; return }
                 assert late.status == 400
                 for part in ["more than 300 seconds", "Split it", "language"] { assert late.message.contains(part) }
                 traffic_lock.with({ mut traffic => { traffic.accepted_calls.clear(); traffic.answers.clear() } })
             }
             let notes = hagel.CallNotes {}
-            let done = transcribe_call(engine, model, vad, codes, width, call, "multipart/form-data; boundary=a", form, guesser, mut notes)?
+            let done = transcribe_call(engine, model, vad, codes, call, "multipart/form-data; boundary=a", form, guesser, mut notes)?
             traffic_lock.with({ mut traffic => traffic.answers.clear() })
             assert notes.counter_increments[0] == 1
             let text = move done.body
@@ -203,7 +201,7 @@ fn recordings(files: [(str,str)], missed: str = "") needs { hagel.Decoder, std.s
         assert answer_json.field("words")?.index(1)?.field("word")?.as_str()? != ""
         let streamed_form = body.clone()
         streamed_form.push_bytes(std.bytes.of_str("\r\n--a\r\nContent-Disposition: form-data; name=language\r\n\r\n$lang\r\n--a\r\nContent-Disposition: form-data; name=stream\r\n\r\ntrue\r\n--a--"))
-        let _ = transcribe_call(engine, model, vad, codes, width, call, "multipart/form-data; boundary=a", streamed_form, guesser, mut hagel.CallNotes {})?
+        let _ = transcribe_call(engine, model, vad, codes, call, "multipart/form-data; boundary=a", streamed_form, guesser, mut hagel.CallNotes {})?
         let sent = traffic_lock.with({ mut traffic =>
             let sent = traffic.answer_streams[0].waiting.to_str() ?? ""
             traffic.remove_stream(conn)
@@ -226,8 +224,14 @@ fn recordings(files: [(str,str)], missed: str = "") needs { hagel.Decoder, std.s
     }
 }
 
+const MAX_ENGINE_WORK_BYTES: u64 = 320 << 20
+
+test "one long piece and one short piece fit in the engine together" {
+    assert work_bytes(MAX_PIECE_SECONDS) + work_bytes(MAX_SHORT_RECORDING_SECONDS) <= MAX_ENGINE_WORK_BYTES
+}
+
 test "the queue, two decoders and the engine fit in one GB" {
-    let limits = program_config("", 1, ["en"]).limits
+    let limits = program_config("", ["en"]).limits
     // Allow for receive buffer growth, buffered answers and three copies
     // of a reply being written on each worker.
     let wire = 2 * (limits.max_all_calls_bytes + limits.small_call_extra_bytes + limits.max_all_answers_bytes) + 6 * MAX_ANSWER_BYTES
@@ -255,7 +259,7 @@ fn add_waiting_call(mut traffic: hagel.Traffic, number: u64, kind: hagel.CallKin
 }
 
 fn traffic_with_queue() -> hagel.Traffic {
-    let info = program_config("", 1, ["en"])
+    let info = program_config("", ["en"])
     hagel.Traffic { limits: info.limits.clone(), queue_counts_only_waiting: info.queue_counts_only_waiting, short_calls_first: info.short_calls_first }
 }
 
@@ -371,7 +375,7 @@ fn stop_during_decoding(traffic_lock: std.sync.Mutex<hagel.Traffic>, engine: Eng
     defer traffic_lock.with({ mut traffic => { traffic.accepted_calls.clear(); traffic.answers.clear() } })
     let form = b"--a\r\nContent-Disposition: form-data; name=file\r\n\r\nID3\r\n--a--"
     provide { DecoderDuringWhichTheCallStops(traffic_lock, stopped_call) } {
-        match move (try transcribe_call(engine, model, vad, codes, 1, hagel.Call.new(traffic_lock, stopped_call.conn, 1), "multipart/form-data; boundary=a", form, guesser, mut hagel.CallNotes {}, "/ffmpeg")) {
+        match move (try transcribe_call(engine, model, vad, codes, hagel.Call.new(traffic_lock, stopped_call.conn, 1), "multipart/form-data; boundary=a", form, guesser, mut hagel.CallNotes {}, "/ffmpeg")) {
             .Err(refusal) => refusal
             .Ok(_) => hagel.Refusal.new("", "", 200)
         }
@@ -389,7 +393,7 @@ test "a call that stops while ffmpeg decodes says whether its caller hung up or 
         let codes = languages(engine, true)
         let guesser = LanguageGuesser.new(engine, "sv", std.sys.Fs.read("models/tinylid.bin")?)?
         let vad = tinyasr.vad.Vad.from_onnx(std.sys.Fs.read("models/silero_vad.onnx")?)?
-        let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: program_config("", 1, codes).limits })
+        let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: program_config("", codes).limits })
         defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
         let conn = http.ConnId { slot: 1, gen: 1 }
         let hung_up = stop_during_decoding(traffic_lock, engine, model, vad, codes, guesser, hagel.AcceptedCall { fd: 1, conn, hung_up: true })
@@ -428,7 +432,7 @@ test "a call refused for lack of room is logged with the reason" {
         let vad = tinyasr.vad.Vad.from_onnx(std.sys.Fs.read("models/silero_vad.onnx")?)?
         let free_maps = std.sync.Mutex.new(hagel.open_map_for_each_worker(fd, 1)?)
         defer hagel.close_maps(std.sync.Mutex.into_inner(move free_maps))
-        let config = program_config("", 1, codes)
+        let config = program_config("", codes)
         let meters = hagel.Meters.new(1, config)?
         defer hagel.Meters.close(move meters)
         for max_all_answers_bytes in [0u64, MAX_ANSWER_BYTES] {
@@ -440,7 +444,7 @@ test "a call refused for lack of room is logged with the reason" {
             received.push_str(head)
             received.push_bytes(body)
             let request = http.Request { head: http.parse_head(received.view_of(), head.len())?, body_span: std.bytes.Span { off: head.len().to_u32(), len: body.len().to_u32() }, rx: move received }
-            provide { DecoderWithoutRoom, Transcriptions(engine, vad, codes, 1, guesser, "/ffmpeg") } { answer_on_worker(free_maps, model_file.len(), meters, traffic_lock, mut request) }
+            provide { DecoderWithoutRoom, Transcriptions(engine, vad, codes, guesser, "/ffmpeg") } { answer_on_worker(free_maps, model_file.len(), meters, traffic_lock, mut request) }
         }
         let log = std.sys.Stdio.Capture.stdout_text()?
         assert log.lines().filter({ line => line.contains("\"status\":503,") && line.contains("\"error\":\"hagel has as much to do as it can hold: try again in a second\"") }).len() == 2

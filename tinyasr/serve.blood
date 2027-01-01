@@ -85,17 +85,8 @@ pub const MAX_PIECE_SECONDS: u64 = 30
 pub const SAMPLES_PER_SECOND: u64 = 16_000
 pub const MAX_WORKERS: u64 = 2
 priv const MAX_LONG_CALL_WAIT_NS: u64 = 120_000_000_000
-pub const MAX_ENGINE_WORK_BYTES: u64 = 320 << 20
 
-// Room for the one piece of a short call stays free while a long call runs.
-pub fn max_pieces_at_once(threads: u64) -> u64 {
-    let short_piece_bytes = work_bytes(MAX_SHORT_RECORDING_SECONDS)
-    let long_piece_bytes = work_bytes(MAX_PIECE_SECONDS)
-    if short_piece_bytes > MAX_ENGINE_WORK_BYTES / 2 || long_piece_bytes > MAX_ENGINE_WORK_BYTES - short_piece_bytes { return 0 }
-    std.num.min(threads, (MAX_ENGINE_WORK_BYTES - short_piece_bytes) / std.num.max(1, long_piece_bytes))
-}
-
-pub fn program_config(model_sha256: str, pieces_at_once: u64, codes: Vec<str>, threads: u64 = 1) -> hagel.ProgramConfig {
+pub fn program_config(model_sha256: str, codes: Vec<str>, threads: u64 = 1) -> hagel.ProgramConfig {
     hagel.ProgramConfig {
         model_name: MODEL_NAME, model_origin: "TelegramMessenger/TinyASR", model_owner: "TelegramMessenger", model_file_name: MODEL_FILE,
         model_sha256: model_sha256.clone(), model_format: "GGUF", model_license: "Apache-2.0", program_version: "0.1.0",
@@ -103,7 +94,7 @@ pub fn program_config(model_sha256: str, pieces_at_once: u64, codes: Vec<str>, t
         refusal_param: "file", queue_counts_only_waiting: true, max_workers: MAX_WORKERS, short_calls_first: true,
         body_too_large_json_halves: .Some(("{\"error\":{\"message\":\"a call may hold 25 MB (25,000,000 bytes). Received ", " bytes\",\"type\":\"invalid_request_error\",\"param\":\"file\",\"code\":null}}")),
         comma_led_start_log_json: ",\"model_revision\":\"$MODEL_REVISION\",\"languages\":${std.json.encode(codes.clone())}",
-        comma_led_limits_log_json: ",\"recording_seconds\":$MAX_RECORDING_SECONDS,\"short_recording_seconds\":$MAX_SHORT_RECORDING_SECONDS,\"flac_expanded_bytes\":$MAX_EXPANDED_FLAC_BYTES,\"workers\":${std.num.min(threads, MAX_WORKERS)},\"sustained_connections\":$SUSTAINED_CONNECTIONS,\"spare_connections\":$SPARE_CONNECTIONS,\"pieces_at_once\":$pieces_at_once,\"piece_work_bytes\":${work_bytes(MAX_PIECE_SECONDS)},\"short_piece_work_bytes\":${work_bytes(MAX_SHORT_RECORDING_SECONDS)},\"answer_bytes\":$MAX_ANSWER_BYTES",
+        comma_led_limits_log_json: ",\"recording_seconds\":$MAX_RECORDING_SECONDS,\"short_recording_seconds\":$MAX_SHORT_RECORDING_SECONDS,\"flac_expanded_bytes\":$MAX_EXPANDED_FLAC_BYTES,\"workers\":${std.num.min(threads, MAX_WORKERS)},\"sustained_connections\":$SUSTAINED_CONNECTIONS,\"spare_connections\":$SPARE_CONNECTIONS,\"piece_work_bytes\":${work_bytes(MAX_PIECE_SECONDS)},\"short_piece_work_bytes\":${work_bytes(MAX_SHORT_RECORDING_SECONDS)},\"answer_bytes\":$MAX_ANSWER_BYTES",
         limits: hagel.Limits {
             max_body_bytes: 25_000_000, max_all_calls_bytes: 52_000_000, small_call_extra_bytes: 4_000_000, max_all_answers_bytes: 24_000_000,
             call_stall_timeout_ms: 5_000, call_arrival_timeout_ms: 60_000, answer_read_timeout_ns: 60_000_000_000, answer_stall_timeout_ns: 10_000_000_000,
@@ -133,13 +124,13 @@ pub fn stopped_call_refusal(call: hagel.Call) -> hagel.Refusal {
     hagel.caller_hung_up("file")
 }
 
-pub layer Transcriptions(engine: Engine, vad: tinyasr.vad.Vad, codes: Vec<str>, pieces_at_once: u64, guesser: LanguageGuesser, ffmpeg_path: str): hagel.CallHandler needs { std.tasks.Tasks, hagel.Decoder } {
+pub layer Transcriptions(engine: Engine, vad: tinyasr.vad.Vad, codes: Vec<str>, guesser: LanguageGuesser, ffmpeg_path: str): hagel.CallHandler needs { std.tasks.Tasks, hagel.Decoder } {
     fn answer(model: [u8], _path: str, req: http.Request, call: hagel.Call, mut notes: hagel.CallNotes) -> hagel.CallAnswer fails { hagel.Refusal } {
-        tinyasr.transcribe_call(engine, model, vad, codes, pieces_at_once, call, req.header("content-type") ?? "", req.body_bytes(), guesser, mut notes, ffmpeg_path)?
+        tinyasr.transcribe_call(engine, model, vad, codes, call, req.header("content-type") ?? "", req.body_bytes(), guesser, mut notes, ffmpeg_path)?
     }
 }
 
-pub fn transcribe_call(engine: Engine, model: [u8], vad: tinyasr.vad.Vad, codes: Vec<str>, pieces_at_once: u64, call: hagel.Call, content_type: str, body: [u8], guesser: LanguageGuesser, mut notes: hagel.CallNotes, ffmpeg_path: str = "") -> hagel.CallAnswer needs { std.tasks.Tasks, hagel.Decoder } fails { hagel.Refusal } {
+pub fn transcribe_call(engine: Engine, model: [u8], vad: tinyasr.vad.Vad, codes: Vec<str>, call: hagel.Call, content_type: str, body: [u8], guesser: LanguageGuesser, mut notes: hagel.CallNotes, ffmpeg_path: str = "") -> hagel.CallAnswer needs { std.tasks.Tasks, hagel.Decoder } fails { hagel.Refusal } {
     if model.len() != engine.model_bytes { fail hagel.Refusal.new("the model file is not the one this server opened", "model", 500) }
     let form = hagel.read_form(content_type, body)?
     let options = parse_options(form.fields, codes)?
@@ -164,7 +155,7 @@ pub fn transcribe_call(engine: Engine, model: [u8], vad: tinyasr.vad.Vad, codes:
     let feed = SentenceFeed {}
     let headers = [("Content-Language", options.language_code.clone())]
     let keywords = keyword_graph(engine, options.language_code, options.keywords)
-    let speech = transcribe_pieces(engine, model, vad, samples, chances, options.language_code, pieces_at_once, call, keywords) { _start, _end, heard =>
+    let speech = transcribe_pieces(engine, model, vad, samples, chances, options.language_code, call, keywords) { _start, _end, heard =>
         let count = words.len()
         for word in heard { words.push(word.clone()) }
         if count == 0 || words[count - 1].ends_sentence(language_rules) { begin_sentence(mut words, count, keywords.used_keywords, language_rules) }
