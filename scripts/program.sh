@@ -6,6 +6,15 @@ program_folders() {
     done
 }
 
+download() {
+    downloaded_file=$1
+    shift
+    for source_address in "$@"; do
+        ! curl -fsSL --connect-timeout 20 --retry 5 --retry-all-errors -o "$downloaded_file" "$source_address" || return 0
+    done
+    return 1
+}
+
 # Advice and code that only tests use stop it too, though blood lint ends with 0 on both.
 lint_strictly() {
     ! git grep -nE 'Env\.var\(|os\.env\(' -- '*.blood' ':!shared/log.blood' >&2 || { echo "read a setting with hagel.read_setting, which notes it for the start log" >&2; return 1; }

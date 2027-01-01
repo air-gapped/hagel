@@ -1,0 +1,10 @@
+namespace hagel
+
+test "the sum of Blood in scripts/tools.sh is that of the version in workspace.blood" {
+    provide { std.sys.Host } {
+        let workspace = std.sys.Fs.read_text("workspace.blood")?
+        let version_from = workspace.find("toolchain: \"")? + "toolchain: \"".len()
+        let version = workspace[version_from..workspace.find_from("\"", version_from)?].clone()
+        assert std.sys.Fs.read_text("scripts/tools.sh")?.lines().contains("blood_version_of_sum=$version")
+    }
+}

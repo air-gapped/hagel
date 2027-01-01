@@ -16,7 +16,10 @@ RUN apk add --no-cache build-base cmake samurai go perl python3 git linux-header
 WORKDIR /r
 # v5.19.0-1, the version that tls.awslc in package.lock names
 RUN git init -q . && \
-    git fetch -q --depth 1 https://github.com/anomalyco/awslc.git 9574f96ae7013fd1a25f23340703655fb36c97d2 && \
+    for seconds_to_wait in 5 15 45 0; do \
+        ! git fetch -q --depth 1 https://github.com/anomalyco/awslc.git 9574f96ae7013fd1a25f23340703655fb36c97d2 || break; \
+        sleep "$seconds_to_wait"; \
+    done && \
     git checkout -q FETCH_HEAD
 ARG JOBS
 RUN CMAKE_BUILD_PARALLEL_LEVEL=$JOBS GOFLAGS=-mod=mod python3 scripts/build.py --target linux-x64

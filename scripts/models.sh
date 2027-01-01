@@ -15,7 +15,7 @@ fetch_unless_there() {
     ! has_sha256 "$sum" "$file" || return 0
     echo "models.sh: fetching $file"
     mkdir -p "${file%/*}"
-    curl -fsSL --retry 3 -o "$file.new" "$address"
+    download "$file.new" "$address"
     case $address in *.gz)
         [ "${file%.gz}" != "$file" ] || { mv "$file.new" "$file.new.gz"; gunzip -f "$file.new.gz"; } ;;
     esac
