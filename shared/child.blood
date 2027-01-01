@@ -10,7 +10,15 @@ priv const START_SOUND: i64 = -3
 pub const READ_AGAIN: i64 = -1
 pub const CHILD_TIMED_OUT: i64 = -3
 pub const CALL_TIMED_OUT: i64 = -4
-priv const LARGEST_SANDBOX_FAULT: i64 = -120
+
+priv const CANNOT_TIE_TO_PARENT: i64 = -120
+priv const CANNOT_SET_OOM_SCORE: i64 = -121
+priv const CANNOT_CLOSE_FILES: i64 = -122
+priv const CANNOT_SET_LIMITS: i64 = -123
+priv const CANNOT_USE_LANDLOCK: i64 = -124
+priv const CANNOT_USE_SECCOMP: i64 = -125
+priv const CANNOT_EXEC: i64 = -126
+priv const LARGEST_SANDBOX_FAULT: i64 = CANNOT_TIE_TO_PARENT
 
 priv const OPEN_NO_MEMORY: i32 = -2
 priv const OPEN_TIMED_OUT: i32 = -3
@@ -68,13 +76,13 @@ priv fn startup_fault(code: i64) -> str {
         -1 => "cannot open the file. Give the full path of the program"
         -2 => "the memory limit leaves less than 400 MB for it"
         -4 => "it is not a static program. Build one with the decoder stage of Containerfile.ffmpeg"
-        -120 => "cannot tie the child to hagel (prctl)"
-        -121 => "cannot write the child's /proc/self/oom_score_adj"
-        -122 => "cannot close the child's other files"
-        -123 => "cannot set the child's ceilings (setrlimit)"
-        -124 => "cannot turn on Landlock in the child"
-        -125 => "cannot turn on seccomp in the child"
-        -126 => "the kernel cannot run the file (execveat)"
+        CANNOT_TIE_TO_PARENT => "cannot tie the child to hagel (prctl)"
+        CANNOT_SET_OOM_SCORE => "cannot write the child's /proc/self/oom_score_adj"
+        CANNOT_CLOSE_FILES => "cannot close the child's other files"
+        CANNOT_SET_LIMITS => "cannot set the child's ceilings (setrlimit)"
+        CANNOT_USE_LANDLOCK => "cannot turn on Landlock in the child"
+        CANNOT_USE_SECCOMP => "cannot turn on seccomp in the child"
+        CANNOT_EXEC => "the kernel cannot run the file (execveat)"
         _ => "it did not answer -version like ffmpeg"
     }
 }

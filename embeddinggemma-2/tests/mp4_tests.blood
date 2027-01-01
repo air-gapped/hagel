@@ -379,7 +379,10 @@ test "film listing and decoding timeouts return 504" {
 }
 
 test "MP4 names the step that stopped ffmpeg at startup and how it is shut in" {
-    for (code, word) in [(-4i64, "Containerfile.ffmpeg"), (-121, "oom_score_adj"), (-124, "Landlock"), (-125, "seccomp"), (-126, "execveat"), (-2, "-version")] {
+    for (code, word) in [
+        (-4i64, "Containerfile.ffmpeg"), (-120, "prctl"), (-121, "oom_score_adj"), (-122, "other files"),
+        (-123, "setrlimit"), (-124, "Landlock"), (-125, "seccomp"), (-126, "execveat"), (-2, "-version")
+    ] {
         provide { DecoderEndingWith(code) } {
             assert Result.err(try hagel.check_ffmpeg_and_get_log_fields("/ffmpeg")) is .Some(refusal) && refusal.message.contains(word)
         }
