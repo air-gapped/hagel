@@ -12,7 +12,7 @@ The name is that of the program's folder. [GitHub runs the same](../.github/work
 
 ## Build it step by step
 
-1. Get Blood 0.0.29 and musl, and set them up in this shell:
+1. Get Blood 0.0.30 and musl, and set them up in this shell:
 
    ```sh
    eval "$(scripts/tools.sh)"
