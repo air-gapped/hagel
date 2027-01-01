@@ -80,6 +80,7 @@ for tag in $tags; do set -- "$@" -t "$image:$tag"; done
 podman build "$@" --iidfile "$PWD/dist/image-id" \
     --build-arg "LICENSES=$licenses" \
     --build-arg "BINARY=$binary" \
+    --label "org.opencontainers.image.source=https://github.com/air-gapped/hagel" \
     --label "org.opencontainers.image.version=$long_version" \
     --label "org.opencontainers.image.revision=$revision" .
 for tag in $tags; do echo "$image:$tag"; done

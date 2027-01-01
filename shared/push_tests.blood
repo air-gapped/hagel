@@ -1,6 +1,6 @@
 namespace hagel
 
-fn images_sent_from(images_here: Vec<str>) -> (std.sys.Exit, Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+fn images_sent_from(images_here: Vec<str>, tag: str) -> (std.sys.Exit, Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
     let temp = std.r#test.TempDir.with_prefix("hagel-push")?
     defer std.r#test.TempDir.close_quiet(move temp)
     std.sys.write_text(temp.join("images")?, std.text.join(images_here, "\n"))?
@@ -15,21 +15,28 @@ echo "$*" >>"$folder/asked"
         PATH=$1:$PATH
         install -m 755 "$1/stand-in" "$1/podman"
         [ "$(command -v podman)" = "$1/podman" ] || { echo "the real podman would run"; exit 9; }
-        exec scripts/push.sh"#, "sh", temp.path()] { std.sys.arg(mut push_with_stand_in, argument) }
+        exec scripts/push.sh "$2""#, "sh", temp.path(), tag.clone()] { std.sys.arg(mut push_with_stand_in, argument) }
     let run = std.sys.Process.run_status(push_with_stand_in)?
     let asked = std.sys.Fs.read_text(temp.join("asked")?)?.lines()
-    assert asked[0].starts_with("images --filter label=org.opencontainers.image.revision=")
+    assert asked.is_empty() || asked[0].starts_with("images --filter label=org.opencontainers.image.revision=")
     (run.status, [request["push ".len()..].clone() for request in asked if request.starts_with("push ")])
+}
+
+fn version_of(program: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, NotFound } {
+    let package = std.sys.Fs.read_text("$program/package.blood")?
+    let version_from = package.find("version: \"")? + "version: \"".len()
+    package[version_from..package.find_from("\"", version_from)?].clone()
 }
 
 fn with_three_tags(image: str) -> Vec<str> { ["$image:0.1.202701010000", "$image:0.1", "$image:latest"] }
 
 test "a release sends the three named images with their tags, and no other" {
     provide { std.sys.Host } {
+        let tag = "v${version_of("tinyasr")?}"
         let named_images: Vec<str> = []
         for program in ["embeddinggemma-2", "lupe-multilingual-reranker-small", "tinyasr"] {
             let image = with_three_tags("ghcr.io/air-gapped/hagel/$program")
-            let (status, sent) = images_sent_from(image)?
+            let (status, sent) = images_sent_from(image, tag)?
             assert status is .Code { code: 0 }
             assert sent == image
             named_images.append_move(move image)
@@ -40,11 +47,22 @@ test "a release sends the three named images with their tags, and no other" {
         }
         let images_here = other_images.clone()
         images_here.append_move(named_images.clone())
-        let (status, sent) = images_sent_from(images_here)?
+        let (status, sent) = images_sent_from(images_here, tag)?
         assert status is .Code { code: 0 }
         assert sent == named_images
         for images_not_to_send in [with_three_tags("ghcr.io/air-gapped/hagel/embeddinggemma-2-text"), other_images, []] {
-            let (status, sent) = images_sent_from(images_not_to_send)?
+            let (status, sent) = images_sent_from(images_not_to_send, tag)?
+            assert status is .Code { code: 1 }
+            assert sent.is_empty()
+        }
+    }
+}
+
+test "a release whose tag is not v and the version of the programs sends nothing" {
+    provide { std.sys.Host } {
+        let version = version_of("tinyasr")?
+        for tag in ["v9.9.9", version, "v$version-rc1", "v$version.1", "v", ""] {
+            let (status, sent) = images_sent_from(with_three_tags("ghcr.io/air-gapped/hagel/tinyasr"), tag)?
             assert status is .Code { code: 1 }
             assert sent.is_empty()
         }

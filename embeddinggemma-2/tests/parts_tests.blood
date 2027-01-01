@@ -417,7 +417,7 @@ fn ask_short_text_while_fetching(port: u16, origin: str, silent: std.os.Fd) -> s
 
 @tag("slow", "ffmpeg")
 @timeout(ms: 150000)
-test "waiting films leave workers for pictures and give back both places" {
+test "waiting films leave workers for pictures and give back their places" {
     provide { VideoDecoder, std.sys.Host, std.os.Libc, hagel.LingerOption, std.tasks.PoolTasks } {
         let ffmpeg_path = small_ffmpeg()
         assert hagel.max_films_at_once(1) == 1 && hagel.max_films_at_once(2) == 1 && hagel.max_films_at_once(3) == 2 && hagel.max_films_at_once(64) == 2
@@ -432,7 +432,7 @@ test "waiting films leave workers for pictures and give back both places" {
     }
 }
 
-fn ask_for_picture_beside_films(port: u16, ffmpeg_path: str, origin: str, silent: std.os.Fd, picture_body: str, film_body: str) -> str needs { hagel.Decoder, std.sys.Net, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+fn ask_for_picture_beside_films(port: u16, ffmpeg_path: str, origin: str, silent: std.os.Fd, picture_body: str, film_body: str) -> str needs { hagel.Decoder, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
     let picture_call = "${embeddings_head(picture_body.len())}$picture_body"
     let film_call = "${embeddings_head(film_body.len())}$film_body"
     let idle_start_ns = std.sys.Clock.now()
@@ -451,13 +451,12 @@ fn ask_for_picture_beside_films(port: u16, ffmpeg_path: str, origin: str, silent
     let pending = std.sys.Net.accept_nonblocking(silent)?
     std.sys.Net.close_quiet(move pending)
     pause_ms(150)
-    let first = connect(port)?
-    defer std.sys.Net.close_quiet(move first)
-    let second = connect(port)?
-    defer std.sys.Net.close_quiet(move second)
-    let busy_ns = picture_ns_while_films_wait(port, ffmpeg_path, first, second, film_call, picture_call)?
+    let callers_with_place: Vec<std.os.Fd> = []
+    defer { for caller in move callers_with_place { std.sys.Net.close_quiet(move caller) } }
+    for _ in 0..hagel.max_films_at_once(std.tasks.Tasks.width()) { callers_with_place.push(connect(port)?) }
+    let busy_ns = picture_ns_while_films_wait(port, ffmpeg_path, callers_with_place, film_call, picture_call)?
     if busy_ns == 0 { return "expected six prompt refusals with Retry-After and a successful picture" }
-    if !is_status_200(read_until_closed(first)) || !is_status_200(read_until_closed(second)) { return "film place lost" }
+    for caller in callers_with_place { if !is_status_200(read_until_closed(caller)) { return "film place lost" } }
     // The test runner shares the CPUs, so the idle time is measured on both sides.
     let second_idle_start_ns = std.sys.Clock.now()
     if !is_status_200(ask(port, picture_call)?) { return "second idle picture failed" }
@@ -467,7 +466,7 @@ fn ask_for_picture_beside_films(port: u16, ffmpeg_path: str, origin: str, silent
     if decoder_is_free { "" } else { "a slow host held the decoder" }
 }
 
-fn picture_ns_while_films_wait(port: u16, ffmpeg_path: str, first_film_caller: std.os.Fd, second_film_caller: std.os.Fd, film_call: str, picture_call: str) -> u64 needs { hagel.Decoder, std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+fn picture_ns_while_films_wait(port: u16, ffmpeg_path: str, callers_with_place: Vec<std.os.Fd>, film_call: str, picture_call: str) -> u64 needs { hagel.Decoder, std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
     let ffmpeg = hagel.FfmpegChild {}
     if wait_and_open_ffmpeg(mut ffmpeg, ffmpeg_path) != 0 { return 0 }
     defer hagel.Decoder.stop(mut ffmpeg)
@@ -476,8 +475,7 @@ fn picture_ns_while_films_wait(port: u16, ffmpeg_path: str, first_film_caller: s
     pause_ms(100)
     std.sys.Net.close_quiet(move caller_who_leaves)
     pause_ms(150)
-    send_text(first_film_caller, film_call)
-    send_text(second_film_caller, film_call)
+    for caller in callers_with_place { send_text(caller, film_call) }
     pause_ms(150)
     let callers_without_place: Vec<std.os.Fd> = []
     defer { for caller in move callers_without_place { std.sys.Net.close_quiet(move caller) } }

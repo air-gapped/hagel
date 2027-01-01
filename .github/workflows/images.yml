@@ -6,10 +6,14 @@ on:
     tags: ["v*"]
   pull_request:
 permissions: {}
+concurrency: # One release at a time. Every other run is a group of its own.
+  group: ${{ startsWith(github.ref, 'refs/tags/') && 'release' || github.run_id }}
+  cancel-in-progress: false
 jobs:
   build:
     if: ${{ !startsWith(github.ref, 'refs/tags/') }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     permissions:
       contents: read
     strategy: &programs
@@ -28,6 +32,7 @@ jobs:
   release:
     if: ${{ startsWith(github.ref, 'refs/tags/') }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     permissions:
       contents: read
       packages: write
@@ -37,7 +42,7 @@ jobs:
       - *make
       - run: |
           printf %s "$TOKEN" | podman login ghcr.io -u "$ACTOR" --password-stdin
-          scripts/push.sh
+          scripts/push.sh "$GITHUB_REF_NAME"
         env:
           TOKEN: ${{ github.token }}
           ACTOR: ${{ github.actor }}

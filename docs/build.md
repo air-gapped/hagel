@@ -8,7 +8,7 @@ You need Ubuntu 24.04 or newer with git, curl, make, gcc, clang, lld and Podman.
 scripts/ci.sh embeddinggemma-2
 ```
 
-The name is that of the program's folder. [GitHub runs the same](../.github/workflows/images.yml), and on a tag that begins with `v` it pushes one image of each program: of EmbeddingGemma 2 the one with media, never the text-only one.
+The name is that of the program's folder. [GitHub runs the same](../.github/workflows/images.yml), and on a tag that is `v` and the version in `package.blood`, such as `v0.1.0`, it pushes one image of each program: of EmbeddingGemma 2 the one with media, never the text-only one.
 
 ## Build it step by step
 
