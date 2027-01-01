@@ -44,6 +44,7 @@ for program in $published_programs; do
     echo "$digest  $registry/$program" >>dist/published
     echo "| $program | \`$registry/$program:$HAGEL_VERSION\` | \`sha256:$digest\` |" >>dist/release-page.md
 done
+printf '\n%s\n' "The files below are the same programs without a container, for Linux on x86-64. Make one runnable first, then start it: \`chmod +x tinyasr-linux-x86_64\`, then \`./tinyasr-linux-x86_64\`. It listens on 127.0.0.1:8080." >>dist/release-page.md
 
 # The page is a draft until every file is there. The git tag comes when it is opened.
 made_by_a_broken_run=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
