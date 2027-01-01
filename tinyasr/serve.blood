@@ -2,7 +2,7 @@ namespace tinyasr
 
 priv const MODEL_NAME: str = "tinyasr"
 
-pub struct Options { language_code: str = "", format: str = "json", word_times: bool = false, is_streamed: bool = false, unknown_fields: Vec<str> = [] }
+pub struct Options { language_code: str = "", possible_languages: Vec<str> = [], format: str = "json", word_times: bool = false, is_streamed: bool = false, unknown_fields: Vec<str> = [] }
 
 pub fn supported_language_code(asked: str, codes: Vec<str>) -> str fails { hagel.Refusal } {
     for known in codes { if known.eq_ignore_ascii_case(asked) { return short_language_code(known) } }
@@ -19,6 +19,10 @@ pub fn parse_options(fields: [(str, str)], codes: Vec<str>) -> Options fails { h
         match name {
             "model" => hagel.require_served_model(MODEL_NAME, value)?
             "language" => options.language_code = value.clone()
+            "languages[]" | "languages" => {
+                let code = supported_language_code(value, codes) catch { refusal => fail hagel.Refusal.new(refusal.message, "languages") }
+                if !options.possible_languages.contains(code) { options.possible_languages.push(code) }
+            }
             "prompt" => if value != "" { fail hagel.Refusal.new("prompt is not supported", name) }
             "temperature" => if (std.num.parse_f64(value) ?? -1.0) != 0.0 { fail hagel.Refusal.new("only temperature 0 is supported", name) }
             "stream" => {
@@ -42,7 +46,11 @@ pub fn parse_options(fields: [(str, str)], codes: Vec<str>) -> Options fails { h
     }
     if asked_for_times && options.format != "verbose_json" { fail hagel.Refusal.new("timestamp_granularities[] requires verbose_json", "timestamp_granularities[]") }
     if options.is_streamed && options.format != "json" { fail hagel.Refusal.new("with stream, response_format can only be json", "response_format") }
-    if options.language_code != "" { options.language_code = supported_language_code(options.language_code, codes)? }
+    if options.language_code != "" {
+        if !options.possible_languages.is_empty() { fail hagel.Refusal.new("send language or languages, not both", "languages") }
+        options.language_code = supported_language_code(options.language_code, codes)?
+    }
+    if options.possible_languages.len() == 1 { options.language_code = options.possible_languages[0].clone() }
     options
 }
 
@@ -131,7 +139,7 @@ pub fn transcribe_call(engine: Engine, model: [u8], vad: tinyasr.vad.Vad, codes:
     if call.should_stop() { fail stopped_call_refusal(call) }
     let language_source = "named"
     if options.language_code == "" {
-        let (language_code, source) = guesser.choose_language_and_source(samples, chances)
+        let (language_code, source) = guesser.choose_language_and_source(samples, chances, options.possible_languages)
         options.language_code = language_code
         language_source = source
     }
@@ -172,23 +180,21 @@ pub fn configured_languages(setting: str, codes: Vec<str>) -> Vec<str> fails { h
     chosen
 }
 
-pub struct LanguageGuesser { choices: Vec<str>, fallback: str, finder: Option<LanguageFinder> }
+pub struct LanguageGuesser { choices: Vec<str>, fallback: str, finder: LanguageFinder }
 
 pub fn LanguageGuesser.new(engine: Engine, setting: str, finder_model: [u8]) -> LanguageGuesser fails { hagel.Refusal } {
     let choices = configured_languages(setting, languages(engine, true))?
     let fallback = if choices.len() == 0 { "en" } else { choices[0].clone() }
     if choices.len() == 0 { choices = languages(engine) }
-    let finder: Option<LanguageFinder> = .None
-    if choices.len() > 1 {
-        let loaded = LanguageFinder.load(finder_model) catch { err => fail hagel.Refusal.new(err.message, "tinylid.bin") }
-        finder = .Some(move loaded)
-    }
+    let finder = LanguageFinder.load(finder_model) catch { err => fail hagel.Refusal.new(err.message, "tinylid.bin") }
     LanguageGuesser { choices, fallback, finder }
 }
 
-priv fn LanguageGuesser.choose_language_and_source(guesser: LanguageGuesser, samples: [f32], chances: [f32]) -> (str, str) needs { std.tasks.Tasks } {
-    let .Some(finder) = guesser.finder else { return (guesser.fallback.clone(), "configured") }
+priv fn LanguageGuesser.choose_language_and_source(guesser: LanguageGuesser, samples: [f32], chances: [f32], choices_of_caller: Vec<str> = []) -> (str, str) needs { std.tasks.Tasks } {
+    let choices = if choices_of_caller.is_empty() { guesser.choices } else { choices_of_caller }
+    let fallback = if choices_of_caller.is_empty() { guesser.fallback } else { choices_of_caller[0] }
+    if choices.len() == 1 { return (fallback.clone(), "configured") }
     let clip = clip_of_voice(samples, chances, MAX_PIECE_SECONDS * SAMPLES_PER_SECOND)
-    if clip.is_empty() { return (guesser.fallback.clone(), "fallback") }
-    (finder.likeliest(finder.language_chances(clip), guesser.choices).0, "guessed")
+    if clip.is_empty() { return (fallback.clone(), "fallback") }
+    (guesser.finder.likeliest(guesser.finder.language_chances(clip), choices).0, "guessed")
 }

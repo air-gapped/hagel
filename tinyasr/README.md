@@ -30,9 +30,18 @@ curl http://127.0.0.1:8080/v1/audio/transcriptions \
   -F file=@speech.wav -F language=en
 ```
 
+If it is one of a few, list them, and TinyASR guesses among those:
+
+```sh
+curl http://127.0.0.1:8080/v1/audio/transcriptions \
+  -F file=@speech.wav -F 'languages[]=sv' -F 'languages[]=en'
+```
+
+A list of one is the same as `language`. Send `language` or the list, not both.
+
 The `Content-Language` header of the answer says which language it was.
 
-If your recordings are only in a few languages, start TinyASR with `-e HAGEL_LANGUAGES=sv,en,no`. It then guesses among those. When it hears no speech it takes the first, or `en` if you have not set this. A caller can still name any language.
+If your recordings are only in a few languages, start TinyASR with `-e HAGEL_LANGUAGES=sv,en,no`. It then guesses among those. When it hears no speech it takes the first, or `en` if you have not set this. A caller can still name or list any language.
 
 ## Get the text while it works
 

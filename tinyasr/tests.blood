@@ -16,6 +16,18 @@ test "a named language must be in the model" {
     }
 }
 
+test "a list of languages names one or narrows the guess" {
+    let codes: Vec<str> = ["sv", "en", "de"]
+    assert parse_options([("languages[]","de")], codes)?.language_code == "de"
+    assert parse_options([("languages","sv-SE"),("languages[]","SV")], codes)?.language_code == "sv"
+    let several = parse_options([("language",""),("languages[]","en"),("languages[]","de")], codes)?
+    assert several.language_code == "" && several.possible_languages == ["en", "de"]
+    for (language, listed) in [("sv","sv"), ("","xx"), ("","en,de"), ("","")] {
+        let .Err(wrong) = try parse_options([("language",language.clone()),("languages[]",listed.clone())], codes) else { assert false; return }
+        assert wrong.status == 400 && wrong.param == "languages"
+    }
+}
+
 test "transcription options name the field that would change the answer" {
     for (key, value) in [("prompt","hint"), ("temperature","0.1"), ("stream","perhaps"), ("response_format","xml")] {
         let .Err(wrong) = try parse_options([("model","tinyasr"),("language","en"),(key.clone(),value.clone())], ["en"]) else { assert false; return }
@@ -95,7 +107,7 @@ fn recordings(files: [(str,str)], missed: str = "") needs { hagel.Decoder, std.s
     let model = map.view_of()
     let engine = open_engine(model)?
     let codes = languages(engine, true)
-    let guesser = LanguageGuesser.new(engine, "sv", [])?
+    let guesser = LanguageGuesser.new(engine, "sv", std.sys.Fs.read("models/tinylid.bin")?)?
     for (name, code) in [("ZH-hAnT","zh-Hant"), ("NO-nynorsk","nn"), ("ku-SORANI","ckb"), ("ar-eg","ar-EG"), ("zh-TW","zh")] {
         assert supported_language_code(name, codes)? == code
     }
@@ -360,7 +372,7 @@ test "a call that stops while ffmpeg decodes says whether its caller hung up or 
         let model = map.view_of()
         let engine = open_engine(model)?
         let codes = languages(engine, true)
-        let guesser = LanguageGuesser.new(engine, "sv", [])?
+        let guesser = LanguageGuesser.new(engine, "sv", std.sys.Fs.read("models/tinylid.bin")?)?
         let vad = tinyasr.vad.Vad.from_onnx(std.sys.Fs.read("models/silero_vad.onnx")?)?
         let traffic_lock = std.sync.Mutex.new(hagel.Traffic { limits: program_config("", 1, codes).limits })
         defer { let _ = std.sync.Mutex.into_inner(move traffic_lock) }
@@ -397,7 +409,7 @@ test "a call refused for lack of room is logged with the reason" {
         let model_file = std.sys.Fs.read("models/$MODEL_FILE")?
         let engine = open_engine(model_file)?
         let codes = languages(engine, true)
-        let guesser = LanguageGuesser.new(engine, "sv", [])?
+        let guesser = LanguageGuesser.new(engine, "sv", std.sys.Fs.read("models/tinylid.bin")?)?
         let vad = tinyasr.vad.Vad.from_onnx(std.sys.Fs.read("models/silero_vad.onnx")?)?
         let free_maps = std.sync.Mutex.new(hagel.open_map_for_each_worker(fd, 1)?)
         defer hagel.close_maps(std.sync.Mutex.into_inner(move free_maps))
