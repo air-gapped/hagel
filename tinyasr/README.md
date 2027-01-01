@@ -81,7 +81,15 @@ This works only with the format `json`. If something goes wrong after the first 
 
 Words come while the speech goes on, about a second after they are said. When a sentence ends, TinyASR hears it once more and sends the final text, which replaces them.
 
-This is OpenAI's realtime transcription over WebSocket, at `ws://127.0.0.1:8080/v1/realtime`. With OpenAI's Python client:
+This is OpenAI's realtime transcription over WebSocket, at `ws://127.0.0.1:8080/v1/realtime`. This example sends a file as if somebody spoke it. It takes sound as 24 kHz mono, 16 bits, without a header:
+
+```sh
+ffmpeg -i tinyasr/speech/sv.wav -ar 24000 -ac 1 -f s16le speech.pcm
+```
+
+```sh
+pip install "openai[realtime]"
+```
 
 ```python
 import asyncio, base64
@@ -89,15 +97,18 @@ from openai import AsyncOpenAI
 
 client = AsyncOpenAI(base_url="http://127.0.0.1:8080/v1", api_key="none")
 
-async def write_while(sound):  # gives 24 kHz mono, 16 bits, in pieces of 0.1 s or so
+async def main():
     async with client.realtime.connect(extra_query={"intent": "transcription"}) as talk:
         await talk.session.update(session={"type": "transcription", "audio": {"input": {
             "transcription": {"model": "tinyasr", "language": "sv"}}}})
 
         async def send():
-            async for piece in sound:
-                await talk.input_audio_buffer.append(audio=base64.b64encode(piece).decode())
-            await talk.input_audio_buffer.commit()  # the last sentence
+            with open("speech.pcm", "rb") as sound:
+                while piece := sound.read(4800):  # 0.1 s
+                    await talk.input_audio_buffer.append(audio=base64.b64encode(piece).decode())
+                    await asyncio.sleep(0.1)  # as fast as somebody speaks
+            await talk.input_audio_buffer.commit()  # finish the last sentence
+            await talk.input_audio_buffer.clear()  # answered last of all
 
         sending = asyncio.create_task(send())
         async for event in talk:
@@ -105,6 +116,12 @@ async def write_while(sound):  # gives 24 kHz mono, 16 bits, in pieces of 0.1 s 
                 print(event.delta, end="", flush=True)
             elif event.type.endswith("transcription.completed"):
                 print("\n=", event.transcript)
+            elif event.type == "error":
+                print("\n!", event.error.message)
+            elif event.type == "input_audio_buffer.cleared":
+                break
+
+asyncio.run(main())
 ```
 
 - **Name the language** if you know it. If more than one may be heard, name them all: `"languages": ["sv", "en"]`. Speech or song in a language you have not named often gives an empty text. Each sentence with at least 2 seconds of speech is then written in the one that fits. The words written while it is spoken can still be in the language before. With no language named, it is guessed from the first 2 seconds of speech and kept for the whole talk. Sentences that end before that can come in a wrong language.

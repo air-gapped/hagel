@@ -28,11 +28,38 @@ It is ready when this answers `ok`:
 curl http://127.0.0.1:8080/health
 ```
 
-To run several programs on one machine, give each its own port: change the first `8080` in `-p`.
+To run several programs on one machine, give each its own port: change the first `8080` in `-p`. Stop one with Ctrl+C or `podman stop`.
+
+### Keep it running
+
+With Docker, take `--restart unless-stopped` and `-d` instead of `--rm`. With Podman, let systemd start it, also after a reboot. Save this as `/etc/containers/systemd/hagel.container`:
+
+```ini
+[Container]
+Image=ghcr.io/air-gapped/hagel/embeddinggemma-2:0.1
+PublishPort=127.0.0.1:8080:8080
+ReadOnly=true
+PodmanArgs=--memory=2300m
+
+[Service]
+Restart=always
+TimeoutStartSec=900
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```sh
+sudo systemctl daemon-reload
+```
+
+```sh
+sudo systemctl start hagel
+```
 
 ## Run it in Kubernetes
 
-Each program has a `deploy.yaml` with a Deployment, a Service and a NetworkPolicy. It passes the strictest Pod Security level, `restricted`.
+Each program has a `deploy.yaml` with a Deployment, a Service and a NetworkPolicy. It passes the strictest Pod Security level, `restricted`. Run the commands from a copy of this repository.
 
 ```sh
 kubectl create namespace hagel
@@ -48,15 +75,24 @@ To try it from your own computer, open a way in and make the same calls as on th
 kubectl port-forward -n hagel deploy/hagel-embeddinggemma-2 8080:8080
 ```
 
-The other two are called `hagel-lupe` and `hagel-tinyasr`.
+The other two are called `hagel-lupe` and `hagel-tinyasr`. Other pods call `http://hagel-embeddinggemma-2.hagel:8080`.
 
 ### Decide who may call it
 
-hagel has no login. The NetworkPolicy lets nothing out, but it lets every pod in the cluster in. Narrow its `ingress` if that is too open.
+hagel has no login. The NetworkPolicy lets nothing out, but it lets every pod in the cluster in. If that is too open, narrow its `ingress`. This lets in the pods of hagel's own namespace, the router below among them, and KEDA. Add the namespaces of your callers, and of Prometheus if it reads the metrics:
+
+```yaml
+  ingress:
+    - from:
+        - podSelector: {}
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: keda } }
+      ports:
+        - { port: http }
+```
 
 ### Stay on one build
 
-The tag `0.1` moves with each build, so a restart can bring a newer one. To choose yourself, use the long tag: `0.1.` and a date and time.
+The tag `0.1` moves with each build, so a restart can bring a newer one. To choose yourself, use the long tag: `0.1.` and a date and time. The `start` line in the log says which one you run. You can also [check where an image came from](check-origin.md).
 
 ### Add pods when the queue grows
 
