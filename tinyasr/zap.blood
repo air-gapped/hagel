@@ -1,4 +1,4 @@
-// Changed from blood-stt, ears/zap.blood, and TinyASR, train/zapformer_v10/zapformer.py (Apache-2.0).
+// Changed from blood-stt, ears/zap.blood, and TinyASR, train/zapformer_v10/zapformer.py (both Apache-2.0), Copyright 2022 to 2023 Xiaomi Corp.
 namespace tinyasr.zap
 
 @derive(Copy)
