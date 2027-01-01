@@ -142,8 +142,10 @@ priv fn layer_norm(mut rows: [f32], weight: [f32]) {
     }
 }
 
-@inline
-priv fn gelu(x: f32) -> f32 { 0.5f32 * x * (1.0f32 + (x * INVERSE_SQRT_2).erf()) }
+@inline(never)
+priv fn gelu(mut values: [f32]) {
+    for i in 0..values.len() { values[i] = 0.5f32 * values[i] * (1.0f32 + (values[i] * INVERSE_SQRT_2).erf()) }
+}
 
 priv fn score_pair(model_file: [u8], model: hagel.Model, rotary_cosines_and_sines: RotaryCosinesAndSines, ids: [u32], mut scratch: Scratch, should_stop: () -> bool, on_one_worker: bool = false) -> Option<f32> needs { std.tasks.Tasks } {
     if should_stop() { return .None }
@@ -199,8 +201,12 @@ priv fn add_feed_forward(model_file: [u8], model: hagel.Model, layer_index: u64,
     hagel.for_each_chunk(mut gated, FEED_FORWARD_BLOCK_TOKENS * FEED_FORWARD_WIDTH, on_one_worker) { block, mut block_gated =>
         for token in 0..block_gated.len() / FEED_FORWARD_WIDTH {
             let value_start = (block * FEED_FORWARD_BLOCK_TOKENS + token) * 2 * FEED_FORWARD_WIDTH
-            let gate_start = value_start + FEED_FORWARD_WIDTH
-            for i in 0..FEED_FORWARD_WIDTH { block_gated[token * FEED_FORWARD_WIDTH + i] = gelu(glu_input[value_start + i]) * glu_input[gate_start + i] }
+            hagel.copy_to(mut block_gated[token * FEED_FORWARD_WIDTH..(token + 1) * FEED_FORWARD_WIDTH], glu_input[value_start..value_start + FEED_FORWARD_WIDTH])
+        }
+        gelu(mut block_gated)
+        for token in 0..block_gated.len() / FEED_FORWARD_WIDTH {
+            let gate_start = ((block * FEED_FORWARD_BLOCK_TOKENS + token) * 2 + 1) * FEED_FORWARD_WIDTH
+            for i in 0..FEED_FORWARD_WIDTH { block_gated[token * FEED_FORWARD_WIDTH + i] = block_gated[token * FEED_FORWARD_WIDTH + i] * glu_input[gate_start + i] }
         }
     }
     hagel.multiply_matrix(model_file, layer_tensor(model, layer_index, "mlp.Wo"), gated, token_count, mut scratch.multiply_scratch, mut branch, on_one_worker)
@@ -216,7 +222,7 @@ priv fn compute_logit(model_file: [u8], model: hagel.Model, token_count: u64, mu
     for token in 0..token_count { hagel.add_to(mut pooled, hidden[token * HIDDEN_WIDTH..(token + 1) * HIDDEN_WIDTH]) }
     for i in 0..HIDDEN_WIDTH { pooled[i] = pooled[i] / token_count.to_f32() }
     hagel.multiply_matrix(model_file, find_tensor(model, "head.dense.weight"), pooled, 1, mut scratch.multiply_scratch, mut features, on_one_worker)
-    for i in 0..HIDDEN_WIDTH { features[i] = gelu(features[i]) }
+    gelu(mut features)
     layer_norm(mut features, hagel.read_f32_row(model_file, find_tensor(model, "head.norm.weight")))
     let classifier = hagel.read_f32_row(model_file, find_tensor(model, "classifier.weight"))
     hagel.dot(features, classifier) + hagel.read_f32(model_file, find_tensor(model, "classifier.bias").offset)

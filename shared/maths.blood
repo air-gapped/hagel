@@ -8,7 +8,7 @@ priv const ROUND_TO_WHOLE: f32 = 12582912.0f32
 priv const ROUND_TO_WHOLE_BITS: u32 = 0x4b40_0000u32
 priv const LARGEST_QUANTIZED: f32 = 32000.0f32
 
-@inline
+@inline(always)
 pub fn read_f16(file: [u8], at: u64) -> f32 { std.f16.from_bits(file[at].to_u16() | file[at + 1].to_u16() << 8).to_f32() }
 
 @inline(always)
@@ -39,9 +39,15 @@ pub fn dot(left: [f32], right: [f32]) -> f32 requires left.len() == right.len() 
     sum
 }
 
+@inline(always)
+priv fn numbers_to_f32(numbers: simd<i32, 8>) -> simd<f32, 8> {
+    let n = std.simd.i32x8.to_array(numbers)
+    std.simd.f32x8.from_array([n[0].to_f32(), n[1].to_f32(), n[2].to_f32(), n[3].to_f32(), n[4].to_f32(), n[5].to_f32(), n[6].to_f32(), n[7].to_f32()])
+}
+
 @inline(always) @overflow(wrap)
-priv fn dot_block(low_weights: simd<i16, 16>, high_weights: simd<i16, 16>, quantized: [i16], at: u64) -> simd<f32, 8> {
-    std.simd.i32x8.to_f32(std.simd.i16x16.madd(low_weights, std.simd.i16x16.load_slice(quantized, at)) + std.simd.i16x16.madd(high_weights, std.simd.i16x16.load_slice(quantized, at + 16)))
+priv fn dot_block(low_weights: simd<i16, 16>, high_weights: simd<i16, 16>, quantized: [i16]) -> simd<f32, 8> {
+    numbers_to_f32(std.simd.i16x16.madd(low_weights, std.simd.i16x16.load_slice(quantized, 0)) + std.simd.i16x16.madd(high_weights, std.simd.i16x16.load_slice(quantized, 16)))
 }
 
 @inline(always)
@@ -50,15 +56,17 @@ priv fn dot_four_tokens(weight_row: [u8], tokens: [i16], token_scales: [f32], mu
     let (token0, token1, token2, token3) = (tokens[0..columns], tokens[columns..2 * columns], tokens[2 * columns..3 * columns], tokens[3 * columns..4 * columns])
     let zero = std.simd.f32x8.splat(0.0f32)
     let (sum0, sum1, sum2, sum3) = (zero, zero, zero, zero)
-    for block_index in 0..columns / Q8_NUMBERS_PER_BLOCK {
-        let (at, i) = (block_index * Q8_BLOCK_BYTES, block_index * Q8_NUMBERS_PER_BLOCK)
-        let block_scale = std.simd.f32x8.splat(read_f16(weight_row, at))
-        let low_weights = std.simd.i16x16.widen_i8(std.simd.i8x16.load(weight_row, at + Q8_SCALE_BYTES))
-        let high_weights = std.simd.i16x16.widen_i8(std.simd.i8x16.load(weight_row, at + Q8_SCALE_BYTES + 16))
-        sum0 = std.simd.f32x8.fma(dot_block(low_weights, high_weights, token0, i), block_scale, sum0)
-        sum1 = std.simd.f32x8.fma(dot_block(low_weights, high_weights, token1, i), block_scale, sum1)
-        sum2 = std.simd.f32x8.fma(dot_block(low_weights, high_weights, token2, i), block_scale, sum2)
-        sum3 = std.simd.f32x8.fma(dot_block(low_weights, high_weights, token3, i), block_scale, sum3)
+    let weights = weight_row
+    while token0.len() >= Q8_NUMBERS_PER_BLOCK && weights.len() >= Q8_BLOCK_BYTES {
+        let block_scale = std.simd.f32x8.splat(read_f16(weights, 0))
+        let low_weights = std.simd.i16x16.widen_i8(std.simd.i8x16.load(weights, Q8_SCALE_BYTES))
+        let high_weights = std.simd.i16x16.widen_i8(std.simd.i8x16.load(weights, Q8_SCALE_BYTES + 16))
+        sum0 = std.simd.f32x8.fma(dot_block(low_weights, high_weights, token0), block_scale, sum0)
+        sum1 = std.simd.f32x8.fma(dot_block(low_weights, high_weights, token1), block_scale, sum1)
+        sum2 = std.simd.f32x8.fma(dot_block(low_weights, high_weights, token2), block_scale, sum2)
+        sum3 = std.simd.f32x8.fma(dot_block(low_weights, high_weights, token3), block_scale, sum3)
+        weights = weights[Q8_BLOCK_BYTES..]
+        token0 = token0[Q8_NUMBERS_PER_BLOCK..]; token1 = token1[Q8_NUMBERS_PER_BLOCK..]; token2 = token2[Q8_NUMBERS_PER_BLOCK..]; token3 = token3[Q8_NUMBERS_PER_BLOCK..]
     }
     out[0] = std.simd.f32x8.reduce_add(sum0) * token_scales[0]
     out[1] = std.simd.f32x8.reduce_add(sum1) * token_scales[1]
@@ -66,25 +74,29 @@ priv fn dot_four_tokens(weight_row: [u8], tokens: [i16], token_scales: [f32], mu
     out[3] = std.simd.f32x8.reduce_add(sum3) * token_scales[3]
 }
 
+@inline(always)
 priv fn dot_eight_tokens(weight_row: [u8], tokens: [i16], token_scales: [f32], mut out: [f32]) requires out.len() == 8 requires token_scales.len() == 8 {
     let columns = tokens.len() / 8
     let (token0, token1, token2, token3) = (tokens[0..columns], tokens[columns..2 * columns], tokens[2 * columns..3 * columns], tokens[3 * columns..4 * columns])
     let (token4, token5, token6, token7) = (tokens[4 * columns..5 * columns], tokens[5 * columns..6 * columns], tokens[6 * columns..7 * columns], tokens[7 * columns..8 * columns])
     let zero = std.simd.f32x8.splat(0.0f32)
     let (sum0, sum1, sum2, sum3, sum4, sum5, sum6, sum7) = (zero, zero, zero, zero, zero, zero, zero, zero)
-    for block_index in 0..columns / Q8_NUMBERS_PER_BLOCK {
-        let (at, i) = (block_index * Q8_BLOCK_BYTES, block_index * Q8_NUMBERS_PER_BLOCK)
-        let block_scale = std.simd.f32x8.splat(read_f16(weight_row, at))
-        let low_weights = std.simd.i16x16.widen_i8(std.simd.i8x16.load(weight_row, at + Q8_SCALE_BYTES))
-        let high_weights = std.simd.i16x16.widen_i8(std.simd.i8x16.load(weight_row, at + Q8_SCALE_BYTES + 16))
-        sum0 = std.simd.f32x8.fma(dot_block(low_weights, high_weights, token0, i), block_scale, sum0)
-        sum1 = std.simd.f32x8.fma(dot_block(low_weights, high_weights, token1, i), block_scale, sum1)
-        sum2 = std.simd.f32x8.fma(dot_block(low_weights, high_weights, token2, i), block_scale, sum2)
-        sum3 = std.simd.f32x8.fma(dot_block(low_weights, high_weights, token3, i), block_scale, sum3)
-        sum4 = std.simd.f32x8.fma(dot_block(low_weights, high_weights, token4, i), block_scale, sum4)
-        sum5 = std.simd.f32x8.fma(dot_block(low_weights, high_weights, token5, i), block_scale, sum5)
-        sum6 = std.simd.f32x8.fma(dot_block(low_weights, high_weights, token6, i), block_scale, sum6)
-        sum7 = std.simd.f32x8.fma(dot_block(low_weights, high_weights, token7, i), block_scale, sum7)
+    let weights = weight_row
+    while token0.len() >= Q8_NUMBERS_PER_BLOCK && weights.len() >= Q8_BLOCK_BYTES {
+        let block_scale = std.simd.f32x8.splat(read_f16(weights, 0))
+        let low_weights = std.simd.i16x16.widen_i8(std.simd.i8x16.load(weights, Q8_SCALE_BYTES))
+        let high_weights = std.simd.i16x16.widen_i8(std.simd.i8x16.load(weights, Q8_SCALE_BYTES + 16))
+        sum0 = std.simd.f32x8.fma(dot_block(low_weights, high_weights, token0), block_scale, sum0)
+        sum1 = std.simd.f32x8.fma(dot_block(low_weights, high_weights, token1), block_scale, sum1)
+        sum2 = std.simd.f32x8.fma(dot_block(low_weights, high_weights, token2), block_scale, sum2)
+        sum3 = std.simd.f32x8.fma(dot_block(low_weights, high_weights, token3), block_scale, sum3)
+        sum4 = std.simd.f32x8.fma(dot_block(low_weights, high_weights, token4), block_scale, sum4)
+        sum5 = std.simd.f32x8.fma(dot_block(low_weights, high_weights, token5), block_scale, sum5)
+        sum6 = std.simd.f32x8.fma(dot_block(low_weights, high_weights, token6), block_scale, sum6)
+        sum7 = std.simd.f32x8.fma(dot_block(low_weights, high_weights, token7), block_scale, sum7)
+        weights = weights[Q8_BLOCK_BYTES..]
+        token0 = token0[Q8_NUMBERS_PER_BLOCK..]; token1 = token1[Q8_NUMBERS_PER_BLOCK..]; token2 = token2[Q8_NUMBERS_PER_BLOCK..]; token3 = token3[Q8_NUMBERS_PER_BLOCK..]
+        token4 = token4[Q8_NUMBERS_PER_BLOCK..]; token5 = token5[Q8_NUMBERS_PER_BLOCK..]; token6 = token6[Q8_NUMBERS_PER_BLOCK..]; token7 = token7[Q8_NUMBERS_PER_BLOCK..]
     }
     out[0] = std.simd.f32x8.reduce_add(sum0) * token_scales[0]
     out[1] = std.simd.f32x8.reduce_add(sum1) * token_scales[1]
@@ -99,7 +111,10 @@ priv fn dot_eight_tokens(weight_row: [u8], tokens: [i16], token_scales: [f32], m
 @overflow(wrap)
 priv fn quantize_and_get_scale(input: [f32], mut quantized: [i16]) -> f32 requires input.len() == quantized.len() {
     let largest = std.simd.f32x8.splat(0.0f32)
-    for i in 0..input.len() / 8 { largest = std.simd.f32x8.max(largest, std.simd.f32x8.abs(std.simd.f32x8.load_slice(input, i * 8))) }
+    for i in 0..input.len() / 8 {
+        let numbers = std.simd.f32x8.load_slice(input, i * 8)
+        largest = std.simd.f32x8.max(largest, std.simd.f32x8.max(numbers, std.simd.f32x8.splat(0.0f32) - numbers))
+    }
     let scale = std.simd.f32x8.reduce_max(largest) / LARGEST_QUANTIZED
     let inverse = if scale > 0.0f32 { 1.0f32 / scale } else { 0.0f32 }
     for i in 0..input.len() { quantized[i] = ((input[i] * inverse + ROUND_TO_WHOLE).to_bits() - ROUND_TO_WHOLE_BITS).to_u16().to_i16() }
