@@ -50,8 +50,35 @@ jobs:
           path: dist/passed
           key: passed-${{ env.PART }}-${{ steps.content.outputs.sum }}
           lookup-only: true
+      # What these tests need and seldom changes. Only a push to main saves it. A release builds its own AWS-LC, for that goes into what we sign.
+      - id: awslc
+        if: ${{ steps.passed-before.outputs.cache-hit != 'true' && matrix.program == 'embeddinggemma-2' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: &awslc dist/awslc-musl
+          key: awslc-${{ hashFiles('scripts/awslc.sh') }}
+      - id: films
+        if: ${{ steps.passed-before.outputs.cache-hit != 'true' && matrix.program != 'lupe-multilingual-reranker-small' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: &films |
+            dist/ffmpeg-small
+            dist/ffmpeg-all
+            dist/films
+          key: films-${{ hashFiles('Containerfile.ffmpeg', 'scripts/ffmpeg.sh', 'scripts/films.sh', 'embeddinggemma-2/tests/films/**') }}
       - if: ${{ steps.passed-before.outputs.cache-hit != 'true' }}
         run: scripts/ci.sh "$PART"
+      # Also after a red test, so that the mend need not wait for them.
+      - if: ${{ !cancelled() && github.event_name == 'push' && steps.awslc.outputs.cache-hit != 'true' && hashFiles('dist/awslc-musl/**') }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: *awslc
+          key: ${{ steps.awslc.outputs.cache-primary-key }}
+      - if: ${{ !cancelled() && github.event_name == 'push' && steps.films.outputs.cache-hit != 'true' && hashFiles('dist/films/**') }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: *films
+          key: ${{ steps.films.outputs.cache-primary-key }}
       - &note-passed
         if: ${{ steps.passed-before.outputs.cache-hit != 'true' && github.event_name == 'push' }}
         run: mkdir -p dist && date -u >dist/passed
