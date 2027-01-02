@@ -2,7 +2,7 @@
 
 What a user of the programs notices. The newest is at the top.
 
-## Next release
+## 0.1.202701020015
 
 The first release. Three programs, each one file with its model inside:
 

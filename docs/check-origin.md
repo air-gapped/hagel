@@ -1,6 +1,6 @@
 # Check where an image or a program came from
 
-GitHub signs each published image and each file on a release page: which repository, commit and workflow made it. You can check the signature in a closed network too. You need [gh](https://cli.github.com), and for an image [skopeo](https://github.com/containers/skopeo).
+GitHub signs each published image and the tar file of each program on a release page: which repository, commit and workflow made it. You can check the signature in a closed network too. You need [gh](https://cli.github.com), and for an image [skopeo](https://github.com/containers/skopeo).
 
 ## With the internet
 
