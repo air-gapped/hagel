@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds and tries the image of every program that we publish, and pushes nothing: scripts/release.sh
-# HAGEL_VERSION is their version. The id of each image that answered is then in dist/tried, for scripts/push.sh.
+# HAGEL_VERSION is their version. The id of each image that answered is then in dist/tried, for scripts/prepare.sh.
 # GitHub takes no file of 2 GB on a release page, so a program that comes near that stops it here.
 # It runs no tests. scripts/may-release.sh asks GitHub whether this commit has passed them.
 set -eu

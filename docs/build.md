@@ -90,31 +90,25 @@ A release has one version: `0.1`, then the date and the time in UTC as one numbe
 
 2. Push to `main`, and wait until the run of that commit is green.
 
-3. Try it. This builds all images and asks each of them something, and publishes nothing:
+3. Prepare. This builds all images, asks each of them something, and puts images and programs on a draft of the release page. Only those who may write to the repository see it:
 
    ```sh
    gh workflow run images.yml
    ```
 
-4. Publish. This does the same again, and then sends the images and makes a draft of the release page:
+4. Look at the draft on GitHub. If it is good, publish it with its version:
 
    ```sh
-   gh workflow run images.yml -f release=true
+   gh workflow run images.yml -f publish=VERSION
    ```
 
-5. Look at the draft on GitHub. If it is good, open it. The git tag comes then:
+5. In `CHANGELOG.md`, change `Next release` to the version, and commit.
 
-   ```sh
-   gh release edit vVERSION --repo air-gapped/hagel --draft=false
-   ```
+Do not push to `main` between steps 2 and 5: only the newest commit there is released, and a draft of an older one must be prepared again.
 
-6. In `CHANGELOG.md`, change `Next release` to the version, and commit.
+Step 4 builds nothing. It fetches the images from the draft, looks that they are the ones that were tried, and asks each of them something again. Then each image is sent under its version, and `0.1` and `latest` are moved to it. Last, the images are taken off the page, and it is opened with the programs as tar files, with their licences and checksums. The git tag comes then.
 
-Do not push to `main` while it runs: only the newest commit there is released.
-
-Nothing is sent before all images have been built and tried. Then each image is sent under its version, and `0.1` and `latest` are moved to it. Last, the programs are taken out of those images and put on a draft of the release page as tar files, with their licences and checksums.
-
-If it breaks on the way, `0.1` or `latest` can be new for some programs and old for others. Start step 4 again, as a new run and not with GitHub's "Re-run": it makes a new version, moves every tag to it, and deletes the draft that was left. A new run for the same commit also deletes a draft that waits to be opened.
+If a step breaks, start it again as a new run, not with GitHub's "Re-run". Step 3 then makes a new version and deletes the draft that the same commit had. If step 4 breaks, `0.1` or `latest` can be new for some programs and old for others until it has been run again. If it says so, start again at step 3.
 
 [The first step](../scripts/may-release.sh) refuses, and says why, if the commit is not the newest on `main`, its run is not green, it is not newer than the last release, or `CHANGELOG.md` says nothing new.
 

@@ -10,6 +10,15 @@ program_folders() {
 # shellcheck disable=SC2034
 published_programs="tinyasr lupe-multilingual-reranker-small embeddinggemma-2"
 
+labels_of() { podman image inspect --format '{{index .Labels "org.opencontainers.image.version"}} {{index .Labels "org.opencontainers.image.revision"}}' "$1"; }
+
+# GitHub does not promise a sum for a file on a draft.
+sum_on_page() {
+    sum=$(gh release view "v$HAGEL_VERSION" --repo "$GITHUB_REPOSITORY" --json assets --jq ".assets[] | select(.name == \"$1\") | .digest // \"\"")
+    [ -n "$sum" ] || sum=$(gh release download "v$HAGEL_VERSION" --repo "$GITHUB_REPOSITORY" --pattern "$1" --output - | sha256sum | cut -d ' ' -f 1)
+    echo "${sum#sha256:}"
+}
+
 # The first two parts of the version in package.blood. A release adds the date and the time: 0.1.202701312359
 short_version_of() { sed -n 's/^ *version: "\([0-9]*\.[0-9]*\)\..*/\1/p' "$1/package.blood"; }
 
