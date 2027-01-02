@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 . ./scripts/program.sh
 release_only='scripts/(may-release|release|prepare|publish|draft|content)\.sh|shared/release_tests\.blood|\.github/.*'
 pages='docs/.*|[^/]*\.md|[^/]*/README\.md|scripts/hooks\.sh'
-read_by_release_tests="$release_only|scripts/.*|shared/version\.blood|[^/]*/package\.blood|workspace\.blood"
+read_by_release_tests="$release_only|scripts/.*|(build|image)\.sh|shared/version\.blood|[^/]*/package\.blood|workspace\.blood"
 read_by_all='embeddinggemma-2/tests/(films|sound)/' # shared/sound.blood, tinyasr and scripts/films.sh read them.
 
 sum_of() {
