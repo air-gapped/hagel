@@ -1,5 +1,5 @@
 # Everything it does is in scripts/, and runs on any machine.
-# A push to main or a pull request runs the tests and builds. Nothing is published.
+# A push to main or a pull request tests and builds what it can touch, see scripts/content.sh. Nothing is published.
 # A release is started by hand, twice. First it builds and tries all programs, and puts them on a draft that only we see. Then it is told the version, and publishes that draft.
 name: Images
 on:
@@ -28,6 +28,8 @@ jobs:
       fail-fast: false
       matrix:
         program: [embeddinggemma-2, lupe-multilingual-reranker-small, tinyasr]
+    env:
+      PART: ${{ matrix.program }}
     steps:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -35,9 +37,50 @@ jobs:
           persist-credentials: false
       - &show-processor
         run: lscpu
-      - run: scripts/ci.sh "$PROGRAM"
-        env:
-          PROGRAM: ${{ matrix.program }}
+      # What has passed on main with the same content is not tested again. The job is green all the same.
+      - &content
+        id: content
+        run: |
+          sum=$(scripts/content.sh sum "$PART")
+          echo "sum=$sum" >>"$GITHUB_OUTPUT"
+      - &passed-before
+        id: passed-before
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: dist/passed
+          key: passed-${{ env.PART }}-${{ steps.content.outputs.sum }}
+          lookup-only: true
+      - if: ${{ steps.passed-before.outputs.cache-hit != 'true' }}
+        run: scripts/ci.sh "$PART"
+      - &note-passed
+        if: ${{ steps.passed-before.outputs.cache-hit != 'true' && github.event_name == 'push' }}
+        run: mkdir -p dist && date -u >dist/passed
+      - &save-passed
+        if: ${{ steps.passed-before.outputs.cache-hit != 'true' && github.event_name == 'push' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: dist/passed
+          key: ${{ steps.passed-before.outputs.cache-primary-key }}
+  release-scripts:
+    if: ${{ github.event_name != 'workflow_dispatch' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      PART: release
+    steps:
+      - *checkout
+      - *content
+      - *passed-before
+      - if: ${{ steps.passed-before.outputs.cache-hit != 'true' }}
+        run: |
+          shellcheck -x -S warning scripts/*.sh build.sh image.sh
+          set_up=$(scripts/tools.sh)
+          eval "$set_up"
+          blood test --release shared/release_tests.blood
+      - *note-passed
+      - *save-passed
   prepare:
     if: ${{ github.event_name == 'workflow_dispatch' && !inputs.publish }}
     runs-on: ubuntu-24.04

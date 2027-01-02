@@ -6,10 +6,10 @@
 set -eu
 cd "$(dirname "$0")/.."
 . ./scripts/make-image.sh
+. ./scripts/draft.sh
 stop() { echo "publish.sh: $*" >&2; exit 1; }
 : "${HAGEL_VERSION:?the version of the draft}" "${REGISTRY_AUTH_FILE:?the file that podman login wrote}"
 case $HAGEL_VERSION in *[!0-9.]*) stop "not a version of digits and dots: '$HAGEL_VERSION'" ;; esac
-registry=ghcr.io/air-gapped/hagel
 commit=$(git rev-parse HEAD)
 commit_of_draft=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
     --jq ".[] | select(.draft and .tag_name == \"v$HAGEL_VERSION\" and .author.login == \"github-actions[bot]\" and all(.assets[]; .uploader.login == \"github-actions[bot]\")) | .target_commitish")

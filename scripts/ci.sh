@@ -12,9 +12,9 @@ fetch_tools_and_models
 step check
 blood check
 lint_strictly
-skip_options='--skip-tag ffmpeg --skip-tag films'
+skip_options='--skip-tag release --skip-tag ffmpeg --skip-tag films' # The tests of the release scripts have a job of their own.
 if [ -n "$tests_need_ffmpeg" ]; then
-    skip_options=
+    skip_options='--skip-tag release'
     step FFmpeg and films, for the tests only
     scripts/ffmpeg.sh
     debian=$(sed -n 's/^FROM \(.*\) AS build$/\1/p' Containerfile.ffmpeg)

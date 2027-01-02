@@ -117,6 +117,7 @@ fn images_published_in_order(version: str) -> Vec<str> {
 
 fn prepare(folder: str) needs { std.sys.Process } fails { std.sys.IoError } { assert run_release_script(folder, "prepare.sh", [])?.status is .Code { code: 0 } }
 
+@tag("release")
 test "a release is prepared on a draft, and published from there without a build" {
     provide { std.sys.Host } {
         let temp = std.r#test.TempDir.with_prefix("hagel-release")?
@@ -163,6 +164,7 @@ test "a release is prepared on a draft, and published from there without a build
 
 fn run_of(commit: str, status: str, conclusion: str) -> str { "RUNS={\"workflow_runs\":[{\"head_sha\":\"$commit\",\"status\":\"$status\",\"conclusion\":$conclusion}]}" }
 
+@tag("release")
 test "a commit that may not be released is refused with the reason, and nothing is sent" {
     provide { std.sys.Host } {
         let temp = std.r#test.TempDir.with_prefix("hagel-release")?
@@ -207,6 +209,7 @@ test "a commit that may not be released is refused with the reason, and nothing 
     }
 }
 
+@tag("release")
 test "one image that was not tried, is of another build or holds FFmpeg stops the whole release" {
     provide { std.sys.Host } {
         let temp = std.r#test.TempDir.with_prefix("hagel-release")?
@@ -225,6 +228,7 @@ test "one image that was not tried, is of another build or holds FFmpeg stops th
     }
 }
 
+@tag("release")
 test "a registry that holds another image than the tried one gets no tag and no page" {
     provide { std.sys.Host } {
         let temp = std.r#test.TempDir.with_prefix("hagel-release")?
@@ -237,6 +241,7 @@ test "a registry that holds another image than the tried one gets no tag and no 
     }
 }
 
+@tag("release")
 test "without one login that podman and skopeo both find, nothing is sent" {
     provide { std.sys.Host } {
         let temp = std.r#test.TempDir.with_prefix("hagel-release")?
@@ -252,6 +257,7 @@ test "without one login that podman and skopeo both find, nothing is sent" {
     }
 }
 
+@tag("release")
 test "a page that opens but whose answer is lost is a finished release, so that it is signed" {
     provide { std.sys.Host } {
         let temp = std.r#test.TempDir.with_prefix("hagel-release")?
@@ -264,6 +270,7 @@ test "a page that opens but whose answer is lost is a finished release, so that 
     }
 }
 
+@tag("release")
 test "a file that came out wrong on the page stops both steps" {
     provide { std.sys.Host } {
         let temp = std.r#test.TempDir.with_prefix("hagel-release")?
@@ -289,6 +296,7 @@ test "a file that came out wrong on the page stops both steps" {
     }
 }
 
+@tag("release")
 test "only a draft that the workflow made of this commit is published" {
     provide { std.sys.Host } {
         let temp = std.r#test.TempDir.with_prefix("hagel-release")?
@@ -306,6 +314,7 @@ test "only a draft that the workflow made of this commit is published" {
     }
 }
 
+@tag("release")
 @timeout(ms: 180000)
 test "after a break at any step, a new try makes everything whole" {
     provide { std.sys.Host } {
@@ -340,6 +349,33 @@ test "after a break at any step, a new try makes everything whole" {
     }
 }
 
+@tag("release")
+test "only what a change can touch is tested again, and a file nobody thought of touches all" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("hagel-release")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        lay_out_repository_and_stand_ins(temp.path())?
+        let every_program = "embeddinggemma-2 lupe-multilingual-reranker-small tinyasr "
+        for (file, expected) in [
+            ("scripts/publish.sh", "release "), ("docs/build.md", ""), ("shared/maths.blood", every_program.clone()), ("tinyasr/talk.blood", "tinyasr "),
+            ("embeddinggemma-2/tests/films/h264.mp4", every_program.clone()), ("nobody-thought-of-this", every_program)
+        ] {
+            let run = run_script(r#"
+                set -eu
+                cd "$1/repository"
+                mkdir -p "$(dirname "$2")"
+                echo changed >>"$2"
+                git add "$2"
+                git -c user.name=test -c user.email=test@localhost -c commit.gpgsign=false -c core.hooksPath=/dev/null commit -qm test
+                scripts/content.sh changed HEAD~1 HEAD | tr '\n' ' '
+            "#, [temp.path(), file.clone()])?
+            assert run.status is .Code { code: 0 }
+            assert run.stdout == expected
+        }
+    }
+}
+
+@tag("release")
 test "a build takes its version only into the one text made for it" {
     provide { std.sys.Host } {
         let temp = std.r#test.TempDir.with_prefix("hagel-version")?
@@ -359,6 +395,7 @@ test "a build takes its version only into the one text made for it" {
     }
 }
 
+@tag("release")
 test "a program is tried only as the version it says in its metrics and its log" {
     provide { std.sys.Host } {
         for (in_metrics, in_log, expected_code) in [(FIRST_VERSION, FIRST_VERSION, 0u8), (PROGRAM_VERSION, FIRST_VERSION, 1), (FIRST_VERSION, PROGRAM_VERSION, 1)] {

@@ -5,9 +5,9 @@
 set -eu
 cd "$(dirname "$0")/.."
 . ./scripts/program.sh
+. ./scripts/draft.sh
 stop() { echo "prepare.sh: $*" >&2; exit 1; }
 : "${HAGEL_VERSION:?the version that scripts/release.sh built}"
-registry=ghcr.io/air-gapped/hagel
 scripts/may-release.sh >/dev/null
 commit=$(git rev-parse HEAD)
 for program in $published_programs; do

@@ -4,8 +4,8 @@
 # Before a commit they also run blood check, lint, a dev build of every program and the quick tests; before a merge
 # commit, a release build and all tests, also after a conflict. main moves only to what has passed. A rebase runs no
 # hook, so after it "check" does what a commit does.
-# When all that changed is Blood or C in the folders of some programs, only their tests and those of shared/ run. Any
-# other file runs all, also a sound or a list of numbers, for the tests of one program may read those of another.
+# Only what the change can touch is built and tested: some programs with shared/, all of them, only the release scripts,
+# or nothing for pages. scripts/content.sh says which.
 # Any remark of lint stops them, also code that nobody calls or only tests use. So do more lines with comments in Blood
 # and C than before (for "check": than on main); a first line that names origin and licence is not counted.
 # Your own name may stand as author and in LICENSE.
@@ -59,24 +59,15 @@ refuse_more_comments() {
         /^\+/ { print file ":" line++ ":" substr($0, 2) }' | grep -E '^[^:]+:[0-9]+:(.*[[:space:]])?(//|/[*])' | grep -vE "^[^:]+:$origin_line" >&2
     die "not passed: $after lines with comments, and $before before. Say it in a name, a type or a test, or take another comment away"
 }
-# Prints nothing when all tests must run. The rest of the tree counts as passed, so compare only with what has passed.
-print_programs_changed_alone() {
+# Prints programs and "release", or nothing for pages. The rest of the tree counts as passed, so compare only with what has passed.
+print_changed_parts() {
     new_commit_or_cached=$1
     for passed_commit in HEAD refs/heads/main ''; do [ ! -f "$(pass_file_of "$passed_commit" 2>/dev/null)" ] || break; done
-    [ -n "$passed_commit" ] || return 0
-    case $new_commit_or_cached in --cached) set -- --cached "$passed_commit" ;; *) set -- "$passed_commit" "$1" ;; esac
-    changed_files=$(git -c core.quotePath=false diff --name-only --no-renames "$@" -- ':!*.md') || return 0
-    changed_programs=
-    while IFS= read -r file; do
-        case $file in */*.blood | */*.c) ;; *) return 0 ;; esac
-        program_folders | grep -qxF -- "${file%%/*}" || return 0
-        changed_programs="$changed_programs ${file%%/*}"
-    done <<END
-$changed_files
-END
-    # shellcheck disable=SC2086 # one line for each folder
-    printf '%s\n' $changed_programs | sort -u
+    [ -n "$passed_commit" ] && [ -x scripts/content.sh ] || { print_all_parts; return; }
+    case $new_commit_or_cached in --cached) new_commit_or_cached=$(git write-tree) || return ;; esac
+    scripts/content.sh changed "$passed_commit" "$new_commit_or_cached"
 }
+print_all_parts() { program_folders; echo release; }
 choose_quick_tests() {
     left_out=slow
     [ -x dist/ffmpeg-small ] && [ -x dist/ffmpeg-all ] || left_out="$left_out ffmpeg"
@@ -88,20 +79,24 @@ run_checks() {
     ! folder_is_index || checks_what_is_committed=yes
     (
         . ./scripts/program.sh
+        changed_parts=$(print_all_parts)
+        if [ -n "$new_commit_or_cached" ]; then changed_parts=$(print_changed_parts "$new_commit_or_cached") || die "cannot tell what changed"; fi
+        [ -n "$changed_parts" ] || { echo "hooks: only pages changed, so no test ran" >&2; exit 0; }
+        changed_programs=$(echo "$changed_parts" | grep -vx release)
         test_folders=
-        # shellcheck disable=SC2046,SC2116 # one line for all
-        [ -z "$new_commit_or_cached" ] || test_folders=$(echo $(print_programs_changed_alone "$new_commit_or_cached"))
-        [ -z "$test_folders" ] || test_folders="shared $test_folders"
+        if [ -z "$changed_programs" ]; then test_folders=shared/release_tests.blood
+        elif [ "$changed_programs" != "$(program_folders)" ]; then test_folders="shared $(echo "$changed_programs" | paste -sd ' ' -)"; fi
+        case $changed_parts in *release) ;; *) left_out="$left_out release" ;; esac
         # The model and test paths start in the workspace root. The checks read the folder: commit all of a change or stash the rest.
         unset GIT_DIR GIT_INDEX_FILE
         blood check >"$scratch/out" 2>&1 && lint_strictly 2>"$scratch/out" || { cat "$scratch/out" >&2; die "not passed: blood check or lint"; }
         # blood check lets a program call what only test files have. The build does not.
-        for program in $(program_folders); do
+        for program in $changed_programs; do
             entry=$(sed -n 's/^ *entry: "\([^"]*\)".*/\1/p' "$program/package.blood")
             blood build "$entry" "$build_mode" -o "$scratch/built" >"$scratch/out" 2>&1 ||
                 { cat "$scratch/out" >&2; die "not passed: $program does not build. Mend it, then try: blood build $entry $build_mode"; }
         done
-        for program in $(program_folders); do
+        for program in $changed_programs; do
             if ! (
                 test_model=
                 # shellcheck source=/dev/null
